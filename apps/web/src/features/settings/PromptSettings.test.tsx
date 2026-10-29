@@ -41,10 +41,10 @@ test("restore is staged until save and failed saves keep the edited prompt", asy
   );
   fireEvent.click(
     await screen.findByRole("button", {
-      name: "恢复OrchMesh 主 Agent默认提示词",
+      name: "恢复默认助手（OrchMesh）默认提示词",
     }),
   );
-  expect(screen.getByLabelText("OrchMesh 主 Agent")).toHaveProperty(
+  expect(screen.getByLabelText("默认助手（OrchMesh）")).toHaveProperty(
     "value",
     "Default assistant",
   );
@@ -57,7 +57,7 @@ test("restore is staged until save and failed saves keep the edited prompt", asy
   await waitFor(() =>
     expect(screen.getByRole("alert").textContent).toContain("保存失败"),
   );
-  expect(screen.getByLabelText("OrchMesh 主 Agent")).toHaveProperty(
+  expect(screen.getByLabelText("默认助手（OrchMesh）")).toHaveProperty(
     "value",
     "Default assistant",
   );

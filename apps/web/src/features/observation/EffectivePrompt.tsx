@@ -41,15 +41,15 @@ function ReadableContent({ value }: { value: unknown }) {
 }
 function sectionTitle(name: string) {
   const titles: Record<string, string> = {
-    "orchmesh-definition": "智能体职责",
+    "orchmesh-definition": "智能体提示词",
     "orchmesh-task_prompt": "本次任务",
     "orchmesh-conversation_history": "对话历史",
     "orchmesh-user_memory": "个人记忆",
     "orchmesh-collaboration": "协作信息",
-    "orchmesh-platform": "公共规则",
-    "harness:identity": "基础身份",
-    "deployment:persona-prefix": "基础行为规则",
-    "deployment:persona-suffix": "补充行为规则",
+    "orchmesh-platform": "通用提示词",
+    "harness:identity": "系统角色说明",
+    "deployment:persona-prefix": "系统提示词",
+    "deployment:persona-suffix": "补充提示词",
   };
   return (
     titles[name] ??
@@ -132,7 +132,7 @@ export function EffectivePrompt({ taskId }: { taskId: string }) {
           </details>
           <details>
             <summary className="cursor-pointer">
-              任务恢复提示 ·{" "}
+              任务恢复提示词 ·{" "}
               {snapshot.continuation_messages.length
                 ? "已发送"
                 : "此请求历史中未发送"}
@@ -165,8 +165,7 @@ export function EffectivePrompt({ taskId }: { taskId: string }) {
           </details>
           <details>
             <summary className="cursor-pointer">
-              本次使用的 Skills 与读取内容（{snapshot.bound_skills?.length ?? 0}
-              ）
+              本次使用的技能及内容（{snapshot.bound_skills?.length ?? 0}）
             </summary>
 
             <ReadableContent value={snapshot.skill_messages ?? []} />

@@ -41,7 +41,7 @@ export function TraceWaterfall<T extends TraceSpan>({
   onToggle,
   onSelectSpan,
   selectedId,
-  title = "Trace",
+  title = "执行记录",
   axisLabel = "轮次 / 步骤 / 工具",
   summary,
 }: {
@@ -94,7 +94,7 @@ export function TraceWaterfall<T extends TraceSpan>({
       const label = !valid
         ? "时间未知"
         : span.end === null && !ongoing
-          ? "未闭合"
+          ? "缺少结束时间"
           : durationLabel(finish! - span.start!);
       const state =
         span.label ??
@@ -103,7 +103,7 @@ export function TraceWaterfall<T extends TraceSpan>({
             ? "执行中"
             : "等待中"
           : span.state === "open" || span.state === "incomplete"
-            ? "未闭合"
+            ? "缺少结束时间"
             : span.state === "error"
               ? "错误"
               : "已记录");
@@ -196,7 +196,7 @@ export function TraceWaterfall<T extends TraceSpan>({
             <span>{spans.filter((s) => s.state === "error").length} 错误</span>
           </>
         )}
-        <span>观测跨度 {durationLabel(end - start)}</span>
+        <span>记录时长 {durationLabel(end - start)}</span>
         {statusLabel ? (
           <AnimatedValue value={statusLabel}>{statusLabel}</AnimatedValue>
         ) : (
@@ -234,7 +234,7 @@ export function TraceWaterfall<T extends TraceSpan>({
         )}
       </AnimatedDisclosure>
       <p className="trace-note">
-        耗时包含等待时间；未闭合表示缺少结束记录。时间轴来自已保存事件。
+        耗时包含等待时间；缺少结束时间时，无法计算完整耗时。
       </p>
     </section>
   );

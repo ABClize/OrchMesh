@@ -98,7 +98,7 @@ it("uses independent running and waiting states on the same time axis", () => {
   const { container } = render(
     <TraceWaterfall
       spans={[
-        { ...spans[0], running: false, label: "等待协作者" },
+        { ...spans[0], running: false, label: "等待其他智能体" },
         { ...spans[1], running: true },
       ]}
       live

@@ -1,3 +1,4 @@
+import { requestNavigation } from "@/lib/unsavedChanges";
 import { AdminAgentEditor } from "./AdminAgentEditor";
 import { ListFilters, emptyFilters, type Filters } from "./ListFilters";
 import { useState } from "react";
@@ -27,7 +28,7 @@ const sections = [
   ["agents", "智能体", Bot],
   ["models", "模型配置", Settings2],
   ["prompts", "提示词", Settings2],
-  ["skills", "Skill 管理", BookOpen],
+  ["skills", "技能管理", BookOpen],
   ["health", "运行状态", Activity],
 ] as const;
 type Section = (typeof sections)[number][0];
@@ -39,6 +40,9 @@ const statuses: Record<string, string> = {
   failed: "失败",
   stopped: "已停止",
 };
+function isDeletedAgent(row: Row) {
+  return row.status === "已删除";
+}
 export function AdminPanel() {
   const [section, setSection] = useState<Section>("overview");
   const [views, setViews] = useState<
@@ -62,8 +66,7 @@ export function AdminPanel() {
     }));
   }
   function drill(next: Section, filters: Filters = emptyFilters) {
-    setViews((previous) => ({ ...previous, [next]: { offset: 0, filters } }));
-    navigate(next);
+    navigate(next, filters);
   }
   function changeFilters(next: typeof filters) {
     setFilters(next);
@@ -87,10 +90,18 @@ export function AdminPanel() {
       ),
     refetchInterval: section === "tasks" ? 15000 : false,
   });
-  function navigate(next: Section) {
-    setSection(next);
-    setTask(null);
-    setEditing(null);
+  function navigate(next: Section, nextFilters?: Filters) {
+    requestNavigation(() => {
+      if (nextFilters) {
+        setViews((previous) => ({
+          ...previous,
+          [next]: { offset: 0, filters: nextFilters },
+        }));
+      }
+      setSection(next);
+      setTask(null);
+      setEditing(null);
+    });
   }
   return (
     <div className="flex min-h-0 flex-1 overflow-hidden">
@@ -120,7 +131,11 @@ export function AdminPanel() {
         {editing ? (
           <AdminAgentEditor id={editing} onClose={() => setEditing(null)} />
         ) : task ? (
-          <TaskReview key={task.id} task={task} onBack={() => setTask(null)} />
+          <TaskReview
+            key={task.id}
+            task={task}
+            onBack={() => requestNavigation(() => setTask(null))}
+          />
         ) : section === "models" ? (
           <ModelSettings />
         ) : section === "prompts" ? (
@@ -173,7 +188,7 @@ export function AdminPanel() {
                         {[
                           ["users", "用户"],
                           ["agents", "智能体"],
-                          ["skills", "Skills"],
+                          ["skills", "技能"],
                           ["tasks", "任务"],
                         ].map(([key, label]) => (
                           <button
@@ -300,14 +315,18 @@ export function AdminPanel() {
                               {section === "agents" ? (
                                 <button
                                   className="text-left font-medium hover:underline"
-                                  onClick={() => setEditing(row.id)}
+                                  onClick={() =>
+                                    requestNavigation(() => setEditing(row.id))
+                                  }
                                 >
                                   {row.name}
                                 </button>
                               ) : section === "tasks" ? (
                                 <button
                                   className="line-clamp-2 text-left font-medium hover:underline"
-                                  onClick={() => setTask(row)}
+                                  onClick={() =>
+                                    requestNavigation(() => setTask(row))
+                                  }
                                 >
                                   {row.title || row.name}
                                 </button>
@@ -325,7 +344,7 @@ export function AdminPanel() {
                               )}
                               {section === "agents" && (
                                 <p className="mt-1 line-clamp-2 text-xs text-muted-foreground">
-                                  {row.description || "尚未填写职责"}
+                                  {row.description || "尚未填写简介"}
                                   <span className="block">
                                     ID {row.id.slice(0, 8)} ·{" "}
                                     {row.published_version
@@ -354,7 +373,9 @@ export function AdminPanel() {
                                 <Button
                                   size="sm"
                                   variant="ghost"
-                                  onClick={() => setTask(row)}
+                                  onClick={() =>
+                                    requestNavigation(() => setTask(row))
+                                  }
                                 >
                                   查看详情
                                 </Button>
@@ -364,9 +385,13 @@ export function AdminPanel() {
                                     <Button
                                       size="sm"
                                       variant="outline"
-                                      onClick={() => setEditing(row.id)}
+                                      onClick={() =>
+                                        requestNavigation(() =>
+                                          setEditing(row.id),
+                                        )
+                                      }
                                     >
-                                      编辑
+                                      {isDeletedAgent(row) ? "查看" : "编辑"}
                                     </Button>
                                   )}
                                   <Button

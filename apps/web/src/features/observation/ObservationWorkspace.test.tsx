@@ -80,7 +80,7 @@ test("mobile drills through agent calls and never treats node ID as task ID", ()
 test("desktop call details are mounted only on demand and can be collapsed", () => {
   viewport.desktop = true;
   render(<Workspace />);
-  fireEvent.mouseDown(screen.getByRole("tab", { name: "聚合关系图" }), {
+  fireEvent.mouseDown(screen.getByRole("tab", { name: "关系图" }), {
     button: 0,
     ctrlKey: false,
   });

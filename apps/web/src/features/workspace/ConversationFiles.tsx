@@ -83,7 +83,7 @@ export function ConversationFiles({ id }: { id: string }) {
             </TabsTrigger>
             <TabsTrigger value="inputs">
               <Paperclip />
-              任务材料
+              任务附件
             </TabsTrigger>
           </TabsList>
           <TabsContent value="outputs" className="flex flex-col gap-3">
@@ -119,7 +119,7 @@ export function ConversationFiles({ id }: { id: string }) {
               </Alert>
             )}
             {inputs.data?.length ? (
-              <DeliveryFiles files={inputs.data} title="任务材料" />
+              <DeliveryFiles files={inputs.data} title="任务附件" />
             ) : (
               !inputs.isLoading &&
               !inputs.error && (

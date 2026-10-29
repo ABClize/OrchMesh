@@ -97,7 +97,7 @@ test("replayed history deduplicates, sorts and rejects events from another task"
       "a",
     ).map((e) => e.seq),
   ).toEqual([1, 2]);
-  expect(activityLabel("resuming_or_transitioning")).toBe("正在衔接执行");
+  expect(activityLabel("resuming_or_transitioning")).toBe("准备继续执行");
   expect(activityLabel("future-state")).toBe("状态待更新");
 });
 

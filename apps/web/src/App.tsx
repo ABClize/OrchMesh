@@ -1,3 +1,4 @@
+import { requestNavigation } from "@/lib/unsavedChanges";
 import { initializeTheme } from "@/features/workspace/ThemeToggle";
 import { SkillLibrary } from "@/features/skills/SkillLibrary";
 import { AdminPanel } from "@/features/admin/AdminPanel";
@@ -6,6 +7,7 @@ import { ContextLibrary } from "@/features/platform/ContextLibrary";
 import { Library } from "@/features/platform/Library";
 import { platformRequest } from "@/lib/platform";
 import { Navigation } from "@/features/conversations/Navigation";
+import { useConversationSelection } from "@/features/conversations/useConversationSelection";
 import { SidebarLayout } from "@/features/workspace/SidebarLayout";
 import { Workbench } from "@/features/workspace/Workbench";
 import { useFiles } from "@/features/workspace/files";
@@ -76,16 +78,19 @@ function Workspace() {
   const [page, setPage] = useState<
     "chat" | "agents" | "context" | "settings" | "admin" | "skills"
   >("chat");
-  function navigate(
-    value: "chat" | "agents" | "context" | "settings" | "admin" | "skills",
-  ) {
+  function activatePage(value: typeof page) {
     setAccountOpen(false);
     setPage(value);
     setShowConversations(false);
     useFiles.getState().close();
   }
+  function navigate(value: typeof page, changeSelection?: () => void) {
+    requestNavigation(() => {
+      activatePage(value);
+      changeSelection?.();
+    });
+  }
   const [projectId, setProjectId] = useState<string | null>(null);
-  const [id, setId] = useState<string | null>(null);
   const [error, setError] = useState("");
   const [showConversations, setShowConversations] = useState(false);
   const filesOpen = useFiles((s) => s.open);
@@ -93,7 +98,7 @@ function Workspace() {
   const running = useChat((s) => s.status === "running");
   const { me, signIn } = useAuth();
   const conversations = useQuery({
-    queryKey: ["conversations"],
+    queryKey: ["conversations", me.data?.id],
     enabled: !!me.data,
     queryFn: async ({ signal }) => {
       const { data, error } = await api.GET("/api/conversations", { signal });
@@ -101,6 +106,10 @@ function Workspace() {
       return data ?? [];
     },
   });
+  const { id, setId, restoring } = useConversationSelection(
+    me.data?.id ?? null,
+    conversations.data,
+  );
   useEffect(() => {
     // Artifact selection belongs to a conversation, even when directories match.
     useFiles.setState({ open: false, path: null, tabs: [] });
@@ -115,7 +124,6 @@ function Workspace() {
   useEffect(
     () =>
       watchSession(() => {
-        setId(null);
         setProjectId(null);
         setStarting(false);
         useChat.getState().reset();
@@ -127,14 +135,13 @@ function Workspace() {
     setStarting(false);
     setToken(null);
     setProjectId(null);
-    setId(null);
     useChat.getState().reset();
     query.setQueryData(["me"], null);
   }
   const createChat = useMutation({
     mutationFn: () => createConversation(projectId),
     onSuccess: async (data) => {
-      navigate("chat");
+      activatePage("chat");
       setShowArchived(false);
       setId(data.id);
       setShowConversations(false);
@@ -143,8 +150,10 @@ function Workspace() {
   });
   const busy = signIn.isPending || createChat.isPending || starting;
   const newChat = () => {
-    setError("");
-    createChat.mutate();
+    requestNavigation(() => {
+      setError("");
+      createChat.mutate();
+    });
   };
   if (me.isError)
     return (
@@ -298,7 +307,7 @@ function Workspace() {
                 onClick={() => navigate("skills")}
               >
                 <BookOpen />
-                Skill 库
+                技能库
               </Button>
               <Button
                 variant={page === "context" ? "secondary" : "ghost"}
@@ -317,20 +326,20 @@ function Workspace() {
               projectId={projectId}
               busy={running || busy}
               onSelect={(conversation) => {
-                navigate("chat");
-                setError("");
-                setId(conversation.id);
-                setProjectId(conversation.project_id);
-                setShowConversations(false);
+                navigate("chat", () => {
+                  setError("");
+                  setId(conversation.id);
+                  setProjectId(conversation.project_id);
+                });
               }}
               onProject={(project) => {
-                navigate("chat");
-                setShowArchived(false);
-                setId(null);
-                setProjectId(project);
-                setError("");
-                useChat.getState().reset();
-                setShowConversations(false);
+                navigate("chat", () => {
+                  setShowArchived(false);
+                  setId(null);
+                  setProjectId(project);
+                  setError("");
+                  useChat.getState().reset();
+                });
               }}
               onArchive={(archivedId) => {
                 if (id === archivedId) {
@@ -387,7 +396,7 @@ function Workspace() {
                       id: "logout",
                       label: "退出登录",
                       icon: <LogOut />,
-                      onSelect: clearSession,
+                      onSelect: () => requestNavigation(clearSession),
                     },
                   ]}
                 />
@@ -422,7 +431,7 @@ function Workspace() {
               </Button>
               <span className="min-w-0 flex-1 truncate">
                 {page === "skills"
-                  ? "Skill 库"
+                  ? "技能库"
                   : page === "admin"
                     ? "管理后台"
                     : page === "settings"
@@ -471,7 +480,7 @@ function Workspace() {
                   );
                   setId(value.id);
                   setProjectId(null);
-                  navigate("chat");
+                  activatePage("chat");
                   await query.invalidateQueries({
                     queryKey: ["conversations"],
                   });
@@ -486,7 +495,9 @@ function Workspace() {
               hidden={page !== "chat"}
               className="chat-page min-h-0 flex-1 flex-col"
             >
-              {id ? (
+              {restoring && !conversations.error ? (
+                <p className="p-6">正在恢复对话…</p>
+              ) : id ? (
                 <Suspense fallback={<p className="p-6">正在加载对话…</p>}>
                   <Chat
                     key={
@@ -496,6 +507,7 @@ function Workspace() {
                       )
                     }
                     id={id}
+                    ownerId={me.data.id}
                     reasoning={currentConversation?.reasoning ?? "default"}
                     modelId={currentConversation?.model_id}
                     archived={!!currentConversation?.archived}
@@ -506,7 +518,8 @@ function Workspace() {
               ) : (
                 <Suspense fallback={<p className="p-6">正在准备工作空间…</p>}>
                   <DraftChat
-                    key={projectId ?? "default"}
+                    key={`${me.data.id}:${projectId ?? "default"}`}
+                    ownerId={me.data.id}
                     projectId={projectId}
                     onBusyChange={setStarting}
                     onStarted={(conversationId) => {

@@ -22,7 +22,7 @@ export function CollaborationTrace({
     <div className="collaboration-trace">
       <div className="flex items-center justify-between gap-3">
         <p className="text-sm text-muted-foreground">
-          所有 Agent 共用时间轴 · 展开查看工具与等待
+          按时间查看所有智能体的执行过程，展开可查看工具调用和等待。
         </p>
         <Button
           variant="ghost"
@@ -43,7 +43,7 @@ export function CollaborationTrace({
         spans={spans}
         live={live && calls.some((call) => isActive(call.status))}
         running={false}
-        title="全链路 Trace"
+        title="全链路瀑布图"
         statusLabel={
           live
             ? countsLabel(
@@ -56,14 +56,14 @@ export function CollaborationTrace({
         }
         summary={
           <>
-            <span>{calls.length} 次 Agent 调用</span>
+            <span>{calls.length} 次智能体调用</span>
             <span>
               已显示 {spans.filter((s) => s.kind === "tool").length} 个工具记录
             </span>
           </>
         }
 
-        axisLabel="Agent / 工具 / 等待"
+        axisLabel="智能体 / 工具 / 等待"
         expandedIds={expanded}
         selectedId={selectedId}
         onToggle={(id) => {

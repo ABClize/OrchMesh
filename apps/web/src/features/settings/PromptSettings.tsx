@@ -1,3 +1,4 @@
+import { useUnsavedChanges } from "@/lib/unsavedChanges";
 import {
   NativeSelect,
   NativeSelectOption,
@@ -22,24 +23,23 @@ type Catalog = components["schemas"]["PromptCatalog"];
 const fields = [
   {
     key: "continuation",
-    name: "任务恢复提示",
+    name: "任务恢复提示词",
     description: "任务中断后继续执行时，提醒智能体检查已有进度、接着完成工作。",
   },
   {
     key: "assistant",
-    name: "OrchMesh 主 Agent",
+    name: "默认助手（OrchMesh）",
     description: "普通对话的默认助手：定义职责、回答风格和协作方式。",
   },
   {
     key: "builder",
-    name: "Agent Builder",
+    name: "智能体创建助手",
     description: "创建智能体时使用：引导澄清需求并创建或修改草稿。",
   },
   {
     key: "platform",
-    name: "平台公共指令",
-    description:
-      "应用于所有新任务，包括自建智能体和委派任务。实际权限仍由平台控制。",
+    name: "通用提示词",
+    description: "所有智能体共用的要求，对新任务生效。",
   },
 ] as const;
 function PromptForm({ catalog }: { catalog: Catalog }) {
@@ -50,6 +50,7 @@ function PromptForm({ catalog }: { catalog: Catalog }) {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const dirty = fields.some(({ key }) => values[key] !== catalog.prompts[key]);
+  useUnsavedChanges(dirty);
   return (
     <form
       className="flex flex-col gap-4"
@@ -84,9 +85,9 @@ function PromptForm({ catalog }: { catalog: Catalog }) {
         </p>
       )}
       <label className="flex flex-col gap-2 text-sm">
-        编辑对象
+        选择提示词
         <NativeSelect
-          aria-label="编辑对象"
+          aria-label="选择提示词"
           value={selected}
           onChange={(e) => setSelected(e.target.value)}
         >

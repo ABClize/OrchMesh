@@ -39,14 +39,14 @@ export function TaskInputs({
           variant="ghost"
           size="icon"
           className="composer-add-trigger"
-          aria-label="添加材料"
+          aria-label="添加附件"
           disabled={disabled || busy}
         >
           <Plus />
         </Button>
       </PopoverTrigger>
       <PopoverContent side="top" align="start" className="w-72">
-        <section aria-label="任务材料" className="flex flex-col gap-2">
+        <section aria-label="任务附件" className="flex flex-col gap-2">
           <Button
             type="button"
             variant="ghost"
@@ -56,12 +56,12 @@ export function TaskInputs({
             onClick={() => inputRef.current?.click()}
           >
             <Paperclip />
-            {busy ? "正在上传…" : "添加材料"}
+            {busy ? "正在上传…" : "添加附件"}
           </Button>
           <input
             ref={inputRef}
             hidden
-            aria-label="上传任务材料，每个文件最多 20 MiB"
+            aria-label="上传任务附件，每个文件最多 20 MiB"
             id={`inputs-${id}`}
             type="file"
             disabled={disabled || busy}
@@ -110,7 +110,7 @@ export function TaskInputs({
                   size="sm"
                   onClick={() => void files.refetch()}
                 >
-                  重新读取材料
+                  重新加载附件
                 </Button>
               )}
             </Alert>

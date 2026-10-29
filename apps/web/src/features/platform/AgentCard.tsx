@@ -24,11 +24,7 @@ import {
   DropdownMenuItem,
 } from "@/components/ui/dropdown-menu";
 import type { Agent } from "./catalog";
-const toolNames: Record<string, string> = {
-  collaboration: "多智能体协作",
-  execution: "任务执行",
-  web: "联网检索",
-};
+import { agentToolNames } from "./agentTools";
 export function AgentCard({
   agent,
   mine,
@@ -37,6 +33,7 @@ export function AgentCard({
   onEdit,
   onPublish,
   onComments,
+  onDelete,
 }: {
   agent: Agent;
   mine: boolean;
@@ -45,8 +42,12 @@ export function AgentCard({
   onEdit: () => void;
   onPublish: () => void;
   onComments: () => void;
+  onDelete: () => void;
 }) {
   const published = !!agent.published_version;
+  const changed = mine && published && agent.has_unpublished_changes;
+  const invalidDraft = mine && !!agent.draft_error;
+  const identifier = `${agent.name} · ${agent.id.slice(0, 8)}`;
   return (
     <Card className="agent-library-card">
       <CardHeader>
@@ -55,12 +56,15 @@ export function AgentCard({
             <Bot aria-hidden="true" />
           </div>
           <span className="text-xs text-muted-foreground">
-            {published ? "已发布" : "草稿"}
+            {changed ? "有未发布修改" : published ? "已发布" : "草稿"}
           </span>
         </div>
         <CardTitle className="min-w-0 break-words text-base leading-6">
           {agent.name}
         </CardTitle>
+        <p className="text-xs text-muted-foreground" title={agent.id}>
+          编号 {agent.id.slice(0, 8)}
+        </p>
         <CardDescription
           className="line-clamp-2 min-h-10 break-words leading-5"
           title={agent.description}
@@ -68,63 +72,114 @@ export function AgentCard({
           {agent.description || "尚未添加简介"}
         </CardDescription>
       </CardHeader>
-      <CardContent className="mt-auto">
+      <CardContent className="mt-auto flex flex-col gap-2">
         <p className="truncate text-xs text-muted-foreground">
           {(agent.draft.tools ?? [])
-            .map((t) => toolNames[t] ?? t)
+            .map((t) => agentToolNames[t] ?? t)
             .join(" · ") || "专注对话"}
         </p>
+        {changed && (
+          <p className="text-xs text-muted-foreground">
+            这里显示当前草稿；已发布版本尚未更新。
+          </p>
+        )}
+        {invalidDraft && (
+          <p
+            className="text-xs text-destructive"
+            title={agent.draft_error ?? undefined}
+          >
+            草稿有问题，请编辑后再试运行。
+          </p>
+        )}
       </CardContent>
-      <CardFooter className="justify-between gap-2">
+      <CardFooter className="flex-col items-stretch gap-2">
         {mine ? (
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
+          <>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={busy}
+                onClick={onEdit}
+              >
+                <Pencil data-icon="inline-start" />
+                编辑
+              </Button>
+              <div className="flex items-center gap-1">
+                <Button
+                  size="sm"
+                  variant={changed || !published ? "secondary" : "outline"}
+                  disabled={busy || invalidDraft}
+                  onClick={() => onStart(true)}
+                >
+                  <Play data-icon="inline-start" />
+                  试运行草稿
+                </Button>
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <Button
+                      variant="ghost"
+                      size="icon-sm"
+                      disabled={busy}
+                      aria-label={`${identifier} 的更多操作`}
+                    >
+                      <MoreHorizontal />
+                    </Button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end">
+                    <DropdownMenuGroup>
+                      <DropdownMenuItem
+                        disabled={invalidDraft || (published && !changed)}
+                        onSelect={onPublish}
+                      >
+                        <Upload data-icon="inline-start" />
+                        {published ? "发布新版本" : "发布智能体"}
+                      </DropdownMenuItem>
+                      <DropdownMenuItem
+                        variant="destructive"
+                        onSelect={onDelete}
+                      >
+                        删除智能体
+                      </DropdownMenuItem>
+                    </DropdownMenuGroup>
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              </div>
+            </div>
+            {published && (
               <Button
                 variant="ghost"
-                size="icon-sm"
+                size="sm"
                 disabled={busy}
-                aria-label={`${agent.name} 的管理操作`}
+                onClick={() => onStart(false)}
               >
-                <MoreHorizontal />
+                使用已发布版本
+                <ArrowUpRight data-icon="inline-end" />
               </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="start">
-              <DropdownMenuGroup>
-                <DropdownMenuItem onSelect={onEdit}>
-                  <Pencil />
-                  编辑草稿
-                </DropdownMenuItem>
-                <DropdownMenuItem onSelect={() => onStart(true)}>
-                  <Play />
-                  试运行草稿
-                </DropdownMenuItem>
-                <DropdownMenuItem onSelect={onPublish}>
-                  <Upload />
-                  发布新版本
-                </DropdownMenuItem>
-              </DropdownMenuGroup>
-            </DropdownMenuContent>
-          </DropdownMenu>
+            )}
+          </>
         ) : (
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={onComments}
-            aria-label={`查看 ${agent.name} 的评论`}
-          >
-            <MessageSquare data-icon="inline-start" />
-            评论
-          </Button>
+          <div className="flex items-center justify-between gap-2">
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={onComments}
+              aria-label={`查看 ${identifier} 的评论`}
+            >
+              <MessageSquare data-icon="inline-start" />
+              评论
+            </Button>
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={busy}
+              onClick={() => onStart(false)}
+            >
+              开始对话
+              <ArrowUpRight data-icon="inline-end" />
+            </Button>
+          </div>
         )}
-        <Button
-          size="sm"
-          variant={published ? "secondary" : "outline"}
-          disabled={busy}
-          onClick={() => onStart(!published)}
-        >
-          {published ? "开始对话" : "试运行"}
-          <ArrowUpRight data-icon="inline-end" />
-        </Button>
       </CardFooter>
     </Card>
   );

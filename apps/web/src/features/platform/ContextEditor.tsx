@@ -11,6 +11,7 @@ import {
   DialogDescription,
 } from "@/components/ui/dialog";
 import { platformRequest } from "@/lib/platform";
+import { requestNavigation, useUnsavedChanges } from "@/lib/unsavedChanges";
 
 type Item = {
   id: string;
@@ -31,6 +32,18 @@ export function ContextEditor({
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [title, setTitle] = useState(row?.title ?? "");
+  const [content, setContent] = useState(row?.content ?? "");
+  const dirty =
+    open &&
+    (content !== (row?.content ?? "") ||
+      (kind === "knowledge" && title !== (row?.title ?? "")));
+  useUnsavedChanges(dirty);
+  const close = () => {
+    if (busy) return;
+    if (dirty) requestNavigation(() => setOpen(false));
+    else setOpen(false);
+  };
   return (
     <>
       <Button
@@ -38,25 +51,29 @@ export function ContextEditor({
         size="sm"
         onClick={() => {
           setError("");
+          setTitle(row?.title ?? "");
+          setContent(row?.content ?? "");
           setOpen(true);
         }}
       >
-        {row ? "编辑" : `添加${kind === "memory" ? "记忆" : "知识"}`}
+        {row ? "编辑" : `添加${kind === "memory" ? "记忆" : "资料"}`}
       </Button>
       <Dialog
         open={open}
         onOpenChange={(value) => {
-          if (!busy) setOpen(value);
+          if (!value) close();
         }}
       >
         <DialogContent className="max-h-[85vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>
               {row ? "编辑" : "添加"}
-              {kind === "memory" ? "记忆" : "知识"}
+              {kind === "memory" ? "记忆" : "资料"}
             </DialogTitle>
             <DialogDescription>
-              修改会用于之后的任务。已发布的智能体仍使用发布时的内容。
+              {kind === "memory"
+                ? "修改会用于之后的任务，不受智能体发布版本影响。"
+                : "修改后可用于草稿试运行。要更新已发布智能体使用的资料，请重新发布。"}
             </DialogDescription>
           </DialogHeader>
           {error && <p role="alert">{error}</p>}
@@ -96,7 +113,9 @@ export function ContextEditor({
                   <Input
                     id={`edit-title-${row?.id ?? "new"}`}
                     name="title"
-                    defaultValue={row?.title ?? ""}
+                    value={title}
+                    onChange={(event) => setTitle(event.target.value)}
+                    disabled={busy}
                     required
                   />
                 </Field>
@@ -108,7 +127,9 @@ export function ContextEditor({
                 <Textarea
                   id={`edit-content-${row?.id ?? "new"}`}
                   name="content"
-                  defaultValue={row?.content ?? ""}
+                  value={content}
+                  onChange={(event) => setContent(event.target.value)}
+                  disabled={busy}
                   className="min-h-40"
                   maxLength={32000}
                   required
@@ -119,7 +140,7 @@ export function ContextEditor({
                   variant="ghost"
                   type="button"
                   disabled={busy}
-                  onClick={() => setOpen(false)}
+                  onClick={close}
                 >
                   取消
                 </Button>

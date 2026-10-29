@@ -1,5 +1,6 @@
 import { AdminAgentEditor } from "@/features/admin/AdminAgentEditor";
 import { useState } from "react";
+import { requestNavigation, useUnsavedChanges } from "@/lib/unsavedChanges";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useAuth } from "@/features/auth/useAuth";
 import { platformRequest } from "@/lib/platform";
@@ -20,7 +21,7 @@ import {
   NativeSelectOption,
 } from "@/components/ui/native-select";
 import { BookOpen, ArrowLeft, RefreshCw } from "lucide-react";
-import { decode, useSkills, type Detail } from "./catalog";
+import { decode, useSkills, type Detail, type Skill } from "./catalog";
 export { useSkills } from "./catalog";
 export function SkillLibrary() {
   const { me } = useAuth();
@@ -38,7 +39,7 @@ export function SkillLibrary() {
     queryFn: ({ signal }) =>
       platformRequest<Detail>(`/skills/${selected}`, "GET", undefined, signal),
   });
-  async function action(work: () => Promise<unknown>) {
+  async function action(work: () => Promise<unknown>, message: string) {
     setBusy(true);
     setError("");
     setSuccess("");
@@ -46,7 +47,7 @@ export function SkillLibrary() {
       await work();
       await query.invalidateQueries({ queryKey: ["skills"] });
       await query.invalidateQueries({ queryKey: ["skill"] });
-      setSuccess("已保存。");
+      setSuccess(message);
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -62,7 +63,7 @@ export function SkillLibrary() {
             setEditing(null);
             void detail.refetch();
           }}
-          backLabel="返回 Skill"
+          backLabel="返回技能"
         />
       </section>
     );
@@ -71,9 +72,9 @@ export function SkillLibrary() {
       <div className="mx-auto flex max-w-5xl flex-col gap-5">
         <header className="flex items-center justify-between gap-4">
           <div>
-            <h1 className="text-xl font-medium">Skill 库</h1>
+            <h1 className="text-xl font-medium">技能库</h1>
             <p className="mt-2 text-sm text-muted-foreground">
-              为智能体添加可复用的操作指南。
+              管理技能（Skills），为智能体提供完成特定任务的操作说明。
             </p>
           </div>
           <Button
@@ -102,25 +103,29 @@ export function SkillLibrary() {
             <Button
               variant="ghost"
               className="self-start"
-              onClick={() => {
-                setSelected(null);
-                setError("");
-              }}
+              disabled={busy}
+              onClick={() =>
+                requestNavigation(() => {
+                  setSelected(null);
+                  setError("");
+                  setSuccess("");
+                })
+              }
             >
               <ArrowLeft />
-              返回 Skill 库
+              返回技能库
             </Button>
             {detail.isPending ? (
               <p role="status">正在读取…</p>
             ) : (
               detail.data && (
                 <SkillDetail
-                  key={detail.data.revision + detail.data.id}
+                  key={detail.data.id}
                   item={detail.data}
                   admin={admin}
                   busy={busy}
                   action={action}
-                  onEditAgent={setEditing}
+                  onEditAgent={(id) => requestNavigation(() => setEditing(id))}
                 />
               )
             )}
@@ -130,13 +135,13 @@ export function SkillLibrary() {
             {admin && (
               <details open={!list.data?.length || undefined}>
                 <summary className="cursor-pointer text-sm font-medium">
-                  导入 Skill
+                  导入技能
                 </summary>
                 <Card className="mt-3">
                   <CardHeader>
-                    <CardTitle>添加 Skill</CardTitle>
+                    <CardTitle>添加技能</CardTitle>
                     <CardDescription>
-                      从代码仓库导入，或上传已有的 Skill 文件。支持 SKILL.md 和
+                      从代码仓库导入，或上传已有的技能文件。支持 SKILL.md 和
                       ZIP，最大 10 MiB。
                     </CardDescription>
                   </CardHeader>
@@ -145,11 +150,13 @@ export function SkillLibrary() {
                       onSubmit={(e) => {
                         e.preventDefault();
                         const f = new FormData(e.currentTarget);
-                        void action(() =>
-                          platformRequest("/skills/import", "POST", {
-                            source: f.get("source"),
-                            name: f.get("name"),
-                          }),
+                        void action(
+                          () =>
+                            platformRequest("/skills/import", "POST", {
+                              source: f.get("source"),
+                              name: f.get("name"),
+                            }),
+                          "技能已导入，可到智能体编辑页添加。",
                         );
                       }}
                     >
@@ -169,11 +176,12 @@ export function SkillLibrary() {
                           </Field>
                           <Field>
                             <FieldLabel htmlFor="skill-name">
-                              Skill 名称
+                              仓库中的技能名称
                             </FieldLabel>
                             <Input
                               id="skill-name"
                               name="name"
+                              placeholder="例如：web-design-guidelines"
                               required
                               disabled={busy}
                             />
@@ -184,7 +192,7 @@ export function SkillLibrary() {
                         </div>
                         <Field>
                           <FieldLabel htmlFor="skill-upload">
-                            上传 Skill 包
+                            上传技能包
                           </FieldLabel>
                           <Input
                             id="skill-upload"
@@ -196,8 +204,14 @@ export function SkillLibrary() {
                               if (file) {
                                 const f = new FormData();
                                 f.append("file", file);
-                                void action(() =>
-                                  platformRequest("/skills/upload", "POST", f),
+                                void action(
+                                  () =>
+                                    platformRequest(
+                                      "/skills/upload",
+                                      "POST",
+                                      f,
+                                    ),
+                                  "技能已上传，可到智能体编辑页添加。",
                                 );
                               }
                               e.target.value = "";
@@ -211,16 +225,16 @@ export function SkillLibrary() {
               </details>
             )}
             {list.isPending ? (
-              <p role="status">正在加载 Skill 库…</p>
+              <p role="status">正在加载技能库…</p>
             ) : !list.data?.length ? (
               <Card>
                 <CardContent className="flex flex-col items-center gap-3 py-12">
                   <BookOpen />
-                  <p>还没有可用 Skill</p>
+                  <p>还没有技能</p>
                   <p className="text-sm text-muted-foreground">
                     {admin
                       ? "先导入一份操作指南，再到智能体编辑页添加。"
-                      : "请管理员导入业务 Skill。"}
+                      : "请联系管理员添加技能。"}
                   </p>
                 </CardContent>
               </Card>
@@ -240,7 +254,10 @@ export function SkillLibrary() {
                       </span>
                       <Button
                         variant="outline"
-                        onClick={() => setSelected(s.id)}
+                        onClick={() => {
+                          setSuccess("");
+                          setSelected(s.id);
+                        }}
                       >
                         {admin ? "编辑" : "查看"}
                       </Button>
@@ -266,11 +283,31 @@ function SkillDetail({
   onEditAgent: (id: string) => void;
   admin: boolean;
   busy: boolean;
-  action: (work: () => Promise<unknown>) => Promise<void>;
+  action: (work: () => Promise<unknown>, message: string) => Promise<void>;
 }) {
-  const [path, setPath] = useState("SKILL.md");
-  const [content, setContent] = useState(decode(item.files["SKILL.md"]) ?? "");
-  const text = decode(item.files[path] ?? "");
+  const initial = (source: Detail, selected = "SKILL.md") => {
+    const path = selected in source.files ? selected : "SKILL.md";
+    const original = decode(source.files[path] ?? "");
+    return {
+      path,
+      original,
+      content: original ?? "",
+      revision: source.revision,
+      observedRevision: source.revision,
+    };
+  };
+  const [editor, setEditor] = useState(() => initial(item));
+  const { path, original: text, content } = editor;
+  const dirty = content !== (text ?? "");
+  if (item.revision !== editor.observedRevision) {
+    setEditor(
+      dirty
+        ? { ...editor, observedRevision: item.revision }
+        : initial(item, path),
+    );
+  }
+  const conflict = dirty && editor.revision !== item.revision;
+  useUnsavedChanges(dirty);
   return (
     <Card>
       <CardHeader>
@@ -284,11 +321,12 @@ function SkillDetail({
             : "已停用 · 不能添加到智能体"}
         </p>
         <p className="text-sm">
-          使用此 Skill 的草稿：{!item.used_by.length && "还没有"}
+          使用此技能的智能体草稿：{!item.used_by.length && "还没有"}
           {item.used_by.map((agent) => (
             <Button
               key={agent.id}
               variant="link"
+              disabled={busy}
               onClick={() => onEditAgent(agent.id)}
             >
               {agent.name} · {agent.id.slice(0, 8)}
@@ -311,10 +349,9 @@ function SkillDetail({
                 <NativeSelect
                   id="skill-file"
                   value={path}
-                  disabled={busy || content !== (text ?? "")}
+                  disabled={busy || dirty}
                   onChange={(e) => {
-                    setPath(e.target.value);
-                    setContent(decode(item.files[e.target.value]) ?? "");
+                    setEditor(initial(item, e.target.value));
                   }}
                 >
                   {Object.keys(item.files).map((p) => (
@@ -326,8 +363,7 @@ function SkillDetail({
                 <FieldLabel htmlFor="skill-content">文件内容</FieldLabel>
                 {text === null ? (
                   <p>
-                    这个文件不能在线编辑。需要修改时，请上传包含它的完整 Skill
-                    文件包。
+                    这个文件不能在线编辑。需要修改时，请上传包含它的完整技能包。
                   </p>
                 ) : (
                   <Textarea
@@ -336,49 +372,69 @@ function SkillDetail({
                     value={content}
                     readOnly={!admin}
                     disabled={busy}
-                    onChange={(e) => setContent(e.target.value)}
+                    onChange={(e) =>
+                      setEditor({ ...editor, content: e.target.value })
+                    }
                   />
                 )}
               </Field>
             </FieldGroup>
             {admin && (
               <>
+                {conflict && (
+                  <p role="alert" className="text-sm text-destructive">
+                    此技能已在别处更新，当前编辑内容已保留。请先复制需要保留的内容，再加载新版继续编辑。
+                  </p>
+                )}
                 <div className="flex gap-3">
                   <Button
-                    disabled={busy || text === null || text === content}
+                    disabled={
+                      busy || conflict || text === null || text === content
+                    }
                     onClick={() =>
-                      void action(() =>
-                        platformRequest(`/skills/${item.id}/file`, "PUT", {
-                          path,
-                          content,
-                          revision: item.revision,
-                        }),
-                      )
+                      void action(async () => {
+                        const saved = await platformRequest<Skill>(
+                          `/skills/${item.id}/file`,
+                          "PUT",
+                          {
+                            path,
+                            content,
+                            revision: editor.revision,
+                          },
+                        );
+                        setEditor((previous) => ({
+                          ...previous,
+                          original: content,
+                          revision: saved.revision,
+                        }));
+                      }, "修改已保存。")
                     }
                   >
                     保存修改
                   </Button>
-                  {content !== (text ?? "") && (
+                  {dirty && (
                     <Button
                       variant="ghost"
                       disabled={busy}
-                      onClick={() => setContent(text ?? "")}
+                      onClick={() => setEditor(initial(item, path))}
                     >
-                      取消修改
+                      {conflict ? "放弃修改，加载新版" : "取消修改"}
                     </Button>
                   )}
                   {item.source !== "upload" && (
                     <Button
                       variant="outline"
-                      disabled={busy}
+                      disabled={busy || dirty}
                       onClick={() =>
-                        void action(() =>
-                          platformRequest("/skills/import", "POST", {
-                            source: item.source,
-                            name: item.name,
-                            replace_id: item.id,
-                            revision: item.revision,
-                          }),
+                        void action(
+                          () =>
+                            platformRequest("/skills/import", "POST", {
+                              source: item.source,
+                              name: item.name,
+                              replace_id: item.id,
+                              revision: item.revision,
+                            }),
+                          "已从原仓库更新技能。",
                         )
                       }
                     >
@@ -386,30 +442,37 @@ function SkillDetail({
                     </Button>
                   )}
                 </div>
+                {dirty && (
+                  <p role="status" className="text-sm text-muted-foreground">
+                    有未保存的修改。请先保存或取消修改，再切换文件或更新技能。
+                  </p>
+                )}
                 <details>
                   <summary className="cursor-pointer text-sm text-muted-foreground">
                     上传文件替换
                   </summary>
                   <Field className="mt-3">
                     <FieldLabel htmlFor="replace-skill">
-                      上传新版 Skill 文件包
+                      上传新版技能包
                     </FieldLabel>
                     <Input
                       id="replace-skill"
                       type="file"
                       accept=".zip,.md"
-                      disabled={busy}
+                      disabled={busy || dirty}
                       onChange={(e) => {
                         const file = e.target.files?.[0];
                         if (file) {
                           const f = new FormData();
                           f.append("file", file);
-                          void action(() =>
-                            platformRequest(
-                              `/skills/upload?replace_id=${item.id}&revision=${item.revision}`,
-                              "POST",
-                              f,
-                            ),
+                          void action(
+                            () =>
+                              platformRequest(
+                                `/skills/upload?replace_id=${item.id}&revision=${item.revision}`,
+                                "POST",
+                                f,
+                              ),
+                            "技能文件已替换。",
                           );
                         }
                         e.target.value = "";
@@ -426,23 +489,24 @@ function SkillDetail({
             <summary className="cursor-pointer text-sm">启用与停用</summary>
             <div className="mt-3 flex flex-col gap-3">
               <p className="text-sm text-muted-foreground">
-                停用后，不能再给智能体添加此
-                Skill。已有草稿需移除它后才能保存或试运行；已发布的智能体和已开始的任务不受影响。可以随时重新启用。
+                停用后，不能再给智能体添加此技能。已有草稿需移除它后才能保存或试运行；已发布的智能体和已开始的任务不受影响。可以随时重新启用。
               </p>
               <div>
                 <Button
                   variant="outline"
-                  disabled={busy}
+                  disabled={busy || dirty}
                   onClick={() =>
-                    void action(() =>
-                      platformRequest(`/skills/${item.id}/state`, "PUT", {
-                        enabled: !item.enabled,
-                        revision: item.revision,
-                      }),
+                    void action(
+                      () =>
+                        platformRequest(`/skills/${item.id}/state`, "PUT", {
+                          enabled: !item.enabled,
+                          revision: item.revision,
+                        }),
+                      item.enabled ? "技能已停用。" : "技能已启用。",
                     )
                   }
                 >
-                  {item.enabled ? "停用此 Skill" : "重新启用"}
+                  {item.enabled ? "停用技能" : "重新启用"}
                 </Button>
               </div>
             </div>

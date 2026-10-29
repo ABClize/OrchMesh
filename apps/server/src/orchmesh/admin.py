@@ -233,18 +233,18 @@ def router(auth, db, manager):
                         "description": a.description,
                         "published_version": a.published_version,
                         "owner": email or "已删除账户",
-                        "status": "已归档"
+                        "status": "已删除"
                         if a.archived
                         else "已发布"
                         if a.published_version
                         else "草稿",
                         "created_at": a.created_at,
                         "draft_skills": [
-                            names.get(b["id"], "已移除的 Skill")
+                            names.get(b["id"], "已移除的技能")
                             for b in a.draft.get("skills", [])
                         ],
                         "published_skills": [
-                            names.get(b["id"], "已移除的 Skill")
+                            names.get(b["id"], "已移除的技能")
                             for b in (published or {}).get("skills", [])
                         ],
                     }

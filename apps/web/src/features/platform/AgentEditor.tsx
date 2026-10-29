@@ -1,14 +1,14 @@
+import { requestNavigation, useUnsavedChanges } from "@/lib/unsavedChanges";
+import { agentTools } from "./agentTools";
+import { DeleteAgentDialog } from "./DeleteAgentDialog";
 import { SkillVersionPreview } from "@/features/skills/SkillVersionPreview";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useState } from "react";
 import { ResourcePicker } from "./ResourcePicker";
 import { useSkills } from "@/features/skills/catalog";
 import { useQuery } from "@tanstack/react-query";
-import {
-  NativeSelect,
-  NativeSelectOption,
-} from "@/components/ui/native-select";
 import { Button } from "@/components/ui/button";
+import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
@@ -17,13 +17,17 @@ import { useCatalogAction, type Agent, type ContextItem } from "./catalog";
 export function AgentEditor({
   agent,
   onClose,
+  onSaved,
   backLabel = "返回智能体库",
 }: {
   agent: Agent;
   onClose: () => void;
+  onSaved?: () => void;
   backLabel?: string;
 }) {
   const skills = useSkills();
+  const [draft, setDraft] = useState(agent.draft);
+  const [deleting, setDeleting] = useState(false);
   const [tab, setTab] = useState("basic");
   const [preview, setPreview] = useState<{
     id: string;
@@ -33,7 +37,15 @@ export function AgentEditor({
   const [knowledgeIds, setKnowledgeIds] = useState(
     agent.draft.knowledge_ids ?? [],
   );
+  const dirty =
+    JSON.stringify(draft) !== JSON.stringify(agent.draft) ||
+    JSON.stringify(bindings) !== JSON.stringify(agent.draft.skills ?? []) ||
+    JSON.stringify(knowledgeIds) !==
+      JSON.stringify(agent.draft.knowledge_ids ?? []);
+  useUnsavedChanges(dirty);
+  const close = () => requestNavigation(onClose);
   const { action, busy, error } = useCatalogAction();
+  const readOnly = !!agent.archived;
   const knowledge = useQuery({
     queryKey: ["knowledge", agent.id],
     queryFn: ({ signal }) =>
@@ -46,22 +58,34 @@ export function AgentEditor({
   });
   return (
     <section className="mx-auto flex max-w-3xl flex-col gap-5">
-      <Button variant="ghost" className="self-start" onClick={onClose}>
+      <Button
+        variant="ghost"
+        className="self-start"
+        onClick={close}
+        disabled={busy}
+      >
         {backLabel}
       </Button>
       <div>
         <h2 className="text-xl font-medium">
-          编辑 {agent.name} · {agent.id.slice(0, 8)}
+          {readOnly ? "查看" : "编辑"} {agent.name} · {agent.id.slice(0, 8)}
         </h2>
         <p className="mt-2 text-sm text-muted-foreground">
-          修改草稿不会改变已发布版本。保存后可试运行，再发布新版本。
+          {readOnly
+            ? "此智能体已删除，仅供查看。"
+            : "修改草稿不会改变已发布版本。保存后可试运行，再发布新版本。"}
         </p>
       </div>
+      {agent.draft_error && !readOnly && (
+        <Alert variant="destructive">
+          <AlertDescription>{agent.draft_error}</AlertDescription>
+        </Alert>
+      )}
       {knowledge.error && (
         <p role="alert">
           {knowledge.error.message}{" "}
           <Button variant="outline" onClick={() => void knowledge.refetch()}>
-            重新读取知识
+            重新加载资料
           </Button>
         </p>
       )}
@@ -69,7 +93,7 @@ export function AgentEditor({
         onSubmit={(event) => {
           event.preventDefault();
           const data = new FormData(event.currentTarget);
-          if (agent && knowledge.data)
+          if (!readOnly && knowledge.data)
             void action(async () => {
               await platformRequest(`/agents/${agent.id}`, "PUT", {
                 ...agent.draft,
@@ -77,11 +101,12 @@ export function AgentEditor({
                 description: String(data.get("description")),
                 instructions: String(data.get("instructions")),
                 tools: ["collaboration", "execution", "web"].filter(
-                  (name) => data.get(name) === "yes",
+                  (name) => data.get(name) === "on",
                 ),
                 skills: bindings,
                 knowledge_ids: knowledgeIds,
               });
+              onSaved?.();
               onClose();
             });
         }}
@@ -89,8 +114,10 @@ export function AgentEditor({
         <Tabs value={tab} onValueChange={setTab} className="mb-5">
           <TabsList>
             <TabsTrigger value="basic">基本信息</TabsTrigger>
-            <TabsTrigger value="rules">行为规则</TabsTrigger>
-            <TabsTrigger value="resources">能力与资源</TabsTrigger>
+            <TabsTrigger value="rules">提示词</TabsTrigger>
+            <TabsTrigger value="tools">工具</TabsTrigger>
+            <TabsTrigger value="knowledge">知识库</TabsTrigger>
+            <TabsTrigger value="skills">技能</TabsTrigger>
           </TabsList>
         </Tabs>
         <FieldGroup>
@@ -103,15 +130,22 @@ export function AgentEditor({
                   name="name"
                   onInvalid={() => setTab("basic")}
                   required
-                  defaultValue={agent.draft.name}
+                  value={draft.name}
+                  disabled={busy || readOnly}
+                  onChange={(e) => setDraft({ ...draft, name: e.target.value })}
                 />
               </Field>
               <Field>
-                <FieldLabel htmlFor="agent-description">职责</FieldLabel>
+                <FieldLabel htmlFor="agent-description">简介</FieldLabel>
                 <Input
                   id="agent-description"
                   name="description"
-                  defaultValue={agent.draft.description}
+                  placeholder="例如：整理销售报表，分析销售趋势"
+                  value={draft.description}
+                  disabled={busy || readOnly}
+                  onChange={(e) =>
+                    setDraft({ ...draft, description: e.target.value })
+                  }
                 />
               </Field>
             </FieldGroup>
@@ -119,72 +153,113 @@ export function AgentEditor({
           <div hidden={tab !== "rules"}>
             <FieldGroup>
               <Field>
-                <FieldLabel htmlFor="agent-instructions">行为规则</FieldLabel>
+                <FieldLabel htmlFor="agent-instructions">提示词</FieldLabel>
+                <p className="text-sm text-muted-foreground">
+                  告诉智能体扮演什么角色、怎样完成任务，以及如何回答用户。
+                </p>
                 <Textarea
                   className="h-80 field-sizing-fixed overflow-y-auto"
                   id="agent-instructions"
                   name="instructions"
                   onInvalid={() => setTab("rules")}
                   required
-                  defaultValue={agent.draft.instructions}
+                  value={draft.instructions}
+                  disabled={busy || readOnly}
+                  onChange={(e) =>
+                    setDraft({ ...draft, instructions: e.target.value })
+                  }
                 />
               </Field>
             </FieldGroup>
           </div>
-          <div hidden={tab !== "resources"}>
+          <div hidden={tab !== "tools"}>
             <FieldGroup>
-              {(
-                [
-                  ["collaboration", "自动协作"],
-                  ["execution", "代码执行与文件"],
-                  ["web", "网页阅读"],
-                ] as const
-              ).map(([name, label]) => (
-                <Field key={name}>
-                  <FieldLabel htmlFor={`capability-${name}`}>
-                    {label}
-                  </FieldLabel>
-                  <NativeSelect
-                    id={`capability-${name}`}
-                    name={name}
-                    defaultValue={
-                      agent.draft.tools?.includes(name) ? "yes" : "no"
+              <p className="text-sm text-muted-foreground">
+                勾选允许使用的工具，智能体会根据任务需要调用。
+              </p>
+              {agentTools.map((tool) => (
+                <Field key={tool.id} orientation="horizontal">
+                  <input
+                    type="checkbox"
+                    className="mt-1 size-4 accent-primary"
+                    id={`capability-${tool.id}`}
+                    name={tool.id}
+                    checked={draft.tools?.includes(tool.id) ?? false}
+                    onChange={(e) =>
+                      setDraft({
+                        ...draft,
+                        tools: e.target.checked
+                          ? [...(draft.tools ?? []), tool.id]
+                          : draft.tools?.filter((id) => id !== tool.id),
+                      })
                     }
-                  >
-                    <NativeSelectOption value="yes">启用</NativeSelectOption>
-                    <NativeSelectOption value="no">停用</NativeSelectOption>
-                  </NativeSelect>
+                    disabled={busy || readOnly}
+                  />
+                  <div className="flex flex-col gap-1">
+                    <FieldLabel htmlFor={`capability-${tool.id}`}>
+                      {tool.name}
+                    </FieldLabel>
+                    <p className="text-sm text-muted-foreground">
+                      {tool.description}
+                    </p>
+                  </div>
                 </Field>
               ))}
+            </FieldGroup>
+          </div>
+          <div hidden={tab !== "knowledge"}>
+            <FieldGroup>
+              <p className="text-sm text-muted-foreground">
+                添加产品介绍、业务规则等参考资料，供智能体回答问题时使用。资料在「知识与记忆」中管理。
+              </p>
               <ResourcePicker
-                title="知识"
+                title="资料"
                 items={(knowledge.data ?? []).map((k) => ({
                   id: k.id,
-                  name: k.title || "未命名知识",
+                  name: k.title || "未命名资料",
+                  description: k.content,
                 }))}
+                extra={(id) => (
+                  <details className="mt-2 text-sm">
+                    <summary className="cursor-pointer text-muted-foreground">
+                      查看内容
+                    </summary>
+                    <p className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap">
+                      {knowledge.data?.find((item) => item.id === id)
+                        ?.content ?? "资料暂不可用"}
+                    </p>
+                  </details>
+                )}
                 selected={knowledgeIds}
-                disabled={busy || !knowledge.data}
+                disabled={busy || readOnly || !knowledge.data}
                 onAdd={(id) => setKnowledgeIds([...knowledgeIds, id])}
                 onRemove={(id) =>
                   setKnowledgeIds(knowledgeIds.filter((k) => k !== id))
                 }
               />
+            </FieldGroup>
+          </div>
+          <div hidden={tab !== "skills"}>
+            <FieldGroup>
+              <p className="text-sm text-muted-foreground">
+                技能（Skills）是可复用的任务操作说明，可包含脚本和参考文件。选择后，智能体就能按这些说明完成任务。
+              </p>
               {skills.error && (
                 <p role="alert">
                   {skills.error.message}
                   <Button type="button" onClick={() => void skills.refetch()}>
-                    重新读取 Skills
+                    重新加载技能
                   </Button>
                 </p>
               )}
               <ResourcePicker
-                title="Skill"
+                title="技能"
                 items={(skills.data ?? []).map((s) => ({
                   ...s,
                   disabled: !s.enabled,
                 }))}
                 selected={bindings.map((b) => b.id)}
-                disabled={busy || !skills.data}
+                disabled={busy || readOnly || !skills.data}
                 onAdd={(id) => {
                   const skill = skills.data?.find((s) => s.id === id);
                   if (skill)
@@ -212,7 +287,7 @@ export function AgentEditor({
                         <Button
                           type="button"
                           variant="link"
-                          disabled={busy}
+                          disabled={busy || readOnly}
                           onClick={() =>
                             setBindings(
                               bindings.map((b) =>
@@ -223,7 +298,7 @@ export function AgentEditor({
                             )
                           }
                         >
-                          有新版 · 更新
+                          更新到最新版
                         </Button>
                       ) : null}
                     </>
@@ -232,25 +307,49 @@ export function AgentEditor({
               />
             </FieldGroup>
           </div>
+          {dirty && (
+            <p role="status" className="text-sm text-muted-foreground">
+              有未保存的修改
+            </p>
+          )}
           <div className="sticky bottom-0 flex items-center gap-3 border-t bg-background py-4">
             <Button
               type="button"
               variant="outline"
-              onClick={onClose}
+              onClick={close}
               disabled={busy}
             >
               {backLabel}
             </Button>
+            {!agent.archived && (
+              <Button
+                type="button"
+                variant="destructive"
+                disabled={busy || readOnly}
+                onClick={() => setDeleting(true)}
+              >
+                删除智能体
+              </Button>
+            )}
             {error && <p role="alert">{error}</p>}
-            <Button
-              type="submit"
-              disabled={busy || !knowledge.data || !skills.data}
-            >
-              {busy ? "正在保存…" : "保存草稿"}
-            </Button>
+            {!readOnly && (
+              <Button
+                type="submit"
+                disabled={busy || !knowledge.data || !skills.data}
+              >
+                {busy ? "正在保存…" : "保存草稿"}
+              </Button>
+            )}
           </div>
         </FieldGroup>
       </form>
+      {deleting && (
+        <DeleteAgentDialog
+          agent={agent}
+          onClose={() => setDeleting(false)}
+          onDeleted={onClose}
+        />
+      )}
       {preview && (
         <SkillVersionPreview {...preview} onClose={() => setPreview(null)} />
       )}

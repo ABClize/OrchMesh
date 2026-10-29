@@ -21,7 +21,7 @@ function describeEfforts(profile: Profile) {
     : Object.keys(profile.reasoning_efforts ?? {});
   return levels.length
     ? levels.map((level) => effortNames[level] ?? level).join(" / ")
-    : "自动识别思考强度";
+    : "暂无可选的思考强度";
 }
 export function ModelSettings() {
   const query = useQueryClient();
@@ -50,7 +50,7 @@ export function ModelSettings() {
           <div>
             <h1 className="text-xl font-semibold">模型设置</h1>
             <p className="mt-2 text-sm text-muted-foreground">
-              管理工作空间模型，保存后立即用于输入框选择。
+              添加模型后，即可在对话输入框中切换。
             </p>
           </div>
           <Button

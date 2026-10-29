@@ -1,10 +1,12 @@
 import uuid
 from contextlib import aclosing
 
+import pytest
 from conftest import authenticated
 from sqlalchemy import select
 
-from orchmesh.storage import AgentVersion, Task
+from orchmesh.platform.catalog import freeze_definition
+from orchmesh.storage import AgentDefinition, AgentVersion, Skill, SkillRevision, Task
 
 DEFINITION = {
     "name": "Translator",
@@ -20,6 +22,8 @@ async def test_drafts_private_publish_requires_confirmation_and_matching_trial(a
     async with aclosing(one), aclosing(two):
         agent = (await one.post("/api/agents", json=DEFINITION)).json()
         identifier = agent["id"]
+        assert agent["has_unpublished_changes"] is True
+        assert agent["draft_error"] is None
         assert (await two.get("/api/agents")).json() == []
         assert (
             await two.put(f"/api/agents/{identifier}", json=DEFINITION)
@@ -51,12 +55,19 @@ async def test_drafts_private_publish_requires_confirmation_and_matching_trial(a
         )
         assert published.status_code == 200
         version = published.json()["published_version"]
+        assert published.json()["has_unpublished_changes"] is False
+        assert published.json()["draft_error"] is None
         changed = {**DEFINITION, "instructions": "A new unpublished instruction"}
-        assert (
-            await one.put(f"/api/agents/{identifier}", json=changed)
-        ).status_code == 200
+        edited = await one.put(f"/api/agents/{identifier}", json=changed)
+        assert edited.status_code == 200
+        assert edited.json()["has_unpublished_changes"] is True
+        assert (await one.get("/api/agents?mine=true")).json()[0][
+            "has_unpublished_changes"
+        ] is True
         public = (await two.get("/api/agents")).json()[0]
         assert public["draft"]["instructions"] == DEFINITION["instructions"]
+        assert public["has_unpublished_changes"] is False
+        assert public["draft_error"] is None
         async with app.state.db.sessions() as session:
             assert (await session.get(AgentVersion, version)).definition[
                 "instructions"
@@ -64,6 +75,181 @@ async def test_drafts_private_publish_requires_confirmation_and_matching_trial(a
         assert (
             await one.post(f"/api/agents/{identifier}/publish", json={"confirm": True})
         ).status_code == 409
+        restored = await one.put(f"/api/agents/{identifier}", json=DEFINITION)
+        assert restored.json()["has_unpublished_changes"] is False
+        assert (await one.get(f"/api/agents/{identifier}")).json()[
+            "has_unpublished_changes"
+        ] is False
+
+
+async def test_publication_state_compares_effective_resources_and_contains_bad_drafts(
+    app,
+):
+    client = await authenticated(app)
+    async with aclosing(client):
+        resource = {"title": "产品说明", "content": "第一版"}
+        knowledge = (await client.post("/api/context/knowledge", json=resource)).json()[
+            "id"
+        ]
+        async with app.state.db.sessions.begin() as session:
+            session.add(
+                Skill(
+                    id="proof-skill",
+                    name="proof",
+                    description="说明",
+                    source="upload",
+                    revision="proof-v1",
+                )
+            )
+            for revision in ("proof-v1", "proof-v2"):
+                session.add(
+                    SkillRevision(
+                        id=revision,
+                        definition={"name": "proof", "description": "说明"},
+                        files={},
+                    )
+                )
+        definition = {
+            **DEFINITION,
+            "knowledge_ids": [knowledge],
+            "skills": [{"id": "proof-skill", "revision": "proof-v1"}],
+        }
+        agent = (await client.post("/api/agents", json=definition)).json()
+        healthy = (await client.post("/api/agents", json=DEFINITION)).json()
+        identifier = agent["id"]
+        async with app.state.db.sessions.begin() as session:
+            record = await session.get(AgentDefinition, identifier)
+            frozen = await freeze_definition(session, record)
+            session.add(
+                AgentVersion(
+                    id="resource-published", agent_id=identifier, definition=frozen
+                )
+            )
+            record.published_version = "resource-published"
+
+        async def state():
+            response = await client.get(f"/api/agents/{identifier}")
+            assert response.status_code == 200
+            return response.json()
+
+        assert (await state())["has_unpublished_changes"] is False
+        await client.put(
+            f"/api/context/knowledge/{knowledge}",
+            json={**resource, "content": "第二版"},
+        )
+        assert (await state())["has_unpublished_changes"] is True
+        await client.put(f"/api/context/knowledge/{knowledge}", json=resource)
+        assert (await state())["has_unpublished_changes"] is False
+
+        # Library updates do not change the pinned binding used by this draft.
+        async with app.state.db.sessions.begin() as session:
+            skill = await session.get(Skill, "proof-skill")
+            skill.revision = "proof-v2"
+        assert (await state())["has_unpublished_changes"] is False
+        changed = {
+            **definition,
+            "skills": [{"id": "proof-skill", "revision": "proof-v2"}],
+        }
+        edited = await client.put(f"/api/agents/{identifier}", json=changed)
+        assert edited.json()["has_unpublished_changes"] is True
+        await client.put(f"/api/agents/{identifier}", json=definition)
+        assert (await state())["has_unpublished_changes"] is False
+
+        async with app.state.db.sessions.begin() as session:
+            skill = await session.get(Skill, "proof-skill")
+            skill.enabled = False
+        listing = await client.get("/api/agents?mine=true")
+        assert listing.status_code == 200
+        rows = {item["id"]: item for item in listing.json()}
+        assert rows[identifier]["has_unpublished_changes"] is True
+        assert "编辑页" in rows[identifier]["draft_error"]
+        assert rows[healthy["id"]]["draft_error"] is None
+        assert (await state())["draft_error"] == rows[identifier]["draft_error"]
+        public = (await client.get("/api/agents")).json()[0]
+        assert public["has_unpublished_changes"] is False
+        assert public["draft_error"] is None
+        assert public["draft"] == frozen
+
+
+@pytest.mark.parametrize(
+    "missing_fields",
+    [
+        ("skills",),
+        ("knowledge_ids",),
+        ("knowledge",),
+        ("skills", "knowledge_ids", "knowledge"),
+    ],
+)
+async def test_optional_empty_resources_are_not_unpublished_changes(
+    app, missing_fields
+):
+    client = await authenticated(app)
+    async with aclosing(client):
+        agent = (await client.post("/api/agents", json=DEFINITION)).json()
+        identifier = agent["id"]
+        async with app.state.db.sessions.begin() as session:
+            record = await session.get(AgentDefinition, identifier)
+            frozen = await freeze_definition(session, record)
+            for field in missing_fields:
+                frozen.pop(field)
+            session.add(
+                AgentVersion(
+                    id="optional-resources", agent_id=identifier, definition=frozen
+                )
+            )
+            record.published_version = "optional-resources"
+            session.add(
+                Skill(
+                    id="new-skill",
+                    name="new-skill",
+                    description="说明",
+                    source="upload",
+                    revision="new-skill-v1",
+                )
+            )
+            session.add(
+                SkillRevision(
+                    id="new-skill-v1",
+                    definition={"name": "new-skill", "description": "说明"},
+                    files={},
+                )
+            )
+        detail = (await client.get(f"/api/agents/{identifier}")).json()
+        assert detail["has_unpublished_changes"] is False
+        assert detail["draft_error"] is None
+        assert (await client.get("/api/agents?mine=true")).json()[0][
+            "has_unpublished_changes"
+        ] is False
+        changed = {
+            **DEFINITION,
+            "skills": [{"id": "new-skill", "revision": "new-skill-v1"}],
+        }
+        updated = await client.put(f"/api/agents/{identifier}", json=changed)
+        assert updated.status_code == 200
+        assert updated.json()["has_unpublished_changes"] is True
+        restored = await client.put(f"/api/agents/{identifier}", json=DEFINITION)
+        assert restored.json()["has_unpublished_changes"] is False
+        async with app.state.db.sessions() as session:
+            version = await session.get(AgentVersion, "optional-resources")
+            assert version.definition == frozen
+
+
+async def test_missing_published_version_keeps_valid_draft_available(app):
+    client = await authenticated(app)
+    async with aclosing(client):
+        agent = (await client.post("/api/agents", json=DEFINITION)).json()
+        identifier = agent["id"]
+        async with app.state.db.sessions.begin() as session:
+            record = await session.get(AgentDefinition, identifier)
+            record.published_version = "missing-version"
+        response = await client.get(f"/api/agents/{identifier}")
+        assert response.status_code == 200
+        assert response.json()["has_unpublished_changes"] is True
+        assert response.json()["draft_error"] is None
+        listing = await client.get("/api/agents?mine=true")
+        assert listing.status_code == 200
+        assert listing.json()[0]["draft_error"] is None
+        assert (await client.get("/api/agents")).json() == []
 
 
 async def test_memory_ownership_disable_and_delete(app):
@@ -82,6 +268,60 @@ async def test_memory_ownership_disable_and_delete(app):
         ).status_code == 200
         assert (await one.get("/api/context/memory")).json()[0]["enabled"] is False
         assert (await one.delete("/api/context/memory/" + item)).status_code == 200
+
+
+async def test_knowledge_delete_requires_removing_draft_bindings(app):
+    one, two = await authenticated(app), await authenticated(app, "two@example.com")
+    async with aclosing(one), aclosing(two):
+        content = {"title": "业务规则", "content": "仅按已确认的规则回答。"}
+        item = (await one.post("/api/context/knowledge", json=content)).json()["id"]
+        definition = {**DEFINITION, "knowledge_ids": [item]}
+        agents = [
+            (await one.post("/api/agents", json={**definition, "name": name})).json()
+            for name in ("销售助手", "支持助手")
+        ]
+        frozen = {**agents[0]["draft"], "knowledge": [content]}
+        version_id = str(uuid.uuid4())
+        async with app.state.db.sessions.begin() as session:
+            session.add(
+                AgentVersion(id=version_id, agent_id=agents[0]["id"], definition=frozen)
+            )
+            agent = await session.get(AgentDefinition, agents[0]["id"])
+            agent.published_version = version_id
+
+        url = f"/api/context/knowledge/{item}"
+        assert (await two.delete(url)).status_code == 404
+        blocked = await one.delete(url)
+        assert blocked.status_code == 409
+        detail = blocked.json()["detail"]
+        assert "请先到对应智能体中移除此资料，再删除。" in detail
+        for agent in agents:
+            assert agent["name"] in detail
+            assert agent["id"][:8] in detail
+            saved = (await one.get(f"/api/agents/{agent['id']}")).json()
+            assert saved["draft"]["knowledge_ids"] == [item]
+        assert (await one.get("/api/context/knowledge")).json()[0]["id"] == item
+
+        archived, active = agents
+        assert (await one.delete(f"/api/agents/{archived['id']}")).status_code == 200
+        still_blocked = await one.delete(url)
+        assert still_blocked.status_code == 409
+        assert active["name"] in still_blocked.json()["detail"]
+        assert archived["name"] not in still_blocked.json()["detail"]
+        assert (
+            await one.put(
+                f"/api/agents/{active['id']}",
+                json={**active["draft"], "knowledge_ids": []},
+            )
+        ).status_code == 200
+        assert (await one.delete(url)).status_code == 200
+        assert (await one.get("/api/context/knowledge")).json() == []
+        async with app.state.db.sessions() as session:
+            archived_agent = await session.get(AgentDefinition, archived["id"])
+            assert archived_agent.archived is True
+            assert archived_agent.draft["knowledge_ids"] == [item]
+            version = await session.get(AgentVersion, version_id)
+            assert version.definition == frozen
 
 
 async def test_legacy_readonly_and_fork_preserve_file_binding(app):

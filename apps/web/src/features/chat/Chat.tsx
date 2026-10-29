@@ -1,4 +1,5 @@
 import { ReasoningSettings } from "./ReasoningSettings";
+import { useComposerDraft } from "./useComposerDraft";
 import { TaskInputs } from "../platform/TaskInputs";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Button } from "@/components/ui/button";
@@ -43,6 +44,7 @@ const components = { Welcome, ToolFallback: AffectTool, ToolGroup: ToolCards };
 
 export function Chat({
   id,
+  ownerId,
   onUnauthorized,
   active = true,
   archived = false,
@@ -50,12 +52,17 @@ export function Chat({
   modelId,
 }: {
   id: string;
+  ownerId: string;
   onUnauthorized: () => void;
   active?: boolean;
   archived?: boolean;
   reasoning?: string;
   modelId?: string | null;
 }) {
+  const { draft, storageError, setStorageError } = useComposerDraft(
+    ownerId,
+    id,
+  );
   const state = useChat();
   const savingModel =
     useIsMutating({ mutationKey: ["model-preference", id] }) > 0;
@@ -166,10 +173,10 @@ export function Chat({
         .join("\n");
       useChat.setState({ status: "running", error: null });
       try {
-        await sendPrompt(id, text);
+        await draft.send(text, () => sendPrompt(id, text));
+        void query.invalidateQueries({ queryKey: ["conversations", ownerId] });
         if (!mounted.current) return;
         subscribe();
-        void query.invalidateQueries({ queryKey: ["conversations"] });
       } catch (error) {
         if (!mounted.current) return;
         useChat.setState({ status: "failed", error: (error as Error).message });
@@ -185,9 +192,21 @@ export function Chat({
         useChat.setState({ error: "停止请求失败，请重试。" });
     },
   });
+  const composer = runtime.thread.composer;
+  useEffect(
+    () => draft.attach(composer, setStorageError),
+    [draft, composer, setStorageError],
+  );
   return (
     <AssistantRuntimeProvider runtime={runtime}>
       <div className="flex min-h-0 flex-1 flex-col">
+        {storageError && (
+          <Alert className="mx-auto mt-3 max-w-3xl">
+            <AlertDescription>
+              浏览器无法保存草稿，刷新前请先复制输入内容。
+            </AlertDescription>
+          </Alert>
+        )}
         {readOnly && (
           <Alert className="mx-auto mt-3 max-w-3xl">
             <AlertDescription>

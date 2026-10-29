@@ -145,8 +145,8 @@ export function spanTaskIds(span: ExecutionSpan): string[] {
 
 /** Explain the collaboration operation without mixing output into status records. */
 export function collaborationOperation(span: ExecutionSpan): string | null {
-  if (span.name === "get_task_result") return "按需读取最终结果";
-  if (span.name === "list_agent_tasks") return "查看状态 · 不读取结果";
+  if (span.name === "get_task_result") return "读取任务结果";
+  if (span.name === "list_agent_tasks") return "查看任务状态";
   if (span.name !== "wait_for_tasks") return null;
   const call = span.events.find((event) => event.type === "tool/call");
   try {
@@ -154,9 +154,7 @@ export function collaborationOperation(span: ExecutionSpan): string | null {
       typeof call?.data.arguments === "string"
         ? record(JSON.parse(call.data.arguments))
         : record(call?.data.arguments);
-    return args.mode === "any"
-      ? "等待任意一个完成 · 仅返回状态"
-      : "等待全部完成 · 仅返回状态";
+    return args.mode === "any" ? "等待任意一个任务完成" : "等待全部任务完成";
   } catch {
     return "等待协作任务 · 参数见原始记录";
   }

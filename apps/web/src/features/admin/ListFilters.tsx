@@ -94,7 +94,7 @@ export function ListFilters({
             ? [
                 ["draft", "草稿"],
                 ["published", "已发布"],
-                ["archived", "已归档"],
+                ["archived", "已删除"],
               ]
             : taskStatuses,
       )}

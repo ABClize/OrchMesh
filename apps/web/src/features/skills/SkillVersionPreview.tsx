@@ -58,9 +58,9 @@ export function SkillVersionPreview({
     >
       <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-5xl">
         <DialogHeader>
-          <DialogTitle>Skill 内容对照</DialogTitle>
+          <DialogTitle>技能版本对比</DialogTitle>
           <DialogDescription>
-            左侧是草稿选择的版本，右侧是库中最新版。此处只查看，不会更新草稿。
+            对比当前选择的版本和最新版，关闭后可决定是否更新。
           </DialogDescription>
         </DialogHeader>
         {query.isPending && <p role="status">正在读取…</p>}
@@ -90,8 +90,8 @@ export function SkillVersionPreview({
             <div className="grid grid-cols-2 gap-4">
               {(
                 [
-                  ["草稿选择", query.data.bound],
-                  ["库中最新", query.data.latest],
+                  ["当前版本", query.data.bound],
+                  ["最新版本", query.data.latest],
                 ] as const
               ).map(([label, item]) => (
                 <section key={label} className="min-w-0">
@@ -101,7 +101,7 @@ export function SkillVersionPreview({
                   <pre className="h-96 overflow-auto whitespace-pre-wrap break-all rounded-lg border p-3 text-xs">
                     {item.files[path] === undefined
                       ? "此版本没有该文件"
-                      : (decode(item.files[path]) ?? "二进制文件，无法预览")}
+                      : (decode(item.files[path]) ?? "此文件不支持文本预览")}
                   </pre>
                 </section>
               ))}

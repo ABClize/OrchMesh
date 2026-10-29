@@ -126,9 +126,9 @@ it("links batch collection results without trusting arbitrary tool output", () =
       },
     }),
   ]);
-  expect(collaborationOperation(spans[0])).toBe("等待全部完成 · 仅返回状态");
+  expect(collaborationOperation(spans[0])).toBe("等待全部任务完成");
   expect(collaborationOperation({ ...spans[0], name: "get_task_result" })).toBe(
-    "按需读取最终结果",
+    "读取任务结果",
   );
   expect(spanTaskIds(spans[0])).toEqual(["a", "b"]);
   expect(spanTaskIds({ ...spans[0], name: "list_agent_tasks" })).toEqual([

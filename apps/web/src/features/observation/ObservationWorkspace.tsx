@@ -99,7 +99,7 @@ export function ObservationWorkspace({
         {desktop ? (
           <span className="text-xs text-muted-foreground">
             {selection?.kind === "edge"
-              ? "此方向"
+              ? "所选调用关系"
               : selection?.kind === "task"
                 ? "所选调用"
                 : "所选智能体"}{" "}
@@ -179,7 +179,7 @@ export function ObservationWorkspace({
     <section className="observation-workspace" aria-label="协作工作空间">
       <div className="flex flex-wrap items-center justify-between gap-3 pb-4">
         <label className="flex min-w-0 flex-wrap items-center gap-2 text-sm">
-          观察范围
+          运行记录
           <NativeSelect
             className="max-w-72"
             value={scope}
@@ -206,7 +206,7 @@ export function ObservationWorkspace({
             <TabsList aria-label="协作展示方式">
               <TabsTrigger value="trace">全链路瀑布图</TabsTrigger>
               <TabsTrigger value="tree">调用树</TabsTrigger>
-              <TabsTrigger value="graph">聚合关系图</TabsTrigger>
+              <TabsTrigger value="graph">关系图</TabsTrigger>
               <TabsTrigger value="list">列表</TabsTrigger>
             </TabsList>
           </Tabs>

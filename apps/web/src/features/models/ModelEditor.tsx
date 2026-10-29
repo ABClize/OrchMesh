@@ -23,6 +23,7 @@ import {
 } from "@/components/ui/dialog";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { platformRequest as request } from "@/lib/platform";
+import { requestNavigation, useUnsavedChanges } from "@/lib/unsavedChanges";
 import { effortNames, type Profile, type Catalog, type Probe } from "./types";
 
 export function ModelEditor({
@@ -41,12 +42,18 @@ export function ModelEditor({
   const [form, setForm] = useState(model);
   const [secret, setSecret] = useState("");
   const [makeDefault, setMakeDefault] = useState(catalog.default === model.key);
-  const [mapping, setMapping] = useState(
+  const initialMapping =
     model.reasoning_efforts === null
       ? ""
-      : JSON.stringify(model.reasoning_efforts, null, 2),
-  );
+      : JSON.stringify(model.reasoning_efforts, null, 2);
+  const [mapping, setMapping] = useState(initialMapping);
   const [result, setResult] = useState<Probe | null>(null);
+  const dirty =
+    JSON.stringify(form) !== JSON.stringify(model) ||
+    secret !== "" ||
+    makeDefault !== (catalog.default === model.key) ||
+    mapping !== initialMapping;
+  useUnsavedChanges(dirty);
   const update = (key: keyof Profile, value: string | null) => {
     setForm((prev) => ({ ...prev, [key]: value }));
     setResult(null);
@@ -59,7 +66,7 @@ export function ModelEditor({
         try {
           efforts = JSON.parse(mapping);
         } catch {
-          throw new Error("思考能力覆盖必须是有效的 JSON 对象。");
+          throw new Error("思考强度参数格式有误，请填写有效的 JSON 对象。");
         }
       }
       const payload = {
@@ -86,11 +93,16 @@ export function ModelEditor({
     },
   });
   const busy = action.isPending;
+  const close = () => {
+    if (busy) return;
+    if (dirty) requestNavigation(onClose);
+    else onClose();
+  };
   return (
     <Dialog
       open
       onOpenChange={(open) => {
-        if (!open && !busy) onClose();
+        if (!open) close();
       }}
     >
       <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-xl">
@@ -223,7 +235,7 @@ export function ModelEditor({
                   </Field>
                   <Field>
                     <FieldLabel htmlFor="model-thinking">
-                      思考协议兼容
+                      思考参数格式
                     </FieldLabel>
                     <NativeSelect
                       id="model-thinking"
@@ -268,15 +280,25 @@ export function ModelEditor({
             <Alert className="mt-4">
               <CheckCircle2 />
               <AlertDescription>
-                {action.data === "test" ? "连接成功。" : "能力读取成功。"}
-                思考级别：
+                {action.data === "test"
+                  ? "连接成功。"
+                  : "已识别模型支持的设置。"}
+                思考强度：
                 {result.efforts
                   .map((e) => effortNames[e.id] ?? e.name)
-                  .join(" / ") || "无可选思考级别"}
+                  .join(" / ") || "不支持调整思考强度"}
               </AlertDescription>
             </Alert>
           )}
           <div className="mt-6 flex flex-wrap justify-end gap-2">
+            <Button
+              type="button"
+              variant="ghost"
+              disabled={busy}
+              onClick={close}
+            >
+              取消
+            </Button>
             <Button
               type="button"
               variant="outline"

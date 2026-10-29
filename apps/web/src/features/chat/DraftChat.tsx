@@ -1,5 +1,7 @@
 import { ReasoningSettings } from "./ReasoningSettings";
+import { useComposerDraft } from "./useComposerDraft";
 import { useEffect, useRef, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import {
   AssistantRuntimeProvider,
   useExternalStoreRuntime,
@@ -14,24 +16,32 @@ const messages: ThreadMessage[] = [];
 const components = { Welcome };
 
 export function DraftChat({
+  ownerId,
   projectId,
   onStarted,
   onBusyChange,
 }: {
+  ownerId: string;
   projectId?: string | null;
   onStarted: (id: string) => void;
   onBusyChange: (busy: boolean) => void;
 }) {
+  const { draft, storageError, setStorageError } = useComposerDraft(
+    ownerId,
+    `new:${projectId ?? "default"}`,
+  );
   // Retain the newly created conversation if sending fails: retry must not
   // create another empty conversation. Sending is only triggered by the user.
   const sender = useRef(createDraftSender(projectId));
   const mounted = useRef(true);
+  const query = useQueryClient();
   useEffect(() => {
     mounted.current = true;
     return () => {
       mounted.current = false;
+      onBusyChange(false);
     };
-  }, []);
+  }, [onBusyChange]);
   const [modelId, setModelId] = useState<string>();
   const [reasoning, setReasoning] = useState("default");
   const [sending, setSending] = useState(false);
@@ -39,6 +49,7 @@ export function DraftChat({
   const runtime = useExternalStoreRuntime({
     messages,
     suggestions,
+    isDisabled: sending,
     onNew: async (message) => {
       const text = message.content
         .filter((p) => p.type === "text")
@@ -48,7 +59,10 @@ export function DraftChat({
       onBusyChange(true);
       setSending(true);
       try {
-        const id = await sender.current(text, false, reasoning, modelId);
+        const id = await draft.send(text, () =>
+          sender.current(text, false, reasoning, modelId),
+        );
+        void query.invalidateQueries({ queryKey: ["conversations", ownerId] });
         if (mounted.current) onStarted(id);
       } catch (cause) {
         if (mounted.current) setError((cause as Error).message);
@@ -61,8 +75,20 @@ export function DraftChat({
       }
     },
   });
+  const composer = runtime.thread.composer;
+  useEffect(
+    () => draft.attach(composer, setStorageError),
+    [draft, composer, setStorageError],
+  );
   return (
     <AssistantRuntimeProvider runtime={runtime}>
+      {storageError && (
+        <Alert>
+          <AlertDescription>
+            浏览器无法保存草稿，刷新前请先复制输入内容。
+          </AlertDescription>
+        </Alert>
+      )}
       {error && (
         <Alert variant="destructive">
           <AlertDescription>{error}</AlertDescription>

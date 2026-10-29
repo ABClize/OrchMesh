@@ -66,7 +66,7 @@ test("delete requires confirmation, cancel preserves data, failure stays in dial
 test("creation is on demand and submits through the existing context API", async () => {
   setup();
   expect(screen.queryByLabelText("内容")).toBeNull();
-  fireEvent.click(await screen.findByRole("button", { name: "添加知识" }));
+  fireEvent.click(await screen.findByRole("button", { name: "添加资料" }));
   fireEvent.change(screen.getByLabelText("标题"), {
     target: { value: "新资料" },
   });

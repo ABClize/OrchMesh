@@ -4,8 +4,9 @@ import uuid
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..storage import (
     AgentComment,
@@ -73,6 +74,46 @@ async def freeze_definition(session, agent):
     return frozen
 
 
+def definition_with_resource_defaults(
+    definition: dict[str, object],
+) -> dict[str, object]:
+    """Missing optional resources and explicitly empty resources behave alike."""
+    return {"knowledge_ids": [], "knowledge": [], "skills": [], **definition}
+
+
+async def draft_publication_state(
+    session: AsyncSession, agent: AgentDefinition
+) -> dict[str, bool | str | None]:
+    """Compare the same effective definition that trial and publication use."""
+    try:
+        current = await freeze_definition(session, agent)
+    except HTTPException as error:
+        if error.status_code != 422:
+            raise
+        return {
+            "has_unpublished_changes": True,
+            "draft_error": "草稿中的资料或技能暂不可用，请在编辑页检查并重新选择。",
+        }
+    except ValidationError:
+        return {
+            "has_unpublished_changes": True,
+            "draft_error": "草稿内容不完整，请重新编辑并保存。",
+        }
+    if not agent.published_version:
+        return {"has_unpublished_changes": True, "draft_error": None}
+    published = await session.get(AgentVersion, agent.published_version)
+    if published is None:
+        return {
+            "has_unpublished_changes": True,
+            "draft_error": None,
+        }
+    return {
+        "has_unpublished_changes": definition_with_resource_defaults(current)
+        != definition_with_resource_defaults(published.definition),
+        "draft_error": None,
+    }
+
+
 def router(auth, db):
     api = APIRouter(prefix="/api", tags=["platform"])
 
@@ -86,6 +127,9 @@ def router(auth, db):
             "archived": agent.archived,
             "draft": agent.draft,
         }
+
+    async def export_draft(session, agent):
+        return {**export(agent), **await draft_publication_state(session, agent)}
 
     async def editable(session, identifier, user):
         agent = await session.get(AgentDefinition, identifier)
@@ -107,12 +151,20 @@ def router(auth, db):
             values = (await session.scalars(query)).all()
             result = []
             for agent in values:
-                value = export(agent)
-                if not mine:
+                if mine:
+                    value = await export_draft(session, agent)
+                else:
                     version = await session.get(AgentVersion, agent.published_version)
-                    value["draft"] = version.definition
-                    value["name"] = version.definition["name"]
-                    value["description"] = version.definition.get("description", "")
+                    if version is None:
+                        continue
+                    value = {
+                        **export(agent),
+                        "draft": version.definition,
+                        "name": version.definition["name"],
+                        "description": version.definition.get("description", ""),
+                        "has_unpublished_changes": False,
+                        "draft_error": None,
+                    }
                 result.append(value)
             return result
 
@@ -121,7 +173,7 @@ def router(auth, db):
         agent_id: str, user: Annotated[User, Depends(auth.current_user)]
     ) -> dict:
         async with db.sessions() as session:
-            return export(await editable(session, agent_id, user))
+            return await export_draft(session, await editable(session, agent_id, user))
 
     @api.get("/agents/{agent_id}/knowledge")
     async def agent_knowledge(
@@ -163,7 +215,9 @@ def router(auth, db):
                 draft=body.model_dump(),
             )
             session.add(agent)
-        return export(agent)
+            await session.flush()
+            result = await export_draft(session, agent)
+        return result
 
     @api.put("/agents/{agent_id}")
     async def edit(
@@ -188,7 +242,8 @@ def router(auth, db):
                 body.description,
                 body.model_dump(),
             )
-        return export(agent)
+            result = await export_draft(session, agent)
+        return result
 
     @api.post("/agents/{agent_id}/publish")
     async def publish(
@@ -197,7 +252,7 @@ def router(auth, db):
         user: Annotated[User, Depends(auth.current_user)],
     ) -> dict:
         if body.confirm is not True:
-            raise HTTPException(422, "Explicit publication confirmation is required")
+            raise HTTPException(422, "请确认发布后再继续。")
         async with db.sessions.begin() as session:
             agent = await editable(session, agent_id, user)
             frozen = await freeze_definition(session, agent)
@@ -211,19 +266,19 @@ def router(auth, db):
                 )
             ).all()
             if not any(
-                {**trial.definition, "skills": trial.definition.get("skills", [])}
-                == frozen
+                definition_with_resource_defaults(trial.definition)
+                == definition_with_resource_defaults(frozen)
                 for trial in trials
             ):
-                raise HTTPException(
-                    409, "Complete a trial of this draft before publishing"
-                )
+                raise HTTPException(409, "请先完成一次当前草稿的试运行，再发布。")
             version = AgentVersion(
                 id=str(uuid.uuid4()), agent_id=agent.id, definition=frozen
             )
             session.add(version)
             agent.published_version = version.id
-        return export(agent)
+            await session.flush()
+            result = await export_draft(session, agent)
+        return result
 
     @api.delete("/agents/{agent_id}")
     async def archive(
@@ -372,6 +427,28 @@ def router(auth, db):
             row = await session.get(model, identifier)
             if not row or row.owner_id != user.id:
                 raise HTTPException(404, "Context not found")
+            if kind == "knowledge":
+                agents = (
+                    await session.scalars(
+                        select(AgentDefinition)
+                        .where(
+                            AgentDefinition.owner_id == user.id,
+                            AgentDefinition.archived.is_(False),
+                        )
+                        .order_by(AgentDefinition.name, AgentDefinition.id)
+                    )
+                ).all()
+                used_by = [
+                    f"“{agent.name}”（{agent.id[:8]}）"
+                    for agent in agents
+                    if identifier in agent.draft.get("knowledge_ids", [])
+                ]
+                if used_by:
+                    raise HTTPException(
+                        409,
+                        f"此资料仍被以下智能体草稿使用：{'、'.join(used_by)}。"
+                        "请先到对应智能体中移除此资料，再删除。",
+                    )
             await session.delete(row)
         return {"status": "deleted"}
 

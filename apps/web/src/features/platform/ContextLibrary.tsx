@@ -27,6 +27,7 @@ import { Alert, AlertDescription } from "@/components/ui/alert";
 export function ContextLibrary() {
   const query = useQueryClient();
   const [search, setSearch] = useState("");
+  const [tab, setTab] = useState("knowledge");
   const [deleting, setDeleting] = useState<{
     kind: "memory" | "knowledge";
     row: ContextItem;
@@ -89,16 +90,16 @@ export function ContextLibrary() {
         {(memory.isLoading || knowledge.isLoading) && (
           <p role="status">正在读取资料…</p>
         )}
-        <Tabs defaultValue="knowledge">
+        <Tabs value={tab} onValueChange={setTab}>
           <div className="agent-library-toolbar">
             <TabsList aria-label="资料类型">
-              <TabsTrigger value="knowledge">知识</TabsTrigger>
-              <TabsTrigger value="memory">记忆</TabsTrigger>
+              <TabsTrigger value="knowledge">知识库</TabsTrigger>
+              <TabsTrigger value="memory">个人记忆</TabsTrigger>
             </TabsList>
             <div className="agent-library-search">
               <Search aria-hidden="true" />
               <Input
-                aria-label="搜索资料"
+                aria-label={tab === "knowledge" ? "搜索资料" : "搜索记忆"}
                 placeholder="搜索标题或内容…"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
@@ -119,8 +120,8 @@ export function ContextLibrary() {
               <div className="flex items-center justify-between gap-3">
                 <p className="text-sm text-muted-foreground">
                   {kind === "memory"
-                    ? "个人偏好与长期记忆"
-                    : "可供智能体引用的参考资料"}
+                    ? "保存你的偏好，例如回答语言和写作风格，供后续任务使用。"
+                    : "保存产品介绍、业务规则等资料，再到智能体编辑页添加使用。"}
                 </p>
                 <ContextEditor
                   kind={kind}
@@ -182,7 +183,7 @@ export function ContextLibrary() {
               )}
               {rows?.length === 0 && (
                 <p className="py-6 text-sm text-muted-foreground">
-                  暂无{kind === "memory" ? "记忆" : "知识"}，点击右上方添加。
+                  暂无{kind === "memory" ? "记忆" : "资料"}，点击右上方添加。
                 </p>
               )}
               {rows
@@ -273,7 +274,7 @@ export function ContextLibrary() {
           <DialogContent>
             <DialogHeader>
               <DialogTitle>
-                删除{deleting?.kind === "memory" ? "记忆" : "知识"}
+                删除{deleting?.kind === "memory" ? "记忆" : "资料"}
               </DialogTitle>
               <DialogDescription>
                 将永久删除“{deleting?.row.title || "个人记忆"}

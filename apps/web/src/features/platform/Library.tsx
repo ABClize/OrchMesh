@@ -1,3 +1,4 @@
+import { DeleteAgentDialog } from "./DeleteAgentDialog";
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { platformRequest } from "@/lib/platform";
@@ -23,7 +24,10 @@ export function Library({
 }: {
   onStart: (agent: string | null, creator?: boolean) => Promise<void>;
 }) {
+  const [deleting, setDeleting] = useState<Agent | null>(null);
   const [search, setSearch] = useState("");
+  const [tab, setTab] = useState("market");
+  const [notice, setNotice] = useState("");
   const [comments, setComments] = useState<Agent | null>(null);
   const [editing, setEditing] = useState<Agent | null>(null);
   const [publishing, setPublishing] = useState<Agent | null>(null);
@@ -38,14 +42,26 @@ export function Library({
     queryFn: ({ signal }) =>
       platformRequest<Agent[]>("/agents", "GET", undefined, signal),
   });
+  const matchesSearch = (agent: Agent) =>
+    `${agent.name} ${agent.description} ${agent.id}`
+      .toLowerCase()
+      .includes(search.trim().toLowerCase());
   return (
     <section className="platform-page">
+      {deleting && (
+        <DeleteAgentDialog
+          agent={deleting}
+          onClose={() => setDeleting(null)}
+          onDeleted={() => setDeleting(null)}
+        />
+      )}
       <div className="platform-page-inner agent-library">
         {editing ? (
           <AgentEditor
             key={editing.id}
             agent={editing}
             onClose={() => setEditing(null)}
+            onSaved={() => setNotice("草稿已保存，可试运行确认后再发布。")}
           />
         ) : (
           <div className="flex flex-col gap-5">
@@ -53,7 +69,7 @@ export function Library({
               <div>
                 <h1 className="text-xl font-medium">智能体库</h1>
                 <p className="mt-2 text-sm text-muted-foreground">
-                  发现可复用的能力，或创建自己的智能体。
+                  选择一个智能体开始对话，或创建自己的智能体。
                 </p>
               </div>
               <Button
@@ -69,7 +85,12 @@ export function Library({
                 <AlertDescription>{error}</AlertDescription>
               </Alert>
             )}
-            <Tabs defaultValue="market">
+            {notice && (
+              <p role="status" className="text-sm text-muted-foreground">
+                {notice}
+              </p>
+            )}
+            <Tabs value={tab} onValueChange={setTab}>
               <div className="agent-library-toolbar">
                 <TabsList aria-label="智能体来源">
                   <TabsTrigger value="market">智能体广场</TabsTrigger>
@@ -79,7 +100,7 @@ export function Library({
                   <Search aria-hidden="true" />
                   <Input
                     aria-label="搜索智能体"
-                    placeholder="搜索名称或简介…"
+                    placeholder="搜索名称、简介或编号…"
                     value={search}
                     onChange={(e) => setSearch(e.target.value)}
                   />
@@ -125,46 +146,32 @@ export function Library({
                         className="text-xs text-muted-foreground"
                         role="status"
                       >
-                        {
-                          request.data.filter((agent) =>
-                            `${agent.name} ${agent.description}`
-                              .toLowerCase()
-                              .includes(search.trim().toLowerCase()),
-                          ).length
-                        }{" "}
-                        个智能体{search.trim() ? "符合搜索" : ""}
+                        {request.data.filter(matchesSearch).length} 个智能体
+                        {search.trim() ? "符合搜索" : ""}
                       </p>
                       <div className="agent-library-grid">
-                        {request.data
-                          .filter((agent) =>
-                            `${agent.name} ${agent.description}`
-                              .toLowerCase()
-                              .includes(search.trim().toLowerCase()),
-                          )
-                          .map((agent) => (
-                            <AgentCard
-                              key={agent.id}
-                              agent={agent}
-                              mine={kind === "mine"}
-                              busy={busy}
-                              onStart={(draft) =>
-                                void action(() =>
-                                  onStart(
-                                    draft ? `draft:${agent.id}` : agent.id,
-                                  ),
-                                )
-                              }
-                              onEdit={() => setEditing(agent)}
-                              onPublish={() => setPublishing(agent)}
-                              onComments={() => setComments(agent)}
-                            />
-                          ))}
+                        {request.data.filter(matchesSearch).map((agent) => (
+                          <AgentCard
+                            key={agent.id}
+                            agent={agent}
+                            onDelete={() => setDeleting(agent)}
+                            mine={kind === "mine"}
+                            busy={busy}
+                            onStart={(draft) =>
+                              void action(() =>
+                                onStart(draft ? `draft:${agent.id}` : agent.id),
+                              )
+                            }
+                            onEdit={() => {
+                              setNotice("");
+                              setEditing(agent);
+                            }}
+                            onPublish={() => setPublishing(agent)}
+                            onComments={() => setComments(agent)}
+                          />
+                        ))}
                       </div>
-                      {!request.data.some((agent) =>
-                        `${agent.name} ${agent.description}`
-                          .toLowerCase()
-                          .includes(search.trim().toLowerCase()),
-                      ) && (
+                      {!request.data.some(matchesSearch) && (
                         <div className="agent-library-empty">
                           <Bot aria-hidden="true" />
                           <p>
@@ -177,7 +184,7 @@ export function Library({
                           <p className="text-sm text-muted-foreground">
                             {search.trim()
                               ? "换个关键词，或清空搜索查看全部。"
-                              : "用自然语言描述职责，即可开始创建。"}
+                              : "描述你希望智能体做什么，即可开始创建。"}
                           </p>
                           {search.trim() && (
                             <Button
@@ -218,7 +225,9 @@ export function Library({
         >
           <DialogContent className="max-h-[85dvh] overflow-y-auto">
             <DialogHeader>
-              <DialogTitle>确认发布 {publishing?.name}</DialogTitle>
+              <DialogTitle>
+                确认发布 {publishing?.name} · {publishing?.id.slice(0, 8)}
+              </DialogTitle>
               <DialogDescription>
                 先试运行，确认结果符合预期后再发布。其他用户将能使用这个版本；之后编辑草稿不会改变已发布的内容。
               </DialogDescription>
@@ -242,6 +251,7 @@ export function Library({
                       { confirm: true },
                     );
                     setPublishing(null);
+                    setNotice("已发布。之后开始的新对话将使用这个版本。");
                   });
               }}
             >

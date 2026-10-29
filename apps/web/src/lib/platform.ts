@@ -31,8 +31,7 @@ export async function platformRequest<T>(
         : response.status === 404
           ? "无法访问此记录，可能不存在或没有权限。"
           : response.status === 409
-            ? (detail ??
-              "当前状态不允许此操作；请先停止正在执行的任务，删除前请先归档。")
+            ? (detail ?? "当前状态不允许此操作，请刷新后重试。")
             : (detail ?? `请求失败 (${response.status})，请稍后重试。`),
     );
   }

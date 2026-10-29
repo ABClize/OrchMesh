@@ -307,6 +307,23 @@ class Engine:
                     model_snapshot = profile.snapshot(conversation.reasoning)
             except ValueError as error:
                 raise HTTPException(422, str(error)) from error
+            if (
+                not parent
+                and conversation.title == "新对话"
+                and not await session.scalar(
+                    select(Task.id)
+                    .where(
+                        Task.conversation_id == conversation_id,
+                        Task.parent_id.is_(None),
+                    )
+                    .limit(1)
+                )
+            ):
+                # Name only the first accepted user message, under the same row
+                # lock and transaction as task admission and durable enqueue.
+                title = " ".join(prompt.split())
+                if title:
+                    conversation.title = title if len(title) <= 40 else title[:39] + "…"
             task_id = str(uuid.uuid4())
             task = Task(
                 id=task_id,

@@ -2,9 +2,12 @@ import { useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 export type Agent = {
   id: string;
+  archived?: boolean;
   name: string;
   description: string;
   published_version: string | null;
+  has_unpublished_changes: boolean;
+  draft_error: string | null;
   draft: {
     name: string;
     description: string;
