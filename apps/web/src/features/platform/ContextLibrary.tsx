@@ -13,6 +13,7 @@ import { platformRequest } from "@/lib/platform";
 import { useCatalogAction, type ContextItem } from "./catalog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Switch } from "@/components/ui/switch";
 import { Field, FieldLabel } from "@/components/ui/field";
 import {
   Card,
@@ -166,14 +167,11 @@ export function ContextLibrary() {
                       关闭后保留已保存的内容，可随时重新启用。
                     </span>
                   </span>
-                  <input
-                    type="checkbox"
-                    role="switch"
+                  <Switch
                     aria-label="使用个人记忆"
                     checked={settings.data?.enabled ?? false}
                     disabled={busy || !settings.data}
-                    onChange={(event) => {
-                      const enabled = event.target.checked;
+                    onCheckedChange={(enabled) => {
                       void action(() =>
                         platformRequest("/memory-settings", "PUT", { enabled }),
                       );

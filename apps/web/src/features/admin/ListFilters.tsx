@@ -1,9 +1,14 @@
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import {
-  NativeSelect,
-  NativeSelectOption,
-} from "@/components/ui/native-select";
+  Select,
+  SelectTrigger,
+  SelectValue,
+  SelectContent,
+  SelectGroup,
+  SelectItem,
+} from "@/components/ui/select";
+import type { ReactNode } from "react";
 
 export type Filters = {
   search: string;
@@ -41,10 +46,12 @@ export function ListFilters({
   section,
   value,
   onChange,
+  children,
 }: {
   section: string;
   value: Filters;
   onChange: (value: Filters) => void;
+  children?: ReactNode;
 }) {
   const update = (key: keyof Filters, next: string) =>
     onChange({
@@ -54,23 +61,29 @@ export function ListFilters({
       ...(key === "agent_id" && !next ? { agent_label: "" } : {}),
     });
   const select = (key: keyof Filters, label: string, options: string[][]) => (
-    <NativeSelect
-      aria-label={label}
-      value={value[key]}
-      onChange={(e) => update(key, e.target.value)}
+    <Select
+      value={value[key] || "all"}
+      onValueChange={(next) => update(key, next === "all" ? "" : next)}
     >
-      <NativeSelectOption value="">{label}</NativeSelectOption>
-      {options.map(([id, text]) => (
-        <NativeSelectOption key={id} value={id}>
-          {text}
-        </NativeSelectOption>
-      ))}
-    </NativeSelect>
+      <SelectTrigger aria-label={label} className="w-auto min-w-28">
+        <SelectValue placeholder={label} />
+      </SelectTrigger>
+      <SelectContent>
+        <SelectGroup>
+          <SelectItem value="all">{label}</SelectItem>
+          {options.map(([id, text]) => (
+            <SelectItem key={id} value={id}>
+              {text}
+            </SelectItem>
+          ))}
+        </SelectGroup>
+      </SelectContent>
+    </Select>
   );
   return (
-    <div className="mb-4 flex flex-wrap items-center gap-2">
+    <div className="flex flex-wrap items-center gap-2">
       <Input
-        className="min-w-60 flex-1"
+        className="min-w-60 flex-1 sm:max-w-sm"
         aria-label="搜索记录"
         placeholder={
           section === "users"
@@ -158,6 +171,7 @@ export function ListFilters({
           清除筛选
         </Button>
       )}
+      <div className="ml-auto">{children}</div>
     </div>
   );
 }

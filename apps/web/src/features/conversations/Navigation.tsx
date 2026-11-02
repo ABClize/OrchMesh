@@ -1,10 +1,8 @@
 import { useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import {
-  Trash2,
   Search,
   Archive,
-  ArchiveRestore,
   Pin,
   PinOff,
   MoreHorizontal,
@@ -32,51 +30,27 @@ import {
 } from "@/components/ui/dropdown-menu";
 type Conversation = components["schemas"]["ConversationRead"];
 export function Navigation({
-  archived,
-  setArchived,
   conversations,
   id,
   onSelect,
   onArchive,
 }: {
-  archived: boolean;
-  setArchived: (value: boolean) => void;
   conversations: Conversation[];
   id: string | null;
-  projectId: string | null;
-  busy: boolean;
   onSelect: (conversation: Conversation) => void;
-  onProject: (id: string | null) => void;
   onArchive: (id: string) => void;
 }) {
   const query = useQueryClient();
   const [renaming, setRenaming] = useState<Conversation | null>(null);
   const [error, setError] = useState("");
   const [search, setSearch] = useState("");
-  const [deleting, setDeleting] = useState<Conversation | null>(null);
-  const [pending, setPending] = useState(false);
   const visible = conversations
     .filter(
       (row) =>
-        row.archived === archived &&
+        !row.archived &&
         row.title.toLocaleLowerCase().includes(search.toLocaleLowerCase()),
     )
     .sort((a, b) => Number(b.pinned) - Number(a.pinned));
-  async function remove() {
-    if (!deleting || pending) return;
-    setPending(true);
-    setError("");
-    try {
-      await platformRequest(`/conversations/${deleting.id}`, "DELETE");
-      onArchive(deleting.id);
-      setDeleting(null);
-      await query.invalidateQueries({ queryKey: ["conversations"] });
-    } catch (cause) {
-      setError((cause as Error).message);
-    } finally {
-      setPending(false);
-    }
-  }
   async function update(row: Conversation, change: unknown) {
     setError("");
     try {
@@ -102,28 +76,11 @@ export function Navigation({
           onChange={(event) => setSearch(event.target.value)}
         />
       </div>
-      <Button
-        variant="ghost"
-        className="justify-start"
-        onClick={() => {
-          setArchived(!archived);
-          setError("");
-        }}
-      >
-        <Archive />
-        {archived ? "返回对话" : "已归档"}
-      </Button>
       {error && <p role="alert">{error}</p>}
-      <p className="sidebar-section-label">
-        {archived ? "已归档" : "最近对话"} · {visible.length}
-      </p>
+      <p className="sidebar-section-label">最近对话 · {visible.length}</p>
       {!visible.length && (
         <p className="px-3 py-6 text-sm text-muted-foreground">
-          {search
-            ? "没有匹配的对话"
-            : archived
-              ? "暂无归档对话"
-              : "开始一段新对话"}
+          {search ? "没有匹配的对话" : "开始一段新对话"}
         </p>
       )}
       {visible.map((row) => (
@@ -165,11 +122,11 @@ export function Navigation({
                 </DropdownMenuItem>
                 <DropdownMenuItem
                   onSelect={() => {
-                    void update(row, { archived: !row.archived });
+                    void update(row, { archived: true });
                   }}
                 >
-                  {row.archived ? <ArchiveRestore /> : <Archive />}
-                  {row.archived ? "恢复" : "归档"}
+                  <Archive />
+                  归档
                 </DropdownMenuItem>
                 <DropdownMenuItem
                   onSelect={() => {
@@ -189,54 +146,11 @@ export function Navigation({
                   <GitBranch />
                   在新对话继续
                 </DropdownMenuItem>
-                {row.archived && (
-                  <DropdownMenuItem
-                    onSelect={() => {
-                      setError("");
-                      setDeleting(row);
-                    }}
-                  >
-                    <Trash2 />
-                    删除对话…
-                  </DropdownMenuItem>
-                )}
               </DropdownMenuGroup>
             </DropdownMenuContent>
           </DropdownMenu>
         </div>
       ))}
-      <Dialog
-        open={!!deleting}
-        onOpenChange={(open) => {
-          if (!open && !pending) setDeleting(null);
-        }}
-      >
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>删除“{deleting?.title}”？</DialogTitle>
-            <DialogDescription>
-              删除后无法从对话列表恢复。已交付的文件、执行审计记录和已有分支会保留；这不是文件清理操作。
-            </DialogDescription>
-          </DialogHeader>
-          {error && <p role="alert">{error}</p>}
-          <div className="flex justify-end gap-2">
-            <Button
-              variant="outline"
-              disabled={pending}
-              onClick={() => setDeleting(null)}
-            >
-              取消
-            </Button>
-            <Button
-              variant="destructive"
-              disabled={pending}
-              onClick={() => void remove()}
-            >
-              {pending ? "正在删除…" : "删除对话"}
-            </Button>
-          </div>
-        </DialogContent>
-      </Dialog>
       <Dialog
         open={!!renaming}
         onOpenChange={(open) => {

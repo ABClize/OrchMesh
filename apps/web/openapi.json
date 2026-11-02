@@ -2264,6 +2264,99 @@
         }
       }
     },
+    "/api/admin/tasks/delete": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Delete Tasks",
+        "operationId": "delete_tasks_api_admin_tasks_delete_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeleteTasks"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeletedTasks"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ]
+      }
+    },
+    "/api/admin/tasks/{task_id}": {
+      "delete": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Delete Task",
+        "operationId": "delete_task_api_admin_tasks__task_id__delete",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "task_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Task Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeletedTasks"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/admin/agents": {
       "get": {
         "tags": [
@@ -2356,6 +2449,52 @@
             }
           }
         }
+      }
+    },
+    "/api/admin/agents/delete": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Delete Agents",
+        "operationId": "delete_agents_api_admin_agents_delete_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeleteAgents"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeletedAgents"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ]
       }
     },
     "/a2a": {
@@ -3589,6 +3728,74 @@
           "instructions"
         ],
         "title": "Definition"
+      },
+      "DeleteAgents": {
+        "properties": {
+          "agent_ids": {
+            "items": {
+              "type": "string",
+              "maxLength": 64,
+              "minLength": 1
+            },
+            "type": "array",
+            "maxItems": 50,
+            "minItems": 1,
+            "title": "Agent Ids"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "agent_ids"
+        ],
+        "title": "DeleteAgents"
+      },
+      "DeleteTasks": {
+        "properties": {
+          "task_ids": {
+            "items": {
+              "type": "string",
+              "maxLength": 64,
+              "minLength": 1
+            },
+            "type": "array",
+            "maxItems": 50,
+            "minItems": 1,
+            "title": "Task Ids"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "task_ids"
+        ],
+        "title": "DeleteTasks"
+      },
+      "DeletedAgents": {
+        "properties": {
+          "deleted_agents": {
+            "type": "integer",
+            "title": "Deleted Agents"
+          }
+        },
+        "type": "object",
+        "required": [
+          "deleted_agents"
+        ],
+        "title": "DeletedAgents"
+      },
+      "DeletedTasks": {
+        "properties": {
+          "deleted_tasks": {
+            "type": "integer",
+            "title": "Deleted Tasks"
+          }
+        },
+        "type": "object",
+        "required": [
+          "deleted_tasks"
+        ],
+        "title": "DeletedTasks"
       },
       "Entry": {
         "properties": {

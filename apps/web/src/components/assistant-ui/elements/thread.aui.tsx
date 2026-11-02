@@ -215,8 +215,8 @@ const ThreadRoot: FC<{
       className="aui-root aui-thread-root bg-background @container flex min-h-0 flex-1 flex-col"
       style={{
         ["--thread-max-width" as string]: "44rem",
-        ["--composer-bg" as string]: "var(--card)",
-        ["--composer-radius" as string]: "1rem",
+        ["--composer-bg" as string]: "var(--input-surface)",
+        ["--composer-radius" as string]: "1.75rem",
         ["--composer-padding" as string]: "8px",
       }}
     >
@@ -540,7 +540,7 @@ const Composer: FC<{
           <ComposerAttachments />
           <ComposerPrimitive.Input
             placeholder="描述任务，让助手开始工作…"
-            className="aui-composer-input caret-primary placeholder:text-muted-foreground/60 max-h-48 min-h-16 w-full resize-none bg-transparent px-2.5 py-1 text-base leading-6 outline-none"
+            className="aui-composer-input caret-primary placeholder:text-muted-foreground max-h-48 min-h-16 w-full resize-none bg-transparent px-2.5 py-1 text-base leading-6 outline-none"
             rows={1}
             autoFocus={autoFocus}
             enterKeyHint="send"

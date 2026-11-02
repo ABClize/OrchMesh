@@ -2,7 +2,10 @@ import { requestNavigation } from "@/lib/unsavedChanges";
 import { initializeTheme } from "@/features/workspace/ThemeToggle";
 import { SkillLibrary } from "@/features/skills/SkillLibrary";
 import { AdminPanel } from "@/features/admin/AdminPanel";
-import { PersonalSettings } from "@/features/settings/PersonalSettings";
+import {
+  PersonalSettings,
+  type SettingsSection,
+} from "@/features/settings/PersonalSettings";
 import { ContextLibrary } from "@/features/platform/ContextLibrary";
 import { Library } from "@/features/platform/Library";
 import { platformRequest } from "@/lib/platform";
@@ -10,39 +13,28 @@ import { Navigation } from "@/features/conversations/Navigation";
 import { useConversationSelection } from "@/features/conversations/useConversationSelection";
 import { SidebarLayout } from "@/features/workspace/SidebarLayout";
 import { Workbench } from "@/features/workspace/Workbench";
+import { AccountMenu } from "@/features/workspace/AccountMenu";
 import { useFiles } from "@/features/workspace/files";
 import { lazy, Suspense, useState, useEffect } from "react";
 import {
   QueryClient,
   QueryClientProvider,
   useQuery,
-  useMutation,
   useQueryClient,
 } from "@tanstack/react-query";
 import {
-  Settings2,
   MessageSquare,
   Bot,
   BookOpen,
   PanelRight,
-  LogOut,
   Layers,
   PanelLeft,
-  ChevronsUpDown,
   SquarePen,
-  UserRound,
 } from "lucide-react";
 import { api } from "@/lib/api";
 import { setToken, watchSession } from "@/lib/session";
 import { Button } from "@/components/ui/button";
 import { Button as AffectButton } from "@/components/ui/button-clean";
-import {
-  Popover,
-  PopoverTrigger,
-  PopoverContent,
-} from "@/components/ui/popover";
-import { createConversation } from "@/features/chat/commands";
-import { ProfileMenu } from "@/components/ui/profile-menu";
 import { ThinkingLoader } from "@/components/ui/thinking-loader";
 import { Input } from "@/components/ui/input";
 import {
@@ -73,13 +65,12 @@ const queryClient = new QueryClient({
 
 function Workspace() {
   const query = useQueryClient();
-  const [accountOpen, setAccountOpen] = useState(false);
-  const [showArchived, setShowArchived] = useState(false);
+  const [settingsSection, setSettingsSection] =
+    useState<SettingsSection>("general");
   const [page, setPage] = useState<
     "chat" | "agents" | "context" | "settings" | "admin" | "skills"
   >("chat");
   function activatePage(value: typeof page) {
-    setAccountOpen(false);
     setPage(value);
     setShowConversations(false);
     useFiles.getState().close();
@@ -138,21 +129,14 @@ function Workspace() {
     useChat.getState().reset();
     query.setQueryData(["me"], null);
   }
-  const createChat = useMutation({
-    mutationFn: () => createConversation(projectId),
-    onSuccess: async (data) => {
-      activatePage("chat");
-      setShowArchived(false);
-      setId(data.id);
-      setShowConversations(false);
-      await query.invalidateQueries({ queryKey: ["conversations"] });
-    },
-  });
-  const busy = signIn.isPending || createChat.isPending || starting;
+  const busy = signIn.isPending || starting;
   const newChat = () => {
     requestNavigation(() => {
       setError("");
-      createChat.mutate();
+      activatePage("chat");
+      setId(null);
+      setProjectId(null);
+      useChat.getState().reset();
     });
   };
   if (me.isError)
@@ -319,26 +303,13 @@ function Workspace() {
               </Button>
             </nav>
             <Navigation
-              archived={showArchived}
-              setArchived={setShowArchived}
               conversations={conversations.data ?? []}
               id={id}
-              projectId={projectId}
-              busy={running || busy}
               onSelect={(conversation) => {
                 navigate("chat", () => {
                   setError("");
                   setId(conversation.id);
                   setProjectId(conversation.project_id);
-                });
-              }}
-              onProject={(project) => {
-                navigate("chat", () => {
-                  setShowArchived(false);
-                  setId(null);
-                  setProjectId(project);
-                  setError("");
-                  useChat.getState().reset();
                 });
               }}
               onArchive={(archivedId) => {
@@ -348,60 +319,15 @@ function Workspace() {
                 }
               }}
             />
-            <Popover open={accountOpen} onOpenChange={setAccountOpen}>
-              <PopoverTrigger asChild>
-                <Button
-                  variant="ghost"
-                  className="account-trigger"
-                  aria-label="账户菜单"
-                >
-                  <span className="account-avatar">
-                    <UserRound />
-                  </span>
-                  <span className="flex flex-1 flex-col items-start gap-0.5">
-                    <span>{me.data.email.split("@")[0]}</span>
-                    <span className="text-xs text-muted-foreground">
-                      {me.data.is_superuser ? "管理员" : "个人账户"}
-                    </span>
-                  </span>
-                  <ChevronsUpDown />
-                </Button>
-              </PopoverTrigger>
-              <PopoverContent
-                side="top"
-                align="start"
-                className="account-popover"
-              >
-                <ProfileMenu
-                  name={me.data.email.split("@")[0]}
-                  email={me.data.email}
-                  items={[
-                    {
-                      id: "settings",
-                      label: "设置",
-                      icon: <Settings2 />,
-                      onSelect: () => navigate("settings"),
-                    },
-                    ...(me.data.is_superuser
-                      ? [
-                          {
-                            id: "admin",
-                            label: "管理后台",
-                            icon: <Settings2 />,
-                            onSelect: () => navigate("admin"),
-                          },
-                        ]
-                      : []),
-                    {
-                      id: "logout",
-                      label: "退出登录",
-                      icon: <LogOut />,
-                      onSelect: () => requestNavigation(clearSession),
-                    },
-                  ]}
-                />
-              </PopoverContent>
-            </Popover>
+            <AccountMenu
+              email={me.data.email}
+              isAdmin={me.data.is_superuser}
+              onSettings={() =>
+                navigate("settings", () => setSettingsSection("general"))
+              }
+              onAdmin={() => navigate("admin")}
+              onLogout={() => requestNavigation(clearSession)}
+            />
           </aside>
         }
       >
@@ -445,6 +371,17 @@ function Workspace() {
                                 ?.title ?? "新对话")
                             : "工作空间"}
               </span>
+              {page === "chat" && currentConversation?.archived && (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() =>
+                    navigate("settings", () => setSettingsSection("archived"))
+                  }
+                >
+                  返回归档列表
+                </Button>
+              )}
               {page === "chat" && (
                 <Button
                   variant="outline"
@@ -461,12 +398,10 @@ function Workspace() {
                 </Button>
               )}
             </header>
-            {(error || createChat.error || conversations.error) && (
+            {(error || conversations.error) && (
               <Alert variant="destructive">
                 <AlertDescription>
-                  {error ||
-                    createChat.error?.message ||
-                    conversations.error?.message}
+                  {error || conversations.error?.message}
                 </AlertDescription>
               </Alert>
             )}
@@ -489,7 +424,29 @@ function Workspace() {
             )}
             {page === "skills" && <SkillLibrary />}
             {page === "context" && <ContextLibrary />}
-            {page === "settings" && <PersonalSettings />}
+            {page === "settings" && (
+              <PersonalSettings
+                section={settingsSection}
+                onSectionChange={setSettingsSection}
+                conversations={conversations.data ?? []}
+                loading={conversations.isPending}
+                failed={conversations.isError}
+                onRetry={() => void conversations.refetch()}
+                onOpen={(conversation) =>
+                  navigate("chat", () => {
+                    setError("");
+                    setId(conversation.id);
+                    setProjectId(conversation.project_id);
+                  })
+                }
+                onDeleted={(deletedId) => {
+                  if (id === deletedId) {
+                    setId(null);
+                    useChat.getState().reset();
+                  }
+                }}
+              />
+            )}
             {page === "admin" && me.data?.is_superuser && <AdminPanel />}
             <div
               hidden={page !== "chat"}
@@ -523,7 +480,6 @@ function Workspace() {
                     projectId={projectId}
                     onBusyChange={setStarting}
                     onStarted={(conversationId) => {
-                      setShowArchived(false);
                       setId(conversationId);
                       setShowConversations(false);
                       void query.invalidateQueries({

@@ -1,8 +1,13 @@
 import { requestNavigation } from "@/lib/unsavedChanges";
 import { AdminAgentEditor } from "./AdminAgentEditor";
-import { ListFilters, emptyFilters, type Filters } from "./ListFilters";
+import { emptyFilters, type Filters } from "./ListFilters";
+import {
+  AdminDataTable,
+  type ListSection,
+  type ListPage,
+} from "./AdminDataTable";
 import { useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Activity,
   Bot,
@@ -19,6 +24,7 @@ import { ModelSettings } from "@/features/models/ModelSettings";
 import { PromptSettings } from "@/features/settings/PromptSettings";
 import { SkillLibrary } from "@/features/skills/SkillLibrary";
 import { TaskReview } from "./TaskReview";
+import { DeleteRecordsDialog, type DeletionKind } from "./DeleteRecordsDialog";
 import type { Row, Overview } from "./types";
 
 const sections = [
@@ -40,9 +46,6 @@ const statuses: Record<string, string> = {
   failed: "失败",
   stopped: "已停止",
 };
-function isDeletedAgent(row: Row) {
-  return row.status === "已删除";
-}
 export function AdminPanel() {
   const [section, setSection] = useState<Section>("overview");
   const [views, setViews] = useState<
@@ -53,6 +56,13 @@ export function AdminPanel() {
     filters: emptyFilters,
   };
   const [editing, setEditing] = useState<string | null>(null);
+  const [deleting, setDeleting] = useState<{
+    kind: DeletionKind;
+    rows: Row[];
+    clear: () => void;
+    returnFocus?: HTMLElement;
+  } | null>(null);
+  const query = useQueryClient();
   function setOffset(value: number) {
     setViews((previous) => ({
       ...previous,
@@ -107,7 +117,7 @@ export function AdminPanel() {
     <div className="flex min-h-0 flex-1 overflow-hidden">
       <nav
         aria-label="管理后台"
-        className="flex w-44 shrink-0 flex-col gap-1 border-r bg-muted/20 p-3"
+        className="flex w-56 shrink-0 flex-col gap-1 border-r bg-sidebar p-3"
       >
         <p className="px-3 py-3 text-xs font-medium text-muted-foreground">
           平台管理
@@ -128,15 +138,7 @@ export function AdminPanel() {
         className="flex min-w-0 flex-1 flex-col overflow-auto"
         aria-label={sections.find(([key]) => key === section)?.[1]}
       >
-        {editing ? (
-          <AdminAgentEditor id={editing} onClose={() => setEditing(null)} />
-        ) : task ? (
-          <TaskReview
-            key={task.id}
-            task={task}
-            onBack={() => requestNavigation(() => setTask(null))}
-          />
-        ) : section === "models" ? (
+        {section === "models" ? (
           <ModelSettings />
         ) : section === "prompts" ? (
           <PromptSettings />
@@ -153,9 +155,9 @@ export function AdminPanel() {
                   {section === "users"
                     ? "查看平台账户与当前权限。"
                     : section === "tasks"
-                      ? "查看所有用户的任务，进入详情排查执行过程。"
+                      ? "查看任务执行详情，或删除已结束的任务管理记录。"
                       : section === "agents"
-                        ? "编辑智能体草稿，或查看它执行过的任务。"
+                        ? "管理智能体，或删除不再使用的智能体；已删除记录可通过状态筛选查看。"
                         : "选择统计项，查看对应记录。"}
                 </p>
               </div>
@@ -282,199 +284,83 @@ export function AdminPanel() {
                 )
               ))}
             {["users", "tasks", "agents"].includes(section) && (
-              <>
-                <ListFilters
-                  section={section}
-                  value={filters}
-                  onChange={changeFilters}
-                />
-                {list.isPending ? (
-                  <p>正在加载…</p>
-                ) : (
-                  <div className="overflow-auto rounded-xl border">
-                    <table className="w-full text-left text-sm">
-                      <thead className="bg-muted/40 text-muted-foreground">
-                        <tr>
-                          <th className="p-3">
-                            {section === "users" ? "账户" : "名称"}
-                          </th>
-                          <th className="p-3">
-                            {section === "users" ? "角色" : "所属用户"}
-                          </th>
-                          <th className="p-3">状态</th>
-                          <th className="p-3">操作</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {list.data?.items.map((row) => (
-                          <tr
-                            key={row.id}
-                            className="border-t hover:bg-muted/20"
-                          >
-                            <td className="max-w-64 break-words p-3">
-                              {section === "agents" ? (
-                                <button
-                                  className="text-left font-medium hover:underline"
-                                  onClick={() =>
-                                    requestNavigation(() => setEditing(row.id))
-                                  }
-                                >
-                                  {row.name}
-                                </button>
-                              ) : section === "tasks" ? (
-                                <button
-                                  className="line-clamp-2 text-left font-medium hover:underline"
-                                  onClick={() =>
-                                    requestNavigation(() => setTask(row))
-                                  }
-                                >
-                                  {row.title || row.name}
-                                </button>
-                              ) : (
-                                row.email
-                              )}
-                              {section === "tasks" && (
-                                <p className="mt-1 text-xs text-muted-foreground">
-                                  {row.name} ·{" "}
-                                  {row.created_at
-                                    ? new Date(row.created_at).toLocaleString()
-                                    : ""}{" "}
-                                  · {row.id.slice(0, 8)}
-                                </p>
-                              )}
-                              {section === "agents" && (
-                                <p className="mt-1 line-clamp-2 text-xs text-muted-foreground">
-                                  {row.description || "尚未填写简介"}
-                                  <span className="block">
-                                    ID {row.id.slice(0, 8)} ·{" "}
-                                    {row.published_version
-                                      ? `发布版本 ${row.published_version.slice(0, 8)}`
-                                      : "尚未发布"}
-                                  </span>
-                                </p>
-                              )}
-                            </td>
-                            <td className="p-3">
-                              {section === "users"
-                                ? row.is_superuser
-                                  ? "管理员"
-                                  : "普通用户"
-                                : row.owner}
-                            </td>
-                            <td className="whitespace-nowrap p-3">
-                              {section === "users"
-                                ? row.is_active
-                                  ? "已启用"
-                                  : "已停用"
-                                : (statuses[row.status ?? ""] ?? row.status)}
-                            </td>
-                            <td className="p-3">
-                              {section === "tasks" ? (
-                                <Button
-                                  size="sm"
-                                  variant="ghost"
-                                  onClick={() =>
-                                    requestNavigation(() => setTask(row))
-                                  }
-                                >
-                                  查看详情
-                                </Button>
-                              ) : (
-                                <div className="flex flex-wrap gap-1">
-                                  {section === "agents" && (
-                                    <Button
-                                      size="sm"
-                                      variant="outline"
-                                      onClick={() =>
-                                        requestNavigation(() =>
-                                          setEditing(row.id),
-                                        )
-                                      }
-                                    >
-                                      {isDeletedAgent(row) ? "查看" : "编辑"}
-                                    </Button>
-                                  )}
-                                  <Button
-                                    size="sm"
-                                    variant="ghost"
-                                    onClick={() =>
-                                      drill("tasks", {
-                                        ...emptyFilters,
-                                        ...(section === "agents"
-                                          ? {
-                                              agent_id: row.id,
-                                              agent_label: `${row.name} · ${row.id.slice(0, 8)}`,
-                                            }
-                                          : {
-                                              owner_id: row.id,
-                                              owner_label: row.email ?? "",
-                                            }),
-                                      })
-                                    }
-                                  >
-                                    查看任务
-                                  </Button>
-                                  {section === "users" && (
-                                    <Button
-                                      size="sm"
-                                      variant="ghost"
-                                      onClick={() =>
-                                        drill("agents", {
-                                          ...emptyFilters,
-                                          owner_id: row.id,
-                                          owner_label: row.email ?? "",
-                                        })
-                                      }
-                                    >
-                                      查看智能体
-                                    </Button>
-                                  )}
-                                </div>
-                              )}
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                    {!list.data?.items.length && (
-                      <p className="p-8 text-center text-muted-foreground">
-                        没有符合条件的记录。
-                      </p>
-                    )}
-                  </div>
-                )}
-                <div className="mt-4 flex items-center justify-between text-sm text-muted-foreground">
-                  <span>
-                    {list.isPending
-                      ? "正在查询…"
-                      : list.isError
-                        ? "查询失败"
-                        : `第 ${Math.floor(offset / 50) + 1}/${Math.max(1, Math.ceil((list.data?.total ?? 0) / 50))} 页 · ${(list.data?.total ?? 0) ? offset + 1 : 0}–${offset + (list.data?.items.length ?? 0)} 条，共 ${list.data?.total ?? 0} 条`}
-                  </span>
-                  <div className="flex gap-2">
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      disabled={!offset}
-                      onClick={() => setOffset(offset - 50)}
-                    >
-                      上一页
-                    </Button>
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      disabled={offset + 50 >= (list.data?.total ?? 0)}
-                      onClick={() => setOffset(offset + 50)}
-                    >
-                      下一页
-                    </Button>
-                  </div>
-                </div>
-              </>
+              <AdminDataTable
+                key={section}
+                section={section as ListSection}
+                page={list.data}
+                pending={list.isPending}
+                failed={list.isError}
+                offset={offset}
+                filters={filters}
+                onOffset={setOffset}
+                onFilters={changeFilters}
+                onOpen={(row) =>
+                  requestNavigation(() =>
+                    section === "agents" ? setEditing(row.id) : setTask(row),
+                  )
+                }
+                onTasks={(row) =>
+                  drill("tasks", {
+                    ...emptyFilters,
+                    ...(section === "agents"
+                      ? {
+                          agent_id: row.id,
+                          agent_label: `${row.name} · ${row.id.slice(0, 8)}`,
+                        }
+                      : { owner_id: row.id, owner_label: row.email ?? "" }),
+                  })
+                }
+                onAgents={(row) =>
+                  drill("agents", {
+                    ...emptyFilters,
+                    owner_id: row.id,
+                    owner_label: row.email ?? "",
+                  })
+                }
+                onDelete={(rows, clear, returnFocus) =>
+                  setDeleting({
+                    kind: section === "agents" ? "agents" : "tasks",
+                    rows,
+                    clear,
+                    returnFocus,
+                  })
+                }
+              />
             )}
           </div>
         )}
       </section>
+      {editing && (
+        <AdminAgentEditor
+          key={editing}
+          id={editing}
+          presentation="sheet"
+          onClose={() => setEditing(null)}
+        />
+      )}
+      {task && (
+        <TaskReview key={task.id} task={task} onBack={() => setTask(null)} />
+      )}
+      {deleting && (
+        <DeleteRecordsDialog
+          kind={deleting.kind}
+          rows={deleting.rows}
+          returnFocus={deleting.returnFocus}
+          onClose={() => setDeleting(null)}
+          onDeleted={() => {
+            deleting.clear();
+            setDeleting(null);
+            const refreshed = query.getQueryData<ListPage>([
+              "admin",
+              section,
+              offset,
+              filters,
+            ]);
+            if (refreshed && offset >= refreshed.total)
+              setOffset(Math.max(0, Math.ceil(refreshed.total / 50) - 1) * 50);
+          }}
+        />
+      )}
     </div>
   );
 }

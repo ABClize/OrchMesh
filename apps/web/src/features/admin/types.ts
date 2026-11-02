@@ -11,6 +11,10 @@ export type Row = {
   status?: string;
   created_at?: string;
   conversation_id?: string;
+  root_id?: string;
+  parent_id?: string | null;
+  can_delete?: boolean;
+  delete_block_reason?: string | null;
   draft_skills?: string[];
   published_skills?: string[];
 };

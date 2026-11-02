@@ -524,6 +524,40 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/admin/tasks/delete": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Delete Tasks */
+    post: operations["delete_tasks_api_admin_tasks_delete_post"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/admin/tasks/{task_id}": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post?: never;
+    /** Delete Task */
+    delete: operations["delete_task_api_admin_tasks__task_id__delete"];
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/admin/agents": {
     parameters: {
       query?: never;
@@ -535,6 +569,23 @@ export interface paths {
     get: operations["agents_api_admin_agents_get"];
     put?: never;
     post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/admin/agents/delete": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Delete Agents */
+    post: operations["delete_agents_api_admin_agents_delete_post"];
     delete?: never;
     options?: never;
     head?: never;
@@ -978,6 +1029,26 @@ export interface components {
       knowledge_ids?: string[];
       /** Skills */
       skills?: components["schemas"]["SkillBinding"][];
+    };
+    /** DeleteAgents */
+    DeleteAgents: {
+      /** Agent Ids */
+      agent_ids: string[];
+    };
+    /** DeleteTasks */
+    DeleteTasks: {
+      /** Task Ids */
+      task_ids: string[];
+    };
+    /** DeletedAgents */
+    DeletedAgents: {
+      /** Deleted Agents */
+      deleted_agents: number;
+    };
+    /** DeletedTasks */
+    DeletedTasks: {
+      /** Deleted Tasks */
+      deleted_tasks: number;
     };
     /** Entry */
     Entry: {
@@ -2891,6 +2962,70 @@ export interface operations {
       };
     };
   };
+  delete_tasks_api_admin_tasks_delete_post: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["DeleteTasks"];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["DeletedTasks"];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["HTTPValidationError"];
+        };
+      };
+    };
+  };
+  delete_task_api_admin_tasks__task_id__delete: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        task_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["DeletedTasks"];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["HTTPValidationError"];
+        };
+      };
+    };
+  };
   agents_api_admin_agents_get: {
     parameters: {
       query?: {
@@ -2914,6 +3049,39 @@ export interface operations {
           "application/json": {
             [key: string]: unknown;
           };
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["HTTPValidationError"];
+        };
+      };
+    };
+  };
+  delete_agents_api_admin_agents_delete_post: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["DeleteAgents"];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["DeletedAgents"];
         };
       };
       /** @description Validation Error */

@@ -9,6 +9,7 @@ import {
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { ContextLibrary } from "./ContextLibrary";
+import "@testing-library/jest-dom/vitest";
 import { platformRequest } from "@/lib/platform";
 vi.mock("@/lib/platform", () => ({ platformRequest: vi.fn() }));
 afterEach(() => {
@@ -79,4 +80,37 @@ test("creation is on demand and submits through the existing context API", async
     title: "新资料",
     content: "新正文",
   });
+});
+
+test("memory switch preserves the saved state on failure and updates after retry", async () => {
+  let enabled = true;
+  let fail = true;
+  setup();
+  vi.mocked(platformRequest).mockImplementation(async (path, method, body) => {
+    if (path === "/memory-settings") {
+      if (method === "PUT") {
+        expect(body).toEqual({ enabled: false });
+        if (fail) throw new Error("设置失败，请重试");
+        enabled = false;
+      }
+      return { enabled };
+    }
+    return [];
+  });
+  fireEvent.mouseDown(screen.getByRole("tab", { name: "个人记忆" }), {
+    button: 0,
+    ctrlKey: false,
+  });
+  const toggle = await screen.findByRole("switch", { name: "使用个人记忆" });
+  await waitFor(() => expect(toggle).toBeEnabled());
+  expect(toggle).toBeChecked();
+  fireEvent.click(toggle);
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "设置失败，请重试",
+  );
+  expect(toggle).toBeChecked();
+  fail = false;
+  fireEvent.click(toggle);
+  await waitFor(() => expect(toggle).not.toBeChecked());
+  expect(screen.queryByRole("alert")).toBeNull();
 });

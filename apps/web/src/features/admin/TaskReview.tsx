@@ -1,6 +1,13 @@
 import { useState } from "react";
-import { ArrowLeft } from "lucide-react";
+import { X } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import {
+  Sheet,
+  SheetContent,
+  SheetHeader,
+  SheetTitle,
+  SheetDescription,
+} from "@/components/ui/sheet";
 import { useAgentGraph } from "@/features/observation/hooks";
 import { scopeGraph } from "@/features/observation/model";
 import {
@@ -22,36 +29,52 @@ export function TaskReview({
     id: task.id,
   });
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
-      <div className="flex items-center gap-3 border-b p-3">
-        <Button variant="ghost" onClick={onBack}>
-          <ArrowLeft />
-          返回任务列表
-        </Button>
-        <span className="text-sm text-muted-foreground">
-          {task.owner} · 只读查看
-        </span>
-      </div>
-      {graph.error && (
-        <p role="alert" className="p-4 text-destructive">
-          {graph.error}
-        </p>
-      )}
-      {graph.connection === "connecting" && !graph.data.calls.length ? (
-        <p className="p-6">正在加载任务…</p>
-      ) : (
-        <ObservationWorkspace
-          graph={scopeGraph(
-            graph.data,
-            graph.data.calls.find((call) => call.id === task.id)?.root_id ??
-              null,
+    <Sheet open onOpenChange={(open) => !open && onBack()}>
+      <SheetContent
+        showCloseButton={false}
+        className="gap-0 data-[side=right]:w-full data-[side=right]:sm:max-w-[90vw]"
+      >
+        <SheetHeader className="shrink-0 border-b px-6 py-4">
+          <div className="flex items-start justify-between gap-3">
+            <div className="flex flex-col gap-1">
+              <SheetTitle>任务详情</SheetTitle>
+              <SheetDescription>
+                {task.title || task.name} · {task.owner} · 只读查看
+              </SheetDescription>
+            </div>
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              aria-label="关闭任务详情"
+              onClick={onBack}
+            >
+              <X />
+            </Button>
+          </div>
+        </SheetHeader>
+        <div className="flex min-h-0 flex-1 flex-col">
+          {graph.error && (
+            <p role="alert" className="p-4 text-destructive">
+              {graph.error}
+            </p>
           )}
-          readOnly
-          active
-          selection={selection}
-          onSelect={setSelection}
-        />
-      )}
-    </div>
+          {graph.connection === "connecting" && !graph.data.calls.length ? (
+            <p className="p-6">正在加载任务…</p>
+          ) : (
+            <ObservationWorkspace
+              graph={scopeGraph(
+                graph.data,
+                graph.data.calls.find((call) => call.id === task.id)?.root_id ??
+                  null,
+              )}
+              readOnly
+              active
+              selection={selection}
+              onSelect={setSelection}
+            />
+          )}
+        </div>
+      </SheetContent>
+    </Sheet>
   );
 }

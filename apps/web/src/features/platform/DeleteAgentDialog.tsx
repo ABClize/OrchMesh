@@ -14,7 +14,7 @@ export function DeleteAgentDialog({
   onClose,
   onDeleted,
 }: {
-  agent: Agent;
+  agent: Pick<Agent, "id" | "name">;
   onClose: () => void;
   onDeleted: () => void;
 }) {

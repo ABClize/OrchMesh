@@ -1,14 +1,17 @@
 @import "tailwindcss";
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
-@import "@fontsource-variable/geist";
 @import "tw-shimmer";
 
 @custom-variant dark (&:is(.dark *));
 
 @theme inline {
   --font-heading: var(--font-sans);
-  --font-sans: "Geist Variable", "Noto Sans CJK SC", system-ui, sans-serif;
+  --font-sans:
+    ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI",
+    "Noto Sans CJK SC", Helvetica, Arial, sans-serif;
+  --color-input-surface: var(--input-surface);
+  --color-control-border: var(--control-border);
   --color-sidebar-ring: var(--sidebar-ring);
   --color-sidebar-border: var(--sidebar-border);
   --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
@@ -73,71 +76,76 @@
 
 :root {
   --background: #fcfcfc;
-  --foreground: oklch(0.145 0 0);
-  --card: oklch(1 0 0);
-  --card-foreground: oklch(0.145 0 0);
-  --popover: oklch(1 0 0);
-  --popover-foreground: oklch(0.145 0 0);
-  --primary: oklch(0.205 0 0);
-  --primary-foreground: oklch(0.985 0 0);
-  --secondary: oklch(0.97 0 0);
-  --secondary-foreground: oklch(0.205 0 0);
-  --muted: oklch(0.97 0 0);
-  --muted-foreground: #696969;
-  --accent: oklch(0.97 0 0);
-  --accent-foreground: oklch(0.205 0 0);
+  --foreground: #0d0d0d;
+  --card: #ffffff;
+  --card-foreground: var(--foreground);
+  --popover: #ffffff;
+  --popover-foreground: var(--foreground);
+  --primary: #0d0d0d;
+  --primary-foreground: #ffffff;
+  --secondary: #f3f3f3;
+  --secondary-foreground: var(--foreground);
+  --muted: #f3f3f3;
+  --muted-foreground: #676767;
+  --accent: #ebebeb;
+  --accent-foreground: var(--foreground);
   --destructive: oklch(0.577 0.245 27.325);
-  --border: #e7e7e7;
-  --input: oklch(0.922 0 0);
-  --ring: oklch(0.708 0 0);
+  /* Quiet dividers, distinct input surfaces, and readable checkbox outlines. */
+  --border: rgb(0 0 0 / 10%);
+  --input: #d1d1d1;
+  --input-surface: #ffffff;
+  --control-border: #737373;
+  --ring: #0d0d0d;
   --chart-1: oklch(0.87 0 0);
   --chart-2: oklch(0.556 0 0);
   --chart-3: oklch(0.439 0 0);
   --chart-4: oklch(0.371 0 0);
   --chart-5: oklch(0.269 0 0);
   --radius: 0.625rem;
-  --sidebar: #f5f5f5;
-  --sidebar-foreground: oklch(0.145 0 0);
-  --sidebar-primary: oklch(0.205 0 0);
-  --sidebar-primary-foreground: oklch(0.985 0 0);
-  --sidebar-accent: oklch(0.97 0 0);
-  --sidebar-accent-foreground: oklch(0.205 0 0);
-  --sidebar-border: oklch(0.922 0 0);
-  --sidebar-ring: oklch(0.708 0 0);
+  --sidebar: #fcfcfc;
+  --sidebar-foreground: var(--foreground);
+  --sidebar-primary: var(--primary);
+  --sidebar-primary-foreground: var(--primary-foreground);
+  --sidebar-accent: #ebebeb;
+  --sidebar-accent-foreground: var(--foreground);
+  --sidebar-border: var(--border);
+  --sidebar-ring: var(--ring);
 }
 
 .dark {
-  --background: #141517;
-  --foreground: oklch(0.985 0 0);
-  --card: #1d1e21;
-  --card-foreground: oklch(0.985 0 0);
-  --popover: #242529;
-  --popover-foreground: oklch(0.985 0 0);
-  --primary: oklch(0.922 0 0);
-  --primary-foreground: oklch(0.205 0 0);
-  --secondary: oklch(0.269 0 0);
-  --secondary-foreground: oklch(0.985 0 0);
-  --muted: #222327;
-  --muted-foreground: oklch(0.708 0 0);
-  --accent: #2c2d32;
-  --accent-foreground: oklch(0.985 0 0);
+  --background: #000000;
+  --foreground: #ffffff;
+  --card: #161616;
+  --card-foreground: var(--foreground);
+  --popover: #212121;
+  --popover-foreground: var(--foreground);
+  --primary: #ffffff;
+  --primary-foreground: #0d0d0d;
+  --secondary: #212121;
+  --secondary-foreground: var(--foreground);
+  --muted: #212121;
+  --muted-foreground: #a0a0a0;
+  --accent: #2a2a2a;
+  --accent-foreground: var(--foreground);
   --destructive: oklch(0.704 0.191 22.216);
-  --border: #2c2d31;
-  --input: #34353a;
-  --ring: oklch(0.556 0 0);
+  --border: rgb(255 255 255 / 15%);
+  --input: #424242;
+  --input-surface: #212121;
+  --control-border: #9a9a9a;
+  --ring: #eeeeee;
   --chart-1: oklch(0.87 0 0);
   --chart-2: oklch(0.556 0 0);
   --chart-3: oklch(0.439 0 0);
   --chart-4: oklch(0.371 0 0);
   --chart-5: oklch(0.269 0 0);
-  --sidebar: #1b1c1f;
-  --sidebar-foreground: oklch(0.985 0 0);
-  --sidebar-primary: oklch(0.488 0.243 264.376);
-  --sidebar-primary-foreground: oklch(0.985 0 0);
-  --sidebar-accent: oklch(0.269 0 0);
-  --sidebar-accent-foreground: oklch(0.985 0 0);
-  --sidebar-border: oklch(1 0 0 / 10%);
-  --sidebar-ring: oklch(0.556 0 0);
+  --sidebar: #000000;
+  --sidebar-foreground: var(--foreground);
+  --sidebar-primary: var(--primary);
+  --sidebar-primary-foreground: var(--primary-foreground);
+  --sidebar-accent: #2a2a2a;
+  --sidebar-accent-foreground: var(--foreground);
+  --sidebar-border: var(--border);
+  --sidebar-ring: var(--ring);
 }
 
 @layer base {
@@ -158,22 +166,11 @@
 
 /* AffectUI integration: shared tokens, without replacing component motion. */
 :root {
-  --shadow-surface:
-    0 0 0 1px var(--border), 0 2px 4px rgb(0 0 0 / 3%),
-    0 16px 48px rgb(0 0 0 / 3%);
+  --shadow-surface: 0 0 0 1px var(--border), 0 8px 32px rgb(0 0 0 / 8%);
 }
 .ui-buttonc.ui-buttonc,
-.ui-pm.ui-pm,
 .ui-tl.ui-tl {
   font-family: var(--font-sans);
-}
-.ui-pm.ui-pm {
-  --ui-pm-card: var(--card);
-  --ui-pm-ink: var(--foreground);
-  --ui-pm-text: var(--foreground);
-  --ui-pm-muted: var(--muted-foreground);
-  --ui-pm-fill: var(--foreground);
-  --ui-pm-hover: var(--accent);
 }
 .workspace-layout {
   display: flex;
@@ -252,10 +249,10 @@
   text-align: center;
 }
 .chat-welcome h1 {
-  font-size: clamp(23px, 2.2vw, 28px);
+  font-size: clamp(24px, 2vw, 28px);
   line-height: 1.4;
-  font-weight: 500;
-  letter-spacing: -0.035em;
+  font-weight: 400;
+  letter-spacing: -0.025em;
 }
 .chat-welcome p {
   color: var(--muted-foreground);
@@ -290,27 +287,19 @@
   border-radius: 50%;
   background: var(--secondary);
 }
-.account-popover {
-  padding: 0;
-  width: 280px;
-  border-radius: 18px;
-  box-shadow: var(--shadow-surface);
-}
-.account-popover .ui-pm {
-  max-width: none;
+.aui-composer-root {
+  border-radius: var(--composer-radius);
 }
 [data-slot="aui_composer-shell"] {
-  box-shadow:
-    0 0 0 3px color-mix(in srgb, var(--muted) 50%, transparent),
-    0 2px 4px rgb(0 0 0 / 3%);
+  background: var(--input-surface);
+  border-radius: var(--composer-radius);
+  box-shadow: 0 2px 12px rgb(0 0 0 / 6%);
   transition:
     box-shadow 200ms,
     border-color 200ms;
 }
 [data-slot="aui_composer-shell"]:focus-within {
-  box-shadow:
-    0 0 0 3px var(--muted),
-    0 3px 8px rgb(0 0 0 / 4%);
+  box-shadow: 0 2px 12px rgb(0 0 0 / 8%);
 }
 .ui-tcc.ui-tcc {
   font-family: var(--font-sans);
@@ -356,9 +345,9 @@
 
 .aui-thread-welcome-suggestion {
   background: var(--muted);
-  border-radius: 8px;
-  padding: 6px 10px;
-  font-size: 12px;
+  border-radius: 999px;
+  padding: 10px 14px;
+  font-size: 13px;
 }
 .aui-thread-welcome-suggestion > span[aria-hidden] {
   display: none;
@@ -494,12 +483,8 @@
     --thread-max-width: 48rem !important;
   }
   .aui-composer-input {
-    font-size: 14px;
+    font-size: 16px;
     min-height: 84px;
-  }
-  .aui-composer-root {
-    box-shadow: 0 4px 20px color-mix(in srgb, var(--foreground) 4%, transparent);
-    border-radius: 14px;
   }
   .aui-composer-action-wrapper {
     gap: 8px;
@@ -697,20 +682,12 @@
     font-weight: 500;
     background: color-mix(in srgb, var(--background) 96%, var(--muted));
   }
-  .aui-composer-root {
-    box-shadow: 0 3px 18px color-mix(in srgb, var(--foreground) 5%, transparent);
-  }
   [data-slot="aui_composer-shell"] {
-    background: color-mix(in srgb, var(--card) 85%, var(--muted));
-    border-radius: 16px;
-    padding: 12px 10px 8px;
+    padding: 14px 14px 10px;
     gap: 8px;
     transition:
       border-color 180ms,
       box-shadow 180ms;
-  }
-  [data-slot="aui_composer-shell"]:focus-within {
-    box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary) 6%, transparent);
   }
   .aui-composer-input {
     min-height: 58px;
@@ -719,10 +696,6 @@
   .aui-composer-action-wrapper {
     padding: 0;
     gap: 6px;
-  }
-  .aui-composer-send,
-  .aui-composer-cancel {
-    border-radius: 10px;
   }
   .workspace-detail-panel {
     background: color-mix(in srgb, var(--background) 97%, var(--muted));
@@ -803,7 +776,7 @@
 }
 .agent-library-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 280px), 1fr));
   gap: 16px;
   align-items: stretch;
 }

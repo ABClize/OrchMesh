@@ -150,6 +150,8 @@ class Task(Base):
     a2a_context: Mapped[str | None] = mapped_column(String(128))
     error: Mapped[str | None] = mapped_column(Text)
     revision: Mapped[int] = mapped_column(default=0)
+    # Management-list removal must not alter execution, deduplication or chat history.
+    admin_deleted_at: Mapped[str | None] = mapped_column(String(64))
     created_at: Mapped[str] = mapped_column(
         default=lambda: datetime.now(UTC).isoformat()
     )

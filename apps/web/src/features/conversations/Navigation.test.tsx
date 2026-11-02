@@ -1,12 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, expect, test, vi } from "vitest";
-import {
-  cleanup,
-  fireEvent,
-  render,
-  screen,
-  waitFor,
-} from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Navigation } from "./Navigation";
 import { platformRequest } from "@/lib/platform";
@@ -36,7 +30,7 @@ afterEach(() => {
   cleanup();
   vi.resetAllMocks();
 });
-function setup(archived = false) {
+function setup() {
   const onArchive = vi.fn();
   render(
     <QueryClientProvider
@@ -45,13 +39,11 @@ function setup(archived = false) {
       }
     >
       <Navigation
-        archived={archived}
-        setArchived={vi.fn()}
         conversations={[
           {
             id: "one",
             title: "验收对话",
-            archived,
+            archived: false,
             pinned: false,
             reasoning: "default",
             project_id: null,
@@ -60,10 +52,7 @@ function setup(archived = false) {
           },
         ]}
         id="one"
-        projectId={null}
-        busy={false}
         onSelect={vi.fn()}
-        onProject={vi.fn()}
         onArchive={onArchive}
       />
     </QueryClientProvider>,
@@ -79,15 +68,6 @@ test("failed archive keeps the current conversation open", async () => {
     "任务正在执行",
   );
   expect(closed).not.toHaveBeenCalled();
-});
-test("deletion requires confirmation and closes only after server success", async () => {
-  vi.mocked(platformRequest).mockResolvedValue({ status: "deleted" });
-  const closed = setup(true);
-  fireEvent.click(screen.getByRole("button", { name: "删除对话…" }));
-  expect(platformRequest).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole("button", { name: "删除对话" }));
-  await waitFor(() => expect(closed).toHaveBeenCalledWith("one"));
-  expect(platformRequest).toHaveBeenCalledWith("/conversations/one", "DELETE");
 });
 
 test("navigation preserves pinned history without booting a project runtime", () => {
@@ -106,20 +86,16 @@ test("navigation preserves pinned history without booting a project runtime", ()
   render(
     <QueryClientProvider client={new QueryClient()}>
       <Navigation
-        archived={false}
-        setArchived={vi.fn()}
         conversations={rows}
         id={null}
-        projectId={null}
-        busy={false}
         onSelect={select}
-        onProject={vi.fn()}
         onArchive={vi.fn()}
       />
     </QueryClientProvider>,
   );
   expect(screen.queryByRole("button", { name: "新建项目" })).toBeNull();
   expect(screen.queryByRole("button", { name: "归档会话" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "已归档" })).toBeNull();
   const pinned = screen.getByRole("button", {
     name: "已置顶历史",
   });
