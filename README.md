@@ -1,6 +1,10 @@
-# OrchMesh
+<p align="center">
+  <img src="apps/web/public/brand/orchmesh-mark.svg" alt="OrchMesh" width="120" height="120" />
+</p>
 
-**A workspace for agents. A network for collaboration.**
+<h1 align="center">OrchMesh</h1>
+
+<p align="center"><strong>A workspace for agents. A network for collaboration.</strong></p>
 
 OrchMesh 是一个开源、自托管的多用户智能体平台。通过自然语言澄清需求、生成可编辑草稿，试运行后由用户确认发布。其他用户可以使用和评论已发布智能体；Agent 可以发现协作者并通过 A2A 委派任务。
 
@@ -90,6 +94,8 @@ ORCHMESH_MODEL_THINKING_FORMAT=deepseek
 ```bash
 uv run --directory apps/server orchmesh create-user friend@example.com
 ```
+
+登录状态默认保留 7 天，刷新页面、短暂离开或重启服务不会重新计时或使有效登录失效。有效期从登录时起计算，可通过 `ORCHMESH_ACCESS_TOKEN_EXPIRE_MINUTES` 调整（默认 `10080`）；修改后重启服务并重新登录一次，新凭证才使用新时长。退出登录会清除当前浏览器的凭证，账号被停用后，现有凭证也不能继续访问。
 
 ## Skills 与默认提示词
 

@@ -4,6 +4,7 @@ import time
 import uuid
 from collections.abc import AsyncIterable
 from contextlib import asynccontextmanager
+from copy import deepcopy
 from typing import Annotated
 
 from fastapi import Depends, FastAPI, HTTPException, Request
@@ -35,6 +36,8 @@ class ConversationRead(BaseModel):
     directory_id: uuid.UUID | None
     pinned: bool
     archived: bool
+    read_only: bool = False
+    history_notice: str | None = None
     created_at: str
 
 
@@ -49,6 +52,11 @@ class ConversationUpdate(BaseModel):
     title: str | None = Field(default=None, min_length=1, max_length=120, pattern=r"\S")
     pinned: bool | None = None
     archived: bool | None = None
+
+
+class ConversationFork(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    source_task_id: str | None = Field(default=None, max_length=64)
 
 
 class ReasoningPreference(BaseModel):
@@ -78,6 +86,7 @@ class Snapshot(BaseModel):
     run_id: str | None
     cursor: int
     read_only: bool = False
+    history_notice: str | None = None
     activity: dict | None = None
     error: str | None = None
 
@@ -179,6 +188,8 @@ def create_app(settings: Settings | None = None, containers=None) -> FastAPI:
             "directory_id": conversation.directory_id,
             "pinned": conversation.pinned,
             "archived": conversation.archived,
+            "read_only": conversation.legacy,
+            "history_notice": conversation.history_notice,
             "created_at": conversation.created_at,
         }
 
@@ -293,21 +304,48 @@ def create_app(settings: Settings | None = None, containers=None) -> FastAPI:
         status_code=201,
     )
     async def fork(
-        conversation_id: str, user: Annotated[User, Depends(auth.current_user)]
+        conversation_id: str,
+        user: Annotated[User, Depends(auth.current_user)],
+        body: ConversationFork | None = None,
     ):
-        source = await owned(conversation_id, user)
-        state = await snapshot_for(source)
-        value = Conversation(
-            id=str(uuid.uuid4()),
-            user_id=user.id,
-            title=source.title + " · 继续",
-            directory_id=source.directory_id,
-            reasoning=source.reasoning,
-            model_id=source.model_id,
-            legacy_messages=state["messages"],
-            agent_id=source.agent_id,
-        )
+        from .platform.session_forks import freeze_fork
+
         async with db.sessions.begin() as session:
+            source = await session.scalar(
+                select(Conversation)
+                .where(
+                    Conversation.id == conversation_id, Conversation.user_id == user.id
+                )
+                .with_for_update()
+            )
+            if source is None:
+                raise HTTPException(404, "Conversation not found")
+            if await session.scalar(
+                select(Task.id)
+                .where(
+                    Task.conversation_id == source.id,
+                    (Task.status.in_(ACTIVE) | Task.id.in_(tuple(manager.live))),
+                )
+                .limit(1)
+            ):
+                raise HTTPException(409, "Stop active tasks before creating a branch")
+            binding, messages, notice = await freeze_fork(
+                settings, session, source, body.source_task_id if body else None
+            )
+            value = Conversation(
+                id=str(uuid.uuid4()),
+                session_id=str(uuid.uuid4()),
+                session_fork=binding,
+                history_notice=notice,
+                user_id=user.id,
+                title=source.title + " · 继续",
+                directory_id=source.directory_id,
+                reasoning=source.reasoning,
+                model_id=source.model_id,
+                legacy_messages=messages,
+                agent_id=source.agent_id,
+                creator=source.creator,
+            )
             session.add(value)
         return read(value)
 
@@ -382,16 +420,28 @@ def create_app(settings: Settings | None = None, containers=None) -> FastAPI:
                         select(Task)
                         .where(
                             Task.conversation_id == conversation.id,
+                            Task.owner_id == conversation.user_id,
                             Task.parent_id.is_(None),
                         )
-                        .order_by(Task.created_at)
+                        .order_by(
+                            Task.created_at,
+                            Task.session_start_seq.asc().nulls_last(),
+                            Task.id,
+                        )
                     )
                 ).all()
             )
-        messages = list(conversation.legacy_messages)
+        messages = deepcopy(conversation.legacy_messages)
+        for message in messages:
+            # Inherited display history has no Task in this conversation.
+            message.pop("task_id", None)
         for task in tasks:
             projection = manager.live.get(task.id)
-            messages.extend(projection.messages if projection else task.messages)
+            # Provenance belongs to this display envelope, never persisted history.
+            messages.extend(
+                {**message, "task_id": task.id}
+                for message in (projection.messages if projection else task.messages)
+            )
         last = tasks[-1] if tasks else None
         status = (
             ("running" if last.status in ACTIVE else last.status) if last else "idle"
@@ -402,6 +452,7 @@ def create_app(settings: Settings | None = None, containers=None) -> FastAPI:
             "run_id": last.id if last else None,
             "cursor": len(messages),
             "read_only": conversation.legacy,
+            "history_notice": conversation.history_notice,
             "error": last.error if last else None,
         }
 

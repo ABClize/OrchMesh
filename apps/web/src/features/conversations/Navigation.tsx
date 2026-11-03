@@ -13,6 +13,7 @@ import type { components } from "@/lib/api-schema";
 import { platformRequest } from "@/lib/platform";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { LoadingNotice } from "@/components/loading-notice";
 import { Field, FieldLabel } from "@/components/ui/field";
 import {
   Dialog,
@@ -34,11 +35,15 @@ export function Navigation({
   id,
   onSelect,
   onArchive,
+  loading = false,
+  failed = false,
 }: {
   conversations: Conversation[];
   id: string | null;
   onSelect: (conversation: Conversation) => void;
   onArchive: (id: string) => void;
+  loading?: boolean;
+  failed?: boolean;
 }) {
   const query = useQueryClient();
   const [renaming, setRenaming] = useState<Conversation | null>(null);
@@ -64,7 +69,7 @@ export function Navigation({
   }
   return (
     <nav
-      className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto"
+      className="flex min-h-40 flex-1 flex-col gap-2 overflow-y-auto"
       aria-label="对话列表"
     >
       <div className="conversation-search">
@@ -77,8 +82,11 @@ export function Navigation({
         />
       </div>
       {error && <p role="alert">{error}</p>}
-      <p className="sidebar-section-label">最近对话 · {visible.length}</p>
-      {!visible.length && (
+      <p className="sidebar-section-label">
+        最近对话{!loading && !failed ? ` · ${visible.length}` : ""}
+      </p>
+      {loading && <LoadingNotice label="正在读取对话…" className="min-h-16" />}
+      {!loading && !failed && !visible.length && (
         <p className="px-3 py-6 text-sm text-muted-foreground">
           {search ? "没有匹配的对话" : "开始一段新对话"}
         </p>

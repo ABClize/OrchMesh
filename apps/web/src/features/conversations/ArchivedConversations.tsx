@@ -6,7 +6,7 @@ import { platformRequest } from "@/lib/platform";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Alert, AlertDescription } from "@/components/ui/alert";
-import { Skeleton } from "@/components/ui/skeleton";
+import { LoadingNotice } from "@/components/loading-notice";
 import {
   Empty,
   EmptyHeader,
@@ -152,11 +152,7 @@ export function ArchivedConversations({
         </p>
       )}
       {loading ? (
-        <div className="flex flex-col gap-3" aria-label="正在加载已归档对话">
-          {[0, 1, 2].map((row) => (
-            <Skeleton key={row} className="h-14 w-full" />
-          ))}
-        </div>
+        <LoadingNotice label="正在加载已归档对话…" className="min-h-16" />
       ) : rows.length ? (
         <div className="overflow-hidden rounded-xl border">
           <Table aria-label="已归档对话">
@@ -237,7 +233,7 @@ export function ArchivedConversations({
           </EmptyHeader>
         </Empty>
       ) : null}
-      {!loading && (
+      {!loading && !failed && (
         <p className="text-sm text-muted-foreground">
           共 {archived.length} 个已归档对话
         </p>

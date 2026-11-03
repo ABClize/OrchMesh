@@ -7,95 +7,84 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { AdminPanel } from "./AdminPanel";
-import { platformRequest } from "@/lib/platform";
-import type { Row } from "./types";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { platformRequest } from "@/lib/platform";
+import { AdminPanel } from "./AdminPanel";
+import type { Row } from "./types";
 
 vi.mock("@/lib/platform", () => ({ platformRequest: vi.fn() }));
-vi.mock("./TaskReview", () => ({ TaskReview: () => null }));
 vi.mock("./AdminAgentEditor", () => ({
-  AdminAgentEditor: ({ onClose }: { onClose: () => void }) => (
-    <div role="dialog">
+  AdminAgentEditor: ({ id, onClose }: { id: string; onClose: () => void }) => (
+    <div role="dialog" aria-label="智能体编辑测试">
+      <span>正在编辑 {id}</span>
       <button onClick={onClose}>关闭编辑测试</button>
     </div>
   ),
 }));
 vi.mock("@/features/models/ModelSettings", () => ({
-  ModelSettings: () => null,
+  ModelSettings: () => <div>模型配置测试</div>,
 }));
 vi.mock("@/features/settings/PromptSettings", () => ({
   PromptSettings: () => null,
 }));
 vi.mock("@/features/skills/SkillLibrary", () => ({ SkillLibrary: () => null }));
 
-let rows: Row[];
-const remove = vi.fn();
+type Agent = Row & { owner_id: string };
+let agents: Agent[];
+let users: Row[];
 const removeAgents = vi.fn();
+const clients: QueryClient[] = [];
 const originalScrollIntoView = HTMLElement.prototype.scrollIntoView;
+const agent = (id: string, name: string, owner_id = "owner-one"): Agent => ({
+  id,
+  name,
+  owner_id,
+  owner: owner_id === "owner-one" ? "one@example.com" : "two@example.com",
+  status: "草稿",
+  can_delete: true,
+});
+
 beforeEach(() => {
-  // Radix Select scrolls its focused option; jsdom does not implement scrolling.
   HTMLElement.prototype.scrollIntoView = vi.fn();
-  rows = [
+  users = [
     {
-      id: "root-a",
-      title: "已结束任务 A",
-      root_id: "root-a",
-      parent_id: null,
-      status: "completed",
-      can_delete: true,
+      id: "owner-one",
+      email: "one@example.com",
+      is_active: true,
+      is_superuser: false,
     },
     {
-      id: "child-a",
-      title: "子任务 A",
-      root_id: "root-a",
-      parent_id: "root-a",
-      status: "completed",
-      can_delete: false,
-      delete_block_reason: "子任务随主任务一起删除。",
-    },
-    {
-      id: "running-b",
-      title: "运行中任务 B",
-      root_id: "running-b",
-      parent_id: null,
-      status: "running",
-      can_delete: false,
-      delete_block_reason: "请先停止任务。",
-    },
-    {
-      id: "root-c",
-      title: "已结束任务 C",
-      root_id: "root-c",
-      parent_id: null,
-      status: "failed",
-      can_delete: true,
+      id: "owner-two",
+      email: "two@example.com",
+      is_active: false,
+      is_superuser: true,
     },
   ];
-  remove.mockResolvedValue({ deleted_tasks: 1 });
+  agents = [
+    agent("agent-a", "助手 A"),
+    agent("agent-b", "助手 B"),
+    agent("agent-c", "助手 C", "owner-two"),
+  ];
   removeAgents.mockResolvedValue({ deleted_agents: 1 });
   vi.mocked(platformRequest).mockImplementation(async (path, method, body) => {
     if (path === "/admin/overview")
       return {
         counts: {
-          tasks: rows.length,
-          agents: rows.filter((row) => row.status !== "已删除").length,
+          users: users.length,
+          agents: agents.filter((row) => row.status !== "已删除").length,
+          skills: 2,
+          tasks: 12,
         },
-        statuses: {},
-        attached_workers: 0,
+        statuses: { running: 2, failed: 1, completed: 9 },
+        attached_workers: 2,
       };
-    if (path === "/admin/tasks/delete" && method === "POST") {
-      const result = await remove(body);
-      const ids = (body as { task_ids: string[] }).task_ids;
-      rows = rows.filter((row) => !ids.includes(row.root_id!));
-      return result;
-    }
     if (path === "/admin/agents/delete" && method === "POST") {
       const result = await removeAgents(body);
       const ids = (body as { agent_ids: string[] }).agent_ids;
-      rows = rows.map((row) =>
+      agents = agents.map((row) =>
         ids.includes(row.id)
           ? { ...row, status: "已删除", can_delete: false }
           : row,
@@ -103,27 +92,53 @@ beforeEach(() => {
       return result;
     }
     const params = new URL("http://test" + path).searchParams;
-    const visible = rows.filter(
-      (row) =>
-        (row.title ?? row.name ?? "").includes(params.get("search") ?? "") &&
-        (!path.startsWith("/admin/agents?") ||
-          (params.get("status") === "archived"
-            ? row.status === "已删除"
-            : row.status !== "已删除")),
-    );
     const offset = Number(params.get("offset") ?? 0);
-    return { total: visible.length, items: visible.slice(offset, offset + 50) };
+    if (path.startsWith("/admin/users?")) {
+      const visible = users.filter(
+        (row) =>
+          row.email?.includes(params.get("search") ?? "") &&
+          (!params.get("status") ||
+            row.is_active === (params.get("status") === "active")) &&
+          (!params.get("role") ||
+            !!row.is_superuser === (params.get("role") === "admin")),
+      );
+      return {
+        total: visible.length,
+        items: visible.slice(offset, offset + 50),
+      };
+    }
+    if (path.startsWith("/admin/agents?")) {
+      const status = params.get("status");
+      const visible = agents.filter(
+        (row) =>
+          `${row.name} ${row.owner}`.includes(params.get("search") ?? "") &&
+          (!params.get("owner_id") ||
+            row.owner_id === params.get("owner_id")) &&
+          (status === "archived"
+            ? row.status === "已删除"
+            : row.status !== "已删除" &&
+              (!status ||
+                row.status === (status === "draft" ? "草稿" : "已发布"))),
+      );
+      return {
+        total: visible.length,
+        items: visible.slice(offset, offset + 50),
+      };
+    }
+    throw new Error("Unexpected request " + path);
   });
 });
 afterEach(() => {
   cleanup();
+  clients.splice(0).forEach((client) => client.clear());
   vi.resetAllMocks();
   HTMLElement.prototype.scrollIntoView = originalScrollIntoView;
 });
-async function page(section = "任务", first = "已结束任务 A") {
+function mount() {
   const query = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
+  clients.push(query);
   render(
     <QueryClientProvider client={query}>
       <TooltipProvider>
@@ -131,170 +146,160 @@ async function page(section = "任务", first = "已结束任务 A") {
       </TooltipProvider>
     </QueryClientProvider>,
   );
+  return query;
+}
+async function page(section = "智能体", first = "助手 A") {
+  const query = mount();
   fireEvent.click(screen.getByRole("button", { name: section }));
   await screen.findByText(first);
   return query;
 }
-
-async function openDelete(id: string) {
+async function menu(id: string) {
   fireEvent.keyDown(
     screen.getByRole("button", { name: `记录 ${id.slice(0, 8)} 的操作` }),
     { key: "Enter" },
   );
-  fireEvent.click(await screen.findByRole("menuitem", { name: "删除任务" }));
+  await screen.findByRole("menu");
+}
+async function option(label: string, value: string) {
+  fireEvent.keyDown(screen.getByRole("combobox", { name: label }), {
+    key: "ArrowDown",
+  });
+  fireEvent.click(await screen.findByRole("option", { name: value }));
+}
+function paths(prefix: string) {
+  return vi
+    .mocked(platformRequest)
+    .mock.calls.filter(([path]) => path.startsWith(prefix))
+    .map(([path]) => new URL("http://test" + path));
 }
 
-test("cancel preserves records; failure stays open and retry refreshes list and overview", async () => {
-  remove.mockRejectedValueOnce(new Error("任务仍在执行，请刷新后重试。"));
-  const query = await page();
-  await openDelete("root-a");
-  expect(screen.getByRole("alertdialog")).toBeTruthy();
-  expect(screen.getByText(/已有对话、交付文件和执行记录会保留/)).toBeTruthy();
-  expect(remove).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole("button", { name: "取消" }));
-  expect(screen.queryByRole("alertdialog")).toBeNull();
-  expect(remove).not.toHaveBeenCalled();
-  await openDelete("root-a");
-  fireEvent.click(screen.getByRole("button", { name: "确认删除" }));
-  expect(await screen.findByRole("alert")).toBeTruthy();
-  expect(screen.getByText("任务仍在执行，请刷新后重试。")).toBeTruthy();
-  expect(screen.getByRole("alertdialog")).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "确认删除" }));
-  await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
-  expect(remove).toHaveBeenLastCalledWith({ task_ids: ["root-a"] });
-  expect(screen.queryByText("已结束任务 A")).toBeNull();
-  expect(screen.queryByText("子任务 A")).toBeNull();
-  expect(screen.getByText("已结束任务 C")).toBeTruthy();
-  expect(query.getQueryData(["admin", "overview"])).toMatchObject({
-    counts: { tasks: 2 },
-  });
-  query.clear();
+test("overview shows only management counts without task statistics or navigation", async () => {
+  mount();
+  await screen.findByRole("button", { name: "查看用户" });
+  expect(
+    within(screen.getByRole("navigation", { name: "管理后台" })).queryByRole(
+      "button",
+      { name: "任务" },
+    ),
+  ).toBeNull();
+  expect(screen.queryByText("任务")).toBeNull();
+  expect(screen.queryByText("任务状态")).toBeNull();
+  expect(screen.queryByText("失败")).toBeNull();
+  expect(screen.queryByText("12")).toBeNull();
+  expect(screen.getByRole("button", { name: "查看智能体" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "查看技能" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: /查看.*任务/ })).toBeNull();
+  expect(screen.queryByRole("button", { name: "运行状态" })).toBeNull();
+  expect(screen.queryByText("当前执行任务")).toBeNull();
+  expect(screen.queryByText("查看失败任务")).toBeNull();
+  expect(screen.queryByText(/查看明细/)).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "模型配置" }));
+  expect(await screen.findByText("模型配置测试")).toBeTruthy();
+  expect(paths("/admin/tasks")).toHaveLength(0);
+  expect(paths("/admin/task-sessions")).toHaveLength(0);
 });
 
-test("bulk selection only includes eligible roots", async () => {
-  const query = await page();
-  expect(
-    screen.getByRole("checkbox", { name: "选择任务 child-a" }),
-  ).toBeDisabled();
-  expect(screen.queryByRole("toolbar")).toBeNull();
-  fireEvent.keyDown(
-    screen.getByRole("button", { name: "记录 running- 的操作" }),
-    { key: "Enter" },
-  );
-  expect(
-    await screen.findByRole("menuitem", { name: "删除任务" }),
-  ).toHaveAttribute("aria-disabled", "true");
-  fireEvent.keyDown(document, { key: "Escape" });
-  fireEvent.click(
-    screen.getByRole("checkbox", { name: "选择本页可删除的主任务" }),
-  );
-  expect(await screen.findByRole("toolbar")).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "清除选择" }));
-  expect(screen.queryByRole("toolbar")).toBeNull();
-  fireEvent.click(
-    screen.getByRole("checkbox", { name: "选择本页可删除的主任务" }),
-  );
-  fireEvent.click(screen.getByRole("button", { name: "批量删除（2）" }));
-  expect(
-    screen.getByRole("heading", { name: "删除选中的 2 个主任务？" }),
-  ).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "取消" }));
-  expect(screen.getByRole("toolbar")).toBeTruthy();
-  expect(screen.getByRole("button", { name: "批量删除（2）" })).toBeTruthy();
-  await waitFor(() =>
-    expect(screen.getByRole("button", { name: "批量删除（2）" })).toHaveFocus(),
-  );
-  expect(remove).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole("button", { name: "批量删除（2）" }));
-  fireEvent.click(screen.getByRole("button", { name: "确认删除" }));
-  await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
-  expect(remove).toHaveBeenCalledWith({ task_ids: ["root-a", "root-c"] });
-  expect(screen.queryByRole("toolbar")).toBeNull();
-  query.clear();
-});
-
-test("changing filters clears selection rather than deleting hidden records", async () => {
-  const query = await page();
-  fireEvent.click(
-    screen.getByRole("checkbox", { name: "选择本页可删除的主任务" }),
-  );
+test("users retain search, role and status filters with pagination reset", async () => {
+  users = Array.from({ length: 51 }, (_, index) => ({
+    id: `user-${index}`,
+    email: `user${index}@example.com`,
+    is_active: index !== 50,
+    is_superuser: index === 50,
+  }));
+  await page("用户", "user0@example.com");
+  expect(screen.queryByRole("button", { name: "多选" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "下一页" }));
+  await screen.findByText("user50@example.com");
   fireEvent.change(screen.getByRole("textbox", { name: "搜索记录" }), {
-    target: { value: "任务 C" },
+    target: { value: "user50" },
   });
-  await screen.findByText("已结束任务 C");
+  await option("全部状态", "已停用");
+  await option("全部角色", "管理员");
+  await screen.findByText("user50@example.com");
+  const params = paths("/admin/users?").at(-1)!.searchParams;
+  expect(params.get("search")).toBe("user50");
+  expect(params.get("status")).toBe("inactive");
+  expect(params.get("role")).toBe("admin");
+  expect(params.get("offset")).toBe("0");
+  fireEvent.click(screen.getByRole("button", { name: "清除筛选" }));
+  await screen.findByText("user0@example.com");
+  expect(screen.getByText("第 1/2 页 · 1–50 条，共 51 条")).toBeTruthy();
+});
+
+test("user menus retain only the Agent drilldown and its owner filter", async () => {
+  await page("用户", "one@example.com");
+  await menu("owner-one");
+  expect(screen.queryByRole("menuitem", { name: "查看任务" })).toBeNull();
+  fireEvent.click(screen.getByRole("menuitem", { name: "查看智能体" }));
+  await screen.findByText("助手 A");
+  expect(screen.queryByText("助手 C")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "多选" }));
+  fireEvent.click(screen.getByRole("checkbox", { name: "选择智能体 agent-a" }));
+  fireEvent.click(
+    screen.getByRole("button", { name: /用户：one@example.com/ }),
+  );
+  await screen.findByText("助手 C");
   expect(
-    screen.getByRole("checkbox", { name: "选择任务 root-c" }),
+    screen.getByRole("checkbox", { name: "选择智能体 agent-a" }),
   ).not.toBeChecked();
   expect(screen.queryByRole("toolbar")).toBeNull();
-  expect(remove).not.toHaveBeenCalled();
-  query.clear();
+  expect(paths("/admin/agents?")[0].searchParams.get("owner_id")).toBe(
+    "owner-one",
+  );
+  expect(paths("/admin/agents?").at(-1)!.searchParams.has("owner_id")).toBe(
+    false,
+  );
+  expect(paths("/admin/tasks")).toHaveLength(0);
 });
 
-test("deleting the final page returns to the first page", async () => {
-  rows = Array.from({ length: 51 }, (_, i) => ({
-    id: `task-${i}`,
-    root_id: `task-${i}`,
-    title: i === 0 ? "已结束任务 A" : `已结束任务 ${i}`,
-    status: "completed",
-    can_delete: true,
-  }));
-  const query = await page();
-  fireEvent.click(screen.getByRole("button", { name: "下一页" }));
-  await screen.findByText("已结束任务 50");
-  await openDelete("task-50");
-  fireEvent.click(screen.getByRole("button", { name: "确认删除" }));
-  await screen.findByText("已结束任务 A");
-  expect(screen.getByRole("button", { name: "上一页" })).toBeDisabled();
-  expect(screen.getByText("第 1/1 页 · 1–50 条，共 50 条")).toBeTruthy();
-  query.clear();
-});
-
-test("opening and closing an editor retains server-side search and pagination", async () => {
-  rows = Array.from({ length: 51 }, (_, i) => ({
-    id: `agent-${i}`,
-    name: `助手 ${i}`,
-    title: `助手 ${i}`,
-    status: "草稿",
-  }));
-  const query = await page("智能体", "助手 0");
+test("editing an Agent retains its search and last page", async () => {
+  agents = Array.from({ length: 51 }, (_, index) =>
+    agent(`agent-${index}`, `助手 ${index}`),
+  );
+  await page("智能体", "助手 0");
   fireEvent.change(screen.getByRole("textbox", { name: "搜索记录" }), {
     target: { value: "助手" },
   });
   await screen.findByText("助手 0");
   fireEvent.click(screen.getByRole("button", { name: "下一页" }));
   await screen.findByText("助手 50");
-  fireEvent.keyDown(
-    screen.getByRole("button", { name: "记录 agent-50 的操作" }),
-    { key: "Enter" },
-  );
-  fireEvent.click(await screen.findByRole("menuitem", { name: "编辑智能体" }));
-  expect(await screen.findByRole("dialog")).toBeTruthy();
+  await menu("agent-50");
+  expect(screen.queryByRole("menuitem", { name: "查看任务" })).toBeNull();
+  fireEvent.click(screen.getByRole("menuitem", { name: "编辑智能体" }));
+  expect(
+    await screen.findByRole("dialog", { name: "智能体编辑测试" }),
+  ).toHaveTextContent("正在编辑 agent-50");
   fireEvent.click(screen.getByRole("button", { name: "关闭编辑测试" }));
   expect(screen.getByRole("textbox", { name: "搜索记录" })).toHaveValue("助手");
   expect(screen.getByText("助手 50")).toBeTruthy();
   expect(screen.getByText("第 2/2 页 · 51–51 条，共 51 条")).toBeTruthy();
-  query.clear();
 });
 
-test("agents have concise names and atomic bulk deletion with cancellation and retry", async () => {
-  rows = [
-    {
-      id: "agent-a",
-      name: "助手 A",
-      description: "简介只在详情查看",
-      published_version: "version-a",
-      status: "已发布",
-      can_delete: true,
-    },
-    { id: "agent-b", name: "助手 B", status: "草稿", can_delete: true },
-  ];
-  removeAgents.mockRejectedValueOnce(new Error("暂时无法删除，请重试。"));
-  const query = await page("智能体", "助手 A");
-  query.setQueryData(["agents", "mine"], rows);
+test("Agent multiselect is explicit and exiting its mode clears selection", async () => {
+  await page();
+  expect(screen.queryByRole("checkbox")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "多选" }));
+  fireEvent.click(
+    screen.getByRole("checkbox", { name: "选择本页可删除的智能体" }),
+  );
+  expect(screen.getByRole("button", { name: "批量删除（3）" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "取消多选" }));
+  expect(screen.queryByRole("checkbox")).toBeNull();
+  expect(screen.queryByRole("toolbar")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "多选" }));
   expect(
-    screen.getByRole("button", { name: "助手 A" }).closest("td"),
-  ).toHaveTextContent(/^助手 A$/);
-  expect(screen.queryByText("简介只在详情查看")).toBeNull();
+    screen.getByRole("checkbox", { name: "选择本页可删除的智能体" }),
+  ).not.toBeChecked();
+  expect(removeAgents).not.toHaveBeenCalled();
+});
+
+test("bulk Agent deletion preserves selection on cancel and failure then refreshes both lists on retry", async () => {
+  agents = [agent("agent-a", "助手 A"), agent("agent-b", "助手 B")];
+  removeAgents.mockRejectedValueOnce(new Error("暂时无法删除，请重试。"));
+  const query = await page();
+  query.setQueryData(["agents", "mine"], agents);
+  fireEvent.click(screen.getByRole("button", { name: "多选" }));
   fireEvent.click(
     screen.getByRole("checkbox", { name: "选择本页可删除的智能体" }),
   );
@@ -302,7 +307,7 @@ test("agents have concise names and atomic bulk deletion with cancellation and r
   expect(
     screen.getByRole("heading", { name: "删除选中的 2 个智能体？" }),
   ).toBeTruthy();
-  expect(screen.getByText(/已接收的任务继续使用原版本/)).toBeTruthy();
+  expect(screen.getByText(/已有对话和任务记录会保留/)).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "取消" }));
   await waitFor(() =>
     expect(screen.getByRole("button", { name: "批量删除（2）" })).toHaveFocus(),
@@ -313,7 +318,6 @@ test("agents have concise names and atomic bulk deletion with cancellation and r
   expect(await screen.findByRole("alert")).toHaveTextContent(
     "暂时无法删除，请重试。",
   );
-  expect(screen.getByRole("alertdialog")).toBeTruthy();
   expect(
     screen.getByRole("checkbox", { name: "选择智能体 agent-a", hidden: true }),
   ).toBeChecked();
@@ -323,23 +327,22 @@ test("agents have concise names and atomic bulk deletion with cancellation and r
     agent_ids: ["agent-a", "agent-b"],
   });
   expect(removeAgents).toHaveBeenCalledTimes(2);
-  expect(remove).not.toHaveBeenCalled();
   expect(screen.queryByRole("toolbar")).toBeNull();
   expect(screen.getByText("没有符合条件的记录。")).toBeTruthy();
   expect(query.getQueryData(["admin", "overview"])).toMatchObject({
     counts: { agents: 0 },
   });
   expect(query.getQueryState(["agents", "mine"])?.isInvalidated).toBe(true);
-  query.clear();
 });
 
-test("agent filters clear hidden selections and archived agents cannot be selected", async () => {
-  rows = [
-    { id: "agent-a", name: "助手 A", status: "草稿", can_delete: true },
-    { id: "agent-b", name: "助手 B", status: "草稿", can_delete: true },
-    { id: "archived", name: "已删除助手", status: "已删除", can_delete: false },
-  ];
-  const query = await page("智能体", "助手 A");
+test("Agent filters clear hidden selection and archived rows remain ineligible", async () => {
+  agents.push({
+    ...agent("archived", "已删除助手"),
+    status: "已删除",
+    can_delete: false,
+  });
+  await page();
+  fireEvent.click(screen.getByRole("button", { name: "多选" }));
   fireEvent.click(screen.getByRole("checkbox", { name: "选择智能体 agent-a" }));
   fireEvent.change(screen.getByRole("textbox", { name: "搜索记录" }), {
     target: { value: "助手 B" },
@@ -352,10 +355,7 @@ test("agent filters clear hidden selections and archived agents cannot be select
   fireEvent.change(screen.getByRole("textbox", { name: "搜索记录" }), {
     target: { value: "" },
   });
-  fireEvent.keyDown(screen.getByRole("combobox", { name: "全部状态" }), {
-    key: "ArrowDown",
-  });
-  fireEvent.click(await screen.findByRole("option", { name: "已删除" }));
+  await option("全部状态", "已删除");
   await screen.findByText("已删除助手");
   expect(
     screen.getByRole("checkbox", { name: "选择智能体 archived" }),
@@ -363,31 +363,43 @@ test("agent filters clear hidden selections and archived agents cannot be select
   expect(
     screen.getByRole("checkbox", { name: "选择本页可删除的智能体" }),
   ).toBeDisabled();
-  expect(screen.queryByRole("toolbar")).toBeNull();
+  await menu("archived");
+  expect(screen.getByRole("menuitem", { name: "查看智能体" })).toBeTruthy();
+  expect(screen.queryByRole("menuitem", { name: "删除智能体" })).toBeNull();
   expect(removeAgents).not.toHaveBeenCalled();
-  query.clear();
 });
 
-test("single agent deletion on the final page returns to a valid page", async () => {
-  rows = Array.from({ length: 51 }, (_, i) => ({
-    id: `agent-${i}`,
-    name: `助手 ${i}`,
-    status: "草稿",
-    can_delete: true,
-  }));
-  const query = await page("智能体", "助手 0");
+test("single Agent deletion on the final page clamps to an existing page", async () => {
+  agents = Array.from({ length: 51 }, (_, index) =>
+    agent(`agent-${index}`, `助手 ${index}`),
+  );
+  await page("智能体", "助手 0");
   fireEvent.click(screen.getByRole("button", { name: "下一页" }));
   await screen.findByText("助手 50");
-  fireEvent.keyDown(
-    screen.getByRole("button", { name: "记录 agent-50 的操作" }),
-    { key: "Enter" },
-  );
-  fireEvent.click(await screen.findByRole("menuitem", { name: "删除智能体" }));
+  await menu("agent-50");
+  fireEvent.click(screen.getByRole("menuitem", { name: "删除智能体" }));
   expect(screen.getByRole("heading", { name: "删除此智能体？" })).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "确认删除" }));
   await screen.findByText("助手 0");
   expect(removeAgents).toHaveBeenCalledWith({ agent_ids: ["agent-50"] });
   expect(screen.getByText("第 1/1 页 · 1–50 条，共 50 条")).toBeTruthy();
   expect(screen.getByRole("button", { name: "上一页" })).toBeDisabled();
-  query.clear();
+});
+
+test("paging away and back cannot resurrect a hidden Agent selection", async () => {
+  agents = Array.from({ length: 51 }, (_, index) =>
+    agent(`agent-${index}`, `助手 ${index}`),
+  );
+  await page("智能体", "助手 0");
+  fireEvent.click(screen.getByRole("button", { name: "多选" }));
+  fireEvent.click(screen.getByRole("checkbox", { name: "选择智能体 agent-0" }));
+  fireEvent.click(screen.getByRole("button", { name: "下一页" }));
+  await screen.findByText("助手 50");
+  expect(screen.queryByRole("toolbar")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "上一页" }));
+  await screen.findByText("助手 0");
+  expect(
+    screen.getByRole("checkbox", { name: "选择智能体 agent-0" }),
+  ).not.toBeChecked();
+  expect(removeAgents).not.toHaveBeenCalled();
 });

@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { LoadingNotice } from "@/components/loading-notice";
 type Resource = {
   id: string;
   name: string;
@@ -14,6 +15,7 @@ export function ResourcePicker({
   onAdd,
   onRemove,
   disabled,
+  pending = false,
   extra,
 }: {
   title: string;
@@ -22,6 +24,7 @@ export function ResourcePicker({
   onAdd: (id: string) => void;
   onRemove: (id: string) => void;
   disabled?: boolean;
+  pending?: boolean;
   extra?: (id: string) => React.ReactNode;
 }) {
   const [open, setOpen] = useState(false);
@@ -39,42 +42,46 @@ export function ResourcePicker({
         <Button
           type="button"
           variant="outline"
-          disabled={disabled}
+          disabled={disabled || pending}
           onClick={() => setOpen(!open)}
         >
           {open ? "收起" : `添加${title}`}
         </Button>
       </div>
-      {selected.length === 0 && (
+      {pending && (
+        <LoadingNotice label={`正在读取${title}…`} className="min-h-16" />
+      )}
+      {!pending && selected.length === 0 && (
         <p className="text-sm text-muted-foreground">尚未添加{title}</p>
       )}
-      {selected.map((id) => {
-        const item = items.find((i) => i.id === id);
-        return (
-          <div
-            key={id}
-            className="flex items-center justify-between gap-3 rounded-lg border p-3"
-          >
-            <div className="min-w-0">
-              <p className="text-sm">
-                {item?.name ?? "暂不可用的内容"}
-                {item?.disabled && "（已停用）"}
-              </p>
-              {extra?.(id)}
-            </div>
-            <Button
-              type="button"
-              variant="ghost"
-              disabled={disabled}
-              aria-label={`移除 ${item?.name ?? id}`}
-              onClick={() => onRemove(id)}
+      {!pending &&
+        selected.map((id) => {
+          const item = items.find((i) => i.id === id);
+          return (
+            <div
+              key={id}
+              className="flex items-center justify-between gap-3 rounded-lg border p-3"
             >
-              移除
-            </Button>
-          </div>
-        );
-      })}
-      {open && (
+              <div className="min-w-0">
+                <p className="text-sm">
+                  {item?.name ?? "暂不可用的内容"}
+                  {item?.disabled && "（已停用）"}
+                </p>
+                {extra?.(id)}
+              </div>
+              <Button
+                type="button"
+                variant="ghost"
+                disabled={disabled}
+                aria-label={`移除 ${item?.name ?? id}`}
+                onClick={() => onRemove(id)}
+              >
+                移除
+              </Button>
+            </div>
+          );
+        })}
+      {open && !pending && (
         <div className="flex flex-col gap-2 rounded-lg border p-3">
           <Input
             aria-label={`搜索${title}`}

@@ -34,6 +34,8 @@ from ..storage import (
     require_record,
 )
 from .sandbox import Sandboxes
+from .sessions import binding
+from .sessions import read as read_session
 
 if TYPE_CHECKING:
     from .protocol import Protocol
@@ -76,9 +78,15 @@ async def publish(task_id: str, result: dict) -> None:
                     engine(), session, task, history(result["events"])[0]
                 )
             task.questions = result.get("questions", [])
-            task.error = result.get("error")
+            task.error = result.get("error") or (
+                "DSH execution did not complete; saved session is retained."
+                if task.status == "failed"
+                else None
+            )
             task.revision += 1
             if task.status in ("completed", "failed"):
+                if task.session_id is not None:
+                    task.session_end_seq = result["endSeqExclusive"]
                 task.finished_at = task.finished_at or datetime.now(UTC).isoformat()
                 await session.execute(
                     delete(TaskWait).where(TaskWait.waiter_id == task.id)
@@ -90,6 +98,7 @@ async def publish(task_id: str, result: dict) -> None:
 
 @DBOS.step()
 async def mark_failed(task_id: str):
+    await engine().seal_terminal(task_id)
     async with engine().db.sessions.begin() as session:
         task = await require_record(session, Task, task_id)
         if task.status != "stopped":
@@ -201,12 +210,43 @@ class Engine:
                 select(Task.id).where(
                     Task.conversation_id == conversation_id,
                     Task.parent_id.is_(None),
-                    Task.status.in_(ACTIVE),
+                    or_(Task.status.in_(ACTIVE), Task.id.in_(tuple(self.live))),
                 )
             ):
                 raise HTTPException(
                     409, "A task is already active in this conversation"
                 )
+            if not parent:
+                # A failed stop/read must not make an unsealed Session reusable.
+                # The Conversation lock excludes a new writer while we reconcile
+                # terminal Tasks after cancellation or a service restart.
+                unsealed = list(
+                    await session.scalars(
+                        select(Task).where(
+                            Task.conversation_id == conversation_id,
+                            Task.parent_id.is_(None),
+                            Task.session_id.is_not(None),
+                            Task.session_start_seq.is_not(None),
+                            Task.session_end_seq.is_(None),
+                            Task.status.not_in(ACTIVE),
+                        )
+                    )
+                )
+                for previous in unsealed:
+                    try:
+                        sealed: dict = {}
+                        await self.final_events(previous.id, sealed)
+                    except RuntimeError as error:
+                        raise HTTPException(
+                            503, "Previous task history is still being finalized"
+                        ) from error
+                    previous.session_end_seq = sealed["endSeqExclusive"]
+                    if sealed["events"]:
+                        from .artifacts import capture
+
+                        previous.messages = await capture(
+                            self, session, previous, history(sealed["events"])[0]
+                        )
             prompts = read_prompts(self.settings)
             version_id, definition = (
                 "assistant-v1",
@@ -241,57 +281,28 @@ class Engine:
             if conversation.creator:
                 definition = {"name": "Agent Builder", "instructions": prompts.builder}
                 version_id = "builder-v1"
-            previous = list(
-                (
-                    await session.scalars(
-                        select(Task)
-                        .where(
-                            Task.conversation_id == conversation_id,
-                            Task.parent_id.is_(None),
-                            Task.status == "completed",
-                        )
-                        .order_by(Task.created_at)
-                    )
-                ).all()
-            )
-            context = conversation.legacy_messages + [
-                message for task in previous for message in task.messages
-            ]
+            # Native user/tool/assistant history is restored by DSH itself.
+            # SQL projections are display data, never model context.
+            inherited_inputs = (conversation.session_fork or {}).get("input_ids", [])
             inputs = (
                 await session.scalars(
                     select(Artifact).where(
                         Artifact.owner_id == owner,
-                        Artifact.conversation_id == conversation_id,
-                        Artifact.task_id == "input",
+                        or_(
+                            Artifact.conversation_id == conversation_id,
+                            Artifact.id.in_(inherited_inputs),
+                        ),
                     )
                 )
             ).all()
-            if inputs:
-                context += [
-                    {
-                        "role": "user",
-                        "content": [
-                            {
-                                "type": "text",
-                                "text": json.dumps(
-                                    {
-                                        "uploaded_inputs": [
-                                            {
-                                                "id": item.id,
-                                                "name": item.name,
-                                                "path": (
-                                                    f"/workspace/inputs/{item.id}/"
-                                                    f"{item.name}"
-                                                ),
-                                            }
-                                            for item in inputs
-                                        ]
-                                    }
-                                ),
-                            }
-                        ],
-                    }
-                ]
+            context = [
+                {
+                    "id": item.id,
+                    "name": item.name,
+                    "path": f"/workspace/inputs/{item.id}/{item.name}",
+                }
+                for item in inputs
+            ]
             try:
                 if parent:
                     model_snapshot = dict(parent.model)
@@ -325,11 +336,14 @@ class Engine:
                 if title:
                     conversation.title = title if len(title) <= 40 else title[:39] + "…"
             task_id = str(uuid.uuid4())
+            if not parent and conversation.session_id is None:
+                conversation.session_id = str(uuid.uuid4())
             task = Task(
                 id=task_id,
                 owner_id=owner,
                 request_id=request_id,
                 conversation_id=conversation_id,
+                session_id=str(uuid.uuid4()) if parent else conversation.session_id,
                 root_id=parent.root_id if parent else task_id,
                 parent_id=parent.id if parent else None,
                 agent_id=selected,
@@ -362,6 +376,62 @@ class Engine:
             return task_id
 
     async def run(self, task_id: str, continuation: bool, answer: dict | None) -> dict:
+        # Retain exclusive admission ownership until the actual writer exits,
+        # including setup, cancellation, sealing and sandbox cleanup.
+        self.live[task_id] = Messages()
+        try:
+            result = await self._run(task_id, continuation, answer)
+            if result["phase"] in ("completed", "failed"):
+                await self.final_events(task_id, result)
+            return result
+        finally:
+            try:
+                async with self.db.sessions() as session:
+                    task = await require_record(session, Task, task_id)
+                if task.status == "stopped":
+                    await self.seal_terminal(task_id)
+                await self.sandboxes.release(task_id)
+            finally:
+                self.live.pop(task_id, None)
+
+    async def final_events(self, task_id: str, result: dict) -> None:
+        """Read only this Task's physical suffix after its worker has exited."""
+        async with self.db.sessions() as session:
+            task = await require_record(session, Task, task_id)
+        if task.session_id is None:
+            return
+        start = task.session_start_seq
+        if start is None:
+            result.update(events=[], endSeqExclusive=0)
+            return
+        root, session_id = binding(self.settings, task)
+        length = (
+            task.session_end_seq - start if task.session_end_seq is not None else None
+        )
+        log = await read_session(self.settings, root, session_id, start, length)
+        if not log.available:
+            raise RuntimeError("Admitted DSH Session log is unavailable")
+        result.update(
+            events=log.events,
+            endSeqExclusive=log.events[-1]["seq"] + 1 if log.events else start,
+        )
+
+    async def seal_terminal(self, task_id: str) -> None:
+        result: dict = {}
+        await self.final_events(task_id, result)
+        async with self.db.sessions.begin() as session:
+            task = await require_record(session, Task, task_id)
+            if task.session_id is not None and task.session_end_seq is None:
+                task.session_end_seq = result["endSeqExclusive"]
+                if result["events"]:
+                    # Stopped and failed output remains visible on the next send.
+                    from .artifacts import capture
+
+                    task.messages = await capture(
+                        self, session, task, history(result["events"])[0]
+                    )
+
+    async def _run(self, task_id: str, continuation: bool, answer: dict | None) -> dict:
         from .tools import definitions, invoke
 
         async with self.db.sessions.begin() as session:
@@ -369,6 +439,7 @@ class Engine:
             if task.status == "stopped":
                 return {"phase": "stopped", "events": []}
             task.status = "running"
+            self.live[task_id].messages = copy.deepcopy(task.messages)
             conversation = await require_record(
                 session, Conversation, task.conversation_id
             )
@@ -428,7 +499,10 @@ class Engine:
             owner = await session.get(User, task.owner_id)
             skill_admin = bool(owner and owner.is_superuser)
         remote = None
-        if task.sandbox:
+        # The official skill consumer needs workingDirectory, which in turn
+        # needs a real filesystem. Bind that task filesystem before the first
+        # model request; execution tools still require explicit admission.
+        if task.sandbox or skills:
             # Inputs are immutable, owner-authorized snapshots. Only task-local
             # copies are exposed to the official SSH tools.
             import shutil
@@ -438,8 +512,14 @@ class Engine:
                     await session.scalars(
                         select(Artifact).where(
                             Artifact.owner_id == task.owner_id,
-                            Artifact.conversation_id == task.conversation_id,
-                            Artifact.task_id == "input",
+                            Artifact.id.in_(
+                                [item["id"] for item in task.context]
+                                if task.session_id is not None
+                                else select(Artifact.id).where(
+                                    Artifact.conversation_id == task.conversation_id,
+                                    Artifact.task_id == "input",
+                                )
+                            ),
                         )
                     )
                 ).all()
@@ -452,8 +532,9 @@ class Engine:
             environment.update(overrides)
         system_data = {
             "definition": task.definition,
-            "task_prompt": task.prompt,
-            "conversation_history": task.context,
+            "input_files"
+            if task.session_id is not None
+            else "conversation_history": task.context,
             "user_memory": [m.content for m in memories],
             "collaboration": [
                 {
@@ -466,6 +547,8 @@ class Engine:
                 for t in peers
             ],
         }
+        if task.session_id is None:
+            system_data["task_prompt"] = task.prompt
         prompt_parts = [
             {
                 "name": "orchmesh-" + key,
@@ -503,6 +586,12 @@ class Engine:
         ]
         config = {
             "task": task_id,
+            "sessionId": task.session_id or task.id,
+            "persistenceRoot": str(binding(self.settings, task)[0]),
+            "startSeq": task.session_start_seq if task.session_id is not None else 0,
+            "fork": conversation.session_fork
+            if task.parent_id is None and (conversation.session_fork or {}).get("root")
+            else None,
             "skills": skills,
             "root": str(root),
             "version": task.version_id,
@@ -524,13 +613,13 @@ class Engine:
             "reasoning": task.model.get("reasoning", conversation.reasoning),
             "tools": specs,
             "remote": remote,
+            "execution": task.sandbox,
             "continue": continuation,
             "answer": answer,
             "recovered": recovered,
         }
-        adapter, projection = Adapter(), Messages()
-        projection.messages = task.messages
-        self.live[task_id] = projection
+        adapter, projection = Adapter(), self.live[task_id]
+        scoped = False
         result = None
         proc = await asyncio.create_subprocess_exec(
             sys.executable,
@@ -584,11 +673,33 @@ class Engine:
             async for line in proc.stdout:
                 packet = json.loads(line)
                 kind = packet.get("type")
-                if kind == "tool":
+                if kind == "scope":
+                    async with self.db.sessions.begin() as session:
+                        saved = await require_record(session, Task, task_id)
+                        if saved.status == "stopped":
+                            raise asyncio.CancelledError()
+                        if packet["sessionId"] != config["sessionId"]:
+                            raise RuntimeError("DSH Session identity mismatch")
+                        start = packet["startSeq"]
+                        if not isinstance(start, int) or start < 0:
+                            raise RuntimeError("Invalid DSH Task boundary")
+                        if saved.session_start_seq is None:
+                            saved.session_start_seq = start
+                        elif saved.session_start_seq != start:
+                            raise RuntimeError("DSH Task boundary changed")
+                    # No original input/model work may begin before this commit.
+                    proc.stdin.write(
+                        (
+                            json.dumps({"id": packet["id"], "result": True}) + "\n"
+                        ).encode()
+                    )
+                    await proc.stdin.drain()
+                    scoped = True
+                elif kind == "tool":
                     handler = asyncio.create_task(handle_tool(packet))
                     handlers.add(handler)
                     handler.add_done_callback(handlers.discard)
-                elif kind in ("stream", "event"):
+                elif scoped and kind in ("stream", "event"):
                     notification = {
                         "method": "orchmesh.stream"
                         if kind == "stream"
@@ -618,6 +729,9 @@ class Engine:
                 )
             if result.get("reason") in ("error", "aborted", "max-tokens"):
                 result["phase"] = "failed"
+                result["error"] = (
+                    "DSH execution did not complete; saved session is retained."
+                )
             if result["phase"] == "completed":
                 async with self.db.sessions() as session:
                     pending = list(
@@ -651,7 +765,6 @@ class Engine:
             if proc.returncode is None:
                 proc.kill()
                 await proc.wait()
-            self.live.pop(task_id, None)
             stderr_bytes = await stderr_task
             logger.info(
                 "task.worker_exit task_id=%s code=%s stderr_bytes=%s",
@@ -659,7 +772,6 @@ class Engine:
                 proc.returncode,
                 stderr_bytes,
             )
-            await self.sandboxes.release(task_id)
 
     async def wait_question(self, task, packet, process):
         async with self.db.sessions.begin() as session:
@@ -685,6 +797,7 @@ class Engine:
         return {"answers": []}
 
     async def stop(self, owner: uuid.UUID, conversation_id: str):
+        reserved = set()
         async with self.db.sessions.begin() as session:
             await session.scalar(
                 select(Conversation)
@@ -705,11 +818,21 @@ class Engine:
                 ).all()
             )
             for task in tasks:
+                if task.id not in self.live:
+                    self.live[task.id] = Messages()
+                    reserved.add(task.id)
                 task.status = "stopped"
                 task.finished_at = task.finished_at or datetime.now(UTC).isoformat()
                 task.questions = []
-                if task.id in self.live:
+                task.error = None
+                if task.id not in reserved:
                     task.messages = copy.deepcopy(self.live[task.id].messages)
         for task in tasks:
-            await DBOS.cancel_workflow_async(task.id)
-            await self.sandboxes.release(task.id)
+            try:
+                await DBOS.cancel_workflow_async(task.id)
+                if task.id in reserved:
+                    await self.seal_terminal(task.id)
+                await self.sandboxes.release(task.id)
+            finally:
+                if task.id in reserved:
+                    self.live.pop(task.id, None)

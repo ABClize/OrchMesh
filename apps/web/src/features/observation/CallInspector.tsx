@@ -129,7 +129,7 @@ export function CallInspector({
                 文件
               </TabsTrigger>
               {me.data?.is_superuser && (
-                <TabsTrigger value="prompt">最终提示词</TabsTrigger>
+                <TabsTrigger value="prompt">最近请求快照</TabsTrigger>
               )}
             </TabsList>
             {me.data?.is_superuser && (

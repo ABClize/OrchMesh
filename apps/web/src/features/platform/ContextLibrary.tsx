@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { LoadingNotice } from "@/components/loading-notice";
 import { Search, Trash2 } from "lucide-react";
 import {
   Dialog,
@@ -88,9 +89,6 @@ export function ContextLibrary() {
             </Alert>
           ) : null,
         )}
-        {(memory.isLoading || knowledge.isLoading) && (
-          <p role="status">正在读取资料…</p>
-        )}
         <Tabs value={tab} onValueChange={setTab}>
           <div className="agent-library-toolbar">
             <TabsList aria-label="资料类型">
@@ -178,6 +176,9 @@ export function ContextLibrary() {
                     }}
                   />
                 </label>
+              )}
+              {(kind === "memory" ? memory : knowledge).isPending && (
+                <LoadingNotice label="正在读取资料…" className="min-h-16" />
               )}
               {rows?.length === 0 && (
                 <p className="py-6 text-sm text-muted-foreground">

@@ -8,6 +8,9 @@ export function layoutRelations(topology: string) {
     nodes: string[];
     edges: { id: string; source: string; target: string }[];
   };
+  // Dagre uses infinite bounds for an empty graph; an empty diagram has no area.
+  if (!nodes.length && !edges.length)
+    return { width: 0, height: 0, nodes: new Map(), edges: new Map() };
   const graph = new dagre.graphlib.Graph({ multigraph: true });
   graph.setGraph({
     rankdir: "LR",

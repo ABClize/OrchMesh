@@ -4,7 +4,7 @@ import {
   ResizablePanel,
   ResizableHandle,
 } from "@/components/ui/resizable";
-import { useFiles } from "./files";
+import { useDetails } from "@/features/observation/detailsStore";
 
 function subscribe(listener: () => void) {
   const queries = [
@@ -34,7 +34,7 @@ export function SidebarLayout({
   hideSidebar?: boolean;
 }) {
   const size = useSyncExternalStore(subscribe, getSize, () => "wide");
-  const open = useFiles((state) => state.open);
+  const open = useDetails((state) => state.open);
   const visible =
     !hideSidebar &&
     (size === "wide" ||

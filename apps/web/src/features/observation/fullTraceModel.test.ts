@@ -6,6 +6,8 @@ const root: Call = {
   parent_id: null,
   root_id: "root",
   conversation_id: "c",
+  session_id: "session",
+  session_legacy: false,
   agent_id: null,
   version_id: null,
   name: "Agent",
@@ -39,6 +41,30 @@ test("collapsed agents remain visible, with real lifecycle boundaries and per-ag
   expect(spans[1].start! - spans[0].start!).toBe(2000);
   expect(spans[1].parentId).toBeNull();
   expect(spans[1].depth).toBe(1);
+});
+test("agent labels show only names while task identity and real times remain distinct", () => {
+  const calls: Call[] = [
+    {
+      ...root,
+      id: "opaque-task-aaaaaa",
+      prompt: "  检查\n  发布结果  ",
+    },
+    {
+      ...root,
+      id: "opaque-task-bbbbbb",
+      prompt: "检查 发布结果",
+      created_at: "2026-10-27T00:00:02Z",
+    },
+  ];
+  const spans = collaborationSpans(calls, {}, new Set());
+  expect(spans.map((span) => span.id)).toEqual(calls.map((call) => call.id));
+  expect(spans.map((span) => span.taskId)).toEqual(
+    calls.map((call) => call.id),
+  );
+  expect(spans.map((span) => span.start)).toEqual(
+    calls.map((call) => Date.parse(call.created_at)),
+  );
+  expect(spans.map((span) => span.name)).toEqual(["Agent", "Agent"]);
 });
 test("expanded records retain task identity and wait semantics without fabricating historical ends", () => {
   const event: ObservedEvent = {

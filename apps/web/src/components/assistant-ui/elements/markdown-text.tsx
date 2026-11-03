@@ -10,6 +10,7 @@ import {
   useIsMarkdownCodeBlock,
 } from "@assistant-ui/react-markdown";
 import remarkGfm from "remark-gfm";
+import type { Components } from "react-markdown";
 import { type FC, memo, useMemo, useRef } from "react";
 import type { TextMessagePartProps } from "@assistant-ui/react";
 import { CheckIcon, CopyIcon } from "lucide-react";
@@ -90,7 +91,7 @@ const CodeHeader: FC<CodeHeaderProps> = ({ language, code }) => {
   );
 };
 
-const defaultComponents = memoizeMarkdownComponents({
+export const markdownBodyComponents = {
   h1: ({ className, ...props }) => (
     <h1
       className={cn(
@@ -258,6 +259,10 @@ const defaultComponents = memoizeMarkdownComponents({
       {...props}
     />
   ),
+} satisfies Components;
+
+const defaultComponents = memoizeMarkdownComponents({
+  ...markdownBodyComponents,
   code: function Code({ className, ...props }) {
     const isCodeBlock = useIsMarkdownCodeBlock();
     return (

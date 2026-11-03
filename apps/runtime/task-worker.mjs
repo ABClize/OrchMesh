@@ -5,15 +5,14 @@ import { installPromptObservation } from "./prompt-observation.mjs";
 // Platform composition: the official DSH loop and persistence remain authoritative.
 import { installProxyFromEnvironment } from "@deepseek-ai/dsh-http-proxy";
 import { Context } from "@deepseek-ai/cordis";
-import Llm, { createUserMessage } from "@deepseek-ai/dsh-llm";
+import Llm from "@deepseek-ai/dsh-llm";
 import * as PiAI from "@deepseek-ai/dsh-llm-pi-ai";
 import Sessions from "@deepseek-ai/dsh-session";
 import Projection from "@deepseek-ai/dsh-session-projection";
 import Prompt from "@deepseek-ai/dsh-system-prompt";
 import Tools, { defineTool } from "@deepseek-ai/dsh-tools";
-import Agents from "@deepseek-ai/dsh-agent";
+import Agents, { installModelSelection } from "@deepseek-ai/dsh-agent";
 import * as Jsonl from "@deepseek-ai/dsh-session-persistence-jsonl";
-import { readColdSessionLog } from "@deepseek-ai/dsh-session-query";
 import Loop from "@deepseek-ai/dsh-agent-loop";
 import * as Retry from "@deepseek-ai/dsh-llm-retry";
 import * as Checkpoint from "@deepseek-ai/dsh-session-checkpoint-policy";
@@ -29,6 +28,7 @@ import * as FetchHttp from "@deepseek-ai/dsh-web-fetch-http";
 import * as SearchDeepSeek from "@deepseek-ai/dsh-web-search-deepseek";
 import { modelRoute } from "./model-route.mjs";
 import { mountRemote } from "./task-remote.mjs";
+import { openTaskAgent, driveTaskSession } from "./task-session.mjs";
 const lines = createInterface({ input: process.stdin });
 const pending = new Map();
 let configure;
@@ -62,7 +62,6 @@ const disposeProxy = await installProxyFromEnvironment(
 const ctx = new Context();
 let agent;
 let phase = "completed";
-let lastReason;
 const heartbeat = setInterval(() => {}, 1000);
 function request(name, args, callId) {
   return new Promise((resolve, reject) => {
@@ -78,23 +77,29 @@ try {
     inject: ["systemPrompt"],
     apply(c, options) {
       for (const [index, part] of options.parts.entries())
-        c.effect(() => c.systemPrompt.section({
-          name: part.name, order: 10 + index, text: part.text, interpolate: false,
-        }));
+        c.effect(() =>
+          c.systemPrompt.section({
+            name: part.name,
+            order: 10 + index,
+            text: part.text,
+            interpolate: false,
+          }),
+        );
     },
   };
-  for (const p of [Llm, Sessions, Projection, Prompt, Tools, Agents])
-    await ctx.plugin(p);
+  for (const p of [Llm, Sessions, Projection]) await ctx.plugin(p);
+  await ctx.plugin(Prompt, { includeHarnessIdentity: false });
+  for (const p of [Tools, Agents]) await ctx.plugin(p);
   await ctx.plugin(Jsonl, {
-    root: config.root + "/sessions",
+    root: config.persistenceRoot ?? config.root + "/sessions",
     compression: "none",
   });
   await ctx.plugin(Loop, { agents: [] });
   await ctx.plugin(Checkpoint);
   await ctx.plugin(Skills);
   for (const skill of config.skills ?? []) {
-    const {warnings, revision, metadata, ...definition} = skill;
-    ctx.skills.register({...definition, source: "orchmesh-bound"});
+    const { warnings, revision, metadata, ...definition } = skill;
+    ctx.skills.register({ ...definition, source: "orchmesh-bound" });
   }
   await ctx.plugin(WorkingDirectory, { defaultDirectory: "/workspace" });
   await ctx.plugin(ToolSkill);
@@ -141,7 +146,8 @@ try {
       { name: "cordis:platformPrompt", config: { parts: config.promptParts } },
     ],
   });
-  if (config.remote) await mountRemote(ctx, config.remote);
+  if (config.remote)
+    await mountRemote(ctx, config.remote, { execution: config.execution });
   for (const spec of config.tools) {
     ctx.tools.register(
       defineTool({
@@ -163,38 +169,21 @@ try {
   }
   ctx.on(
     "agent/assistant-stream",
-    ({ frame }) => emit({ type: "stream", frame }),
+    ({ agent: source, frame }) => {
+      if (source.session.id === (config.sessionId ?? config.task))
+        emit({ type: "stream", frame });
+    },
     { global: true },
   );
   ctx.on(
     "session/event",
-    (_session, event) => {
-      if (event.type === "turn/end") lastReason = event.data.reason.kind;
-      emit({ type: "event", event });
+    (session, event) => {
+      if (session.id === (config.sessionId ?? config.task))
+        emit({ type: "event", event });
     },
     { global: true },
   );
   installPromptObservation(ctx, config);
-  const known = await ctx.sessionPersistence.list();
-  const resumed = known.some((row) => row.header.id === config.task);
-  let completed = false;
-  if (resumed) {
-    const cold = await readColdSessionLog(ctx.sessionPersistence, config.task);
-    const last = cold.events.filter((e) => e.type === "turn/end").at(-1);
-    // A flushed successful stop is a completion barrier, unlike a repaired interrupted tail.
-    completed = last?.data?.reason?.kind === "completed";
-    const executionBoundary = cold.events.some(
-      (event) =>
-        event.type === "tool/call" &&
-        event.data.turn === last?.data?.turn &&
-        event.data.name === "request_execution",
-    );
-    if (completed && executionBoundary) {
-      if (config.continue) completed = false;
-      else phase = "execution";
-    }
-  }
-  if (config.continue && config.recovered?.length) completed = false;
   const options = {
     provider: config.model.provider ?? "project",
     model: config.model.id,
@@ -204,73 +193,22 @@ try {
   };
   const setup = async (c) => {
     await ctx.agentPresets.mount(c, config.version);
+    installModelSelection(c, { current: options, assembled: undefined });
   };
-  agent = (
-    resumed
-      ? await ctx.agents.resume({
-          resumeSessionId: config.task,
-          agentOptions: options,
-          setup,
-        })
-      : await ctx.agents.create({
-          sessionId: config.task,
-          agentOptions: options,
-          setup,
-          meta: { cwd: "/workspace" },
-        })
-  ).agent;
-  await ctx.sessions.flush(agent.session);
-  const continued = ctx.userQuestions.continued(agent);
-  if (continued.length && !config.answer) {
-    phase = "question";
-  } else if (!completed || (config.answer && continued.length)) {
-    if (config.answer)
-      ctx.userQuestions.answer(
-        agent,
-        config.answer.call_id,
-        config.answer.answer,
-      );
-    else {
-      const queued = agent.inbox.nextTurn[0];
-      if (queued) {
-        agent.inbox.splice("next-turn", 0, 1, []);
-        agent.followup(queued);
-      } else {
-        const continuing =
-          resumed &&
-          agent.session
-            .deriveMessages()
-            .some((message) => message.role === "user");
-        agent.followup(
-          createUserMessage({
-            content: [
-              {
-                type: "text",
-                text: continuing
-                  ? config.continuationPrompt
-                  : config.prompt,
-              },
-            ],
-            source: { kind: continuing ? "orchmesh-continuation" : "user" },
-          }),
-        );
-      }
-    }
-    await agent.whenIdle();
-  }
-  if (!(await ctx.sessions.flush(agent.session)))
-    throw new Error("Missing durable session writer");
-  const cold = await readColdSessionLog(ctx.sessionPersistence, config.task);
-  const questions =
-    ctx.sessionProjections.stateOf(agent.session, "userQuestions")?.questions
-      ?.active ?? [];
-  if (questions.length) phase = "question";
+  agent = (await openTaskAgent(ctx, config, { agentOptions: options, setup }))
+    .agent;
+  const startSeq = config.startSeq ?? agent.session.seq;
+  await new Promise((resolve, reject) => {
+    const id = "scope:" + config.task;
+    pending.set(id, { resolve, reject });
+    emit({ type: "scope", id, sessionId: agent.session.id, startSeq });
+  });
+  const result = await driveTaskSession(ctx, agent, config, startSeq);
+  if (phase === "execution" && result.phase === "completed")
+    result.phase = phase;
   emit({
     type: "result",
-    phase,
-    reason: lastReason,
-    questions,
-    events: cold.events,
+    ...result,
   });
 } catch (error) {
   emit({ type: "failure", message: error.message });

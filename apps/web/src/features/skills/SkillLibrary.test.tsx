@@ -34,6 +34,40 @@ function page(admin: boolean) {
   );
   return client;
 }
+test("a pending skill list does not briefly expand the import form", async () => {
+  let resolve!: (value: unknown) => void;
+  vi.mocked(platformRequest).mockImplementation(
+    () =>
+      new Promise((accept) => {
+        resolve = accept;
+      }),
+  );
+  page(true);
+  expect(screen.getByText("导入技能").closest("details")?.open).toBe(false);
+  await act(async () =>
+    resolve([
+      {
+        id: "one",
+        name: "Skill",
+        enabled: true,
+        source: "upload",
+        revision: "v1",
+      },
+    ]),
+  );
+  expect(screen.getByText("导入技能").closest("details")?.open).toBe(false);
+});
+
+test("a failed skill list is retryable and never masquerades as an empty library", async () => {
+  vi.mocked(platformRequest)
+    .mockRejectedValueOnce(new Error("技能读取失败"))
+    .mockResolvedValue([]);
+  page(true);
+  await screen.findByText("技能读取失败");
+  expect(screen.queryByText("还没有技能")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "重新读取" }));
+  await screen.findByText("还没有技能");
+});
 test("ordinary users can browse the public library but have no import controls", async () => {
   page(false);
   expect(await screen.findByText("还没有技能")).toBeTruthy();

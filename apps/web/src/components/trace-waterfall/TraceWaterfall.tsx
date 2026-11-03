@@ -5,6 +5,9 @@ import {
   Circle,
   Wrench,
   Layers,
+  GitFork,
+  Sparkles,
+  Bot,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { AnimatedDisclosure } from "@/components/relationship-diagram/AnimatedDisclosure";
@@ -24,6 +27,67 @@ export type TraceSpan = {
   depth?: number;
   state: "open" | "complete" | "error" | "incomplete";
 };
+const categoryLabels = {
+  task: "任务",
+  structure: "轮次 / 步骤",
+  model: "模型",
+  tool: "工具",
+  delegation: "委派",
+  other: "其他记录",
+} as const;
+type TraceCategory = keyof typeof categoryLabels;
+const activityLabels = {
+  running: "执行中",
+  waiting: "等待中",
+  error: "失败",
+  incomplete: "记录不完整",
+} as const;
+
+/** Classification uses source identities, including adapters' unrenamed records. */
+export function traceCategory<T extends TraceSpan>(span: T): TraceCategory {
+  const record = "record" in span ? span.record : null;
+  const source =
+    typeof record === "object" &&
+    record !== null &&
+    "name" in record &&
+    typeof record.name === "string" &&
+    "kind" in record &&
+    typeof record.kind === "string"
+      ? record
+      : span;
+  if (source.kind === "agent" || source.kind === "task") return "task";
+  if (source.kind === "tool")
+    return source.name === "start_agent_task" ? "delegation" : "tool";
+  if (source.kind === "turn" || source.kind === "step") return "structure";
+  if (
+    "events" in source &&
+    Array.isArray(source.events) &&
+    source.events.some((event: unknown) => {
+      if (
+        typeof event !== "object" ||
+        event === null ||
+        !("type" in event) ||
+        typeof event.type !== "string"
+      )
+        return false;
+      return (
+        event.type.startsWith("assistant/") ||
+        event.type === "llm/retry" ||
+        event.type === "llm/retry-started"
+      );
+    })
+  )
+    return "model";
+  return "other";
+}
+
+function traceActivity(span: TraceSpan, live: boolean, running: boolean) {
+  if (span.state === "error") return "error";
+  if (span.state === "open" && live)
+    return (span.running ?? running) ? "running" : "waiting";
+  if (span.state === "open" || span.state === "incomplete") return "incomplete";
+  return "complete";
+}
 export const durationLabel = (ms: number) =>
   ms < 1000
     ? `${Math.round(ms)} ms`
@@ -44,6 +108,7 @@ export function TraceWaterfall<T extends TraceSpan>({
   title = "执行记录",
   axisLabel = "轮次 / 步骤 / 工具",
   summary,
+  labelForSpan,
 }: {
   spans: T[];
   live: boolean;
@@ -57,18 +122,20 @@ export function TraceWaterfall<T extends TraceSpan>({
   title?: string;
   axisLabel?: string;
   summary?: ReactNode;
+  labelForSpan?: (span: T) => string;
 }) {
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   const [selected, setSelected] = useState<string | null>(null);
   const [now, setNow] = useState(() => Date.now());
   const forest = useMemo(() => buildForest(spans), [spans]);
-  const open = spans.some((s) => s.state === "open");
+  const recorded = spans.filter((span) => span.kind !== "notice");
+  const open = recorded.some((s) => s.state === "open");
   useEffect(() => {
     if (!live || !open) return;
     const timer = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(timer);
   }, [live, open]);
-  const times = spans.flatMap((s) =>
+  const times = recorded.flatMap((s) =>
     [s.start, s.end].filter((t): t is number => t !== null),
   );
   const start = times.length ? Math.min(...times) : 0;
@@ -77,17 +144,46 @@ export function TraceWaterfall<T extends TraceSpan>({
   const range = Math.max(1, end - start);
   const selection = selectedId === undefined ? selected : selectedId;
   const detail = spans.find((s) => s.id === selection);
+  const categories = new Set(recorded.map(traceCategory));
+  const activities = new Set<string>(
+    recorded.map((s) => traceActivity(s, live, running)),
+  );
   const choose = (span: T) => {
     if (onSelectSpan) onSelectSpan(span);
     else setSelected(selected === span.id ? null : span.id);
   };
   const rows = (items: T[], depth = 0): ReactNode =>
     items.map((span) => {
+      const name = labelForSpan?.(span) ?? span.name;
+      if (span.kind === "notice")
+        return (
+          <div
+            key={span.id}
+            className="trace-notice"
+            style={{ paddingLeft: 8 + (span.depth ?? depth) * 16 }}
+          >
+            <span role={span.state === "error" ? "alert" : "status"}>
+              {name}
+            </span>
+            {onSelectSpan &&
+              (span.state === "error" || span.state === "incomplete") && (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => onSelectSpan(span)}
+                >
+                  重试
+                </Button>
+              )}
+          </div>
+        );
       const children = forest.children.get(span.id) ?? [];
       const expanded = expandedIds
         ? expandedIds.has(span.id)
         : !collapsed.has(span.id);
       const ongoing = span.state === "open" && live;
+      const category = traceCategory(span);
+      const activity = traceActivity(span, live, running);
       const finish = span.end ?? (ongoing ? end : span.start);
       const valid =
         span.start !== null && finish !== null && finish >= span.start;
@@ -108,15 +204,27 @@ export function TraceWaterfall<T extends TraceSpan>({
               ? "错误"
               : "已记录");
       const Icon =
-        span.kind === "tool" ? Wrench : span.kind === "event" ? Circle : Layers;
+        category === "tool"
+          ? Wrench
+          : category === "delegation"
+            ? GitFork
+            : category === "model"
+              ? Sparkles
+              : category === "task"
+                ? Bot
+                : category === "structure"
+                  ? Layers
+                  : Circle;
       return (
         <div key={span.id}>
           <div
             className="trace-row"
             data-selected={selection === span.id}
             data-kind={span.kind}
+            data-category={category}
             data-state={span.state}
-            data-running={ongoing && (span.running ?? running)}
+            data-activity={activity}
+            data-running={activity === "running"}
           >
             <div
               className="trace-name"
@@ -126,7 +234,7 @@ export function TraceWaterfall<T extends TraceSpan>({
                 <Button
                   variant="ghost"
                   size="icon-xs"
-                  aria-label={`${expanded ? "折叠" : "展开"}${span.name}`}
+                  aria-label={`${expanded ? "折叠" : "展开"}${name}`}
                   aria-expanded={expanded}
                   onClick={() => {
                     if (onToggle) {
@@ -149,17 +257,17 @@ export function TraceWaterfall<T extends TraceSpan>({
               <Button
                 variant="ghost"
                 className="min-w-0 justify-start"
-                aria-label={`查看记录：${span.name}`}
+                aria-label={`查看记录：${name}`}
                 aria-pressed={selection === span.id}
                 onClick={() => choose(span)}
               >
-                <Icon />
-                <span className="truncate">{span.name}</span>
+                <Icon className="trace-kind-icon" />
+                <span className="truncate">{name}</span>
               </Button>
             </div>
             <button
               className="trace-track"
-              aria-label={`${span.name} · ${state} · ${label}`}
+              aria-label={`${name} · ${state} · ${label}`}
               onClick={() => choose(span)}
             >
               {valid && (
@@ -172,7 +280,11 @@ export function TraceWaterfall<T extends TraceSpan>({
                 />
               )}
               <span className="trace-duration">
-                <AnimatedValue value={state}>{state}</AnimatedValue> · {label}
+                <span className="trace-status">
+                  <span className="trace-status-indicator" aria-hidden="true" />
+                  <AnimatedValue value={state}>{state}</AnimatedValue>
+                </span>{" "}
+                · {label}
               </span>
             </button>
           </div>
@@ -185,15 +297,17 @@ export function TraceWaterfall<T extends TraceSpan>({
       );
     });
   return (
-    <section className="trace-waterfall" aria-label="执行时间瀑布图">
+    <section className="trace-waterfall" aria-label={title}>
       <div className="trace-summary">
         <strong>{title}</strong>
         {summary ?? (
           <>
             <span>
-              {spans.filter((s) => s.kind === "tool").length} 次工具调用
+              {recorded.filter((s) => s.kind === "tool").length} 次工具调用
             </span>
-            <span>{spans.filter((s) => s.state === "error").length} 错误</span>
+            <span>
+              {recorded.filter((s) => s.state === "error").length} 错误
+            </span>
           </>
         )}
         <span>记录时长 {durationLabel(end - start)}</span>
@@ -203,6 +317,28 @@ export function TraceWaterfall<T extends TraceSpan>({
           live && open && <span>{running ? "实时执行" : "等待中"}</span>
         )}
       </div>
+      {!!spans.length && (
+        <div className="trace-legend" aria-label="甘特图图例">
+          <ul aria-label="记录类型">
+            {[...categories].map((category) => (
+              <li key={category} data-category={category}>
+                <span className="trace-kind-swatch" aria-hidden="true" />
+                {categoryLabels[category]}
+              </li>
+            ))}
+          </ul>
+          <ul aria-label="记录状态">
+            {Object.entries(activityLabels)
+              .filter(([activity]) => activities.has(activity))
+              .map(([activity, label]) => (
+                <li key={activity} data-activity={activity}>
+                  <span className="trace-status-indicator" aria-hidden="true" />
+                  {label}
+                </li>
+              ))}
+          </ul>
+        </div>
+      )}
       <div className="trace-scroll">
         <div className="trace-grid">
           <div className="trace-axis">
@@ -220,7 +356,7 @@ export function TraceWaterfall<T extends TraceSpan>({
         {detail && (
           <div className="trace-detail">
             <div className="flex items-center justify-between">
-              <strong>{detail.name}</strong>
+              <strong>{labelForSpan?.(detail) ?? detail.name}</strong>
               <Button
                 variant="ghost"
                 size="sm"

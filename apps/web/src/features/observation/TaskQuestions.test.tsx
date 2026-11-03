@@ -64,6 +64,7 @@ test("answers bind to child task and batch; failure preserves input and independ
 });
 test("read-only question inputs and submit are disabled", () => {
   render(<TaskQuestions task={task} readOnly />);
+  expect(screen.getAllByText("当前仅供查看，不能提交回答。")).toHaveLength(2);
   expect(
     (
       screen.getAllByRole("button", {

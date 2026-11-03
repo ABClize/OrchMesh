@@ -1,0 +1,619 @@
+// Deterministic integration with the installed official DSH loop and persistence.
+// Each invocation owns a temporary store and never loads application credentials.
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { createRequire } from "node:module";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+const [runtime, root, scenario, window] = process.argv.slice(2);
+const require = createRequire(`${runtime}/package.json`);
+const load = (name) => import(pathToFileURL(require.resolve(name)));
+const { Context } = await load("@deepseek-ai/cordis");
+const {
+  default: Llm,
+  LlmAdapter,
+  MessageId,
+  freezeMessage,
+} = await load("@deepseek-ai/dsh-llm");
+const { default: Sessions } = await load("@deepseek-ai/dsh-session");
+const { default: Projection } = await load(
+  "@deepseek-ai/dsh-session-projection",
+);
+const { default: Prompt } = await load("@deepseek-ai/dsh-system-prompt");
+const { default: Tools, defineTool } = await load("@deepseek-ai/dsh-tools");
+const { default: Agents } = await load("@deepseek-ai/dsh-agent");
+const Jsonl = await load("@deepseek-ai/dsh-session-persistence-jsonl");
+const { default: Loop } = await load("@deepseek-ai/dsh-agent-loop");
+const Checkpoint = await load("@deepseek-ai/dsh-session-checkpoint-policy");
+const { UserQuestionService, UserQuestionError } = await load(
+  "@deepseek-ai/dsh-user-questions",
+);
+const Ask = await load("@deepseek-ai/dsh-tool-ask-user");
+const { openTaskAgent, driveTaskSession, readRawSession } = await import(
+  pathToFileURL(`${runtime}/task-session.mjs`)
+);
+
+function deferred() {
+  let resolve;
+  const promise = new Promise((done) => (resolve = done));
+  return { promise, resolve };
+}
+
+const inputId = (task) => `orchmesh:task:${task}:input`;
+const configuration = (task, sessionId = "conversation-session") => ({
+  task,
+  sessionId,
+  persistenceRoot: root,
+  prompt: `USER_INPUT:${task}`,
+  continuationPrompt:
+    "Continue the persisted native work without repeating effects.",
+  continue: false,
+  answer: null,
+});
+
+function* text(value) {
+  yield { type: "block-start", index: 0, blockType: "text" };
+  yield { type: "text-delta", index: 0, text: value };
+  yield { type: "block-end", index: 0, block: { type: "text", text: value } };
+  yield { type: "finish", reason: { kind: "stop" } };
+}
+
+class Model extends LlmAdapter {
+  constructor(mode = "complete") {
+    super();
+    this.mode = mode;
+    this.requests = [];
+    this.holding = deferred();
+  }
+
+  async resolveModel(provider, id) {
+    return { provider, id, name: id };
+  }
+
+  async *stream(options) {
+    this.requests.push(structuredClone(options.messages));
+    if (
+      this.mode === "question" &&
+      !options.messages.some(
+        (message) =>
+          message.role === "tool" && message.source.callId === "question-call",
+      )
+    ) {
+      yield { type: "block-start", index: 0, blockType: "tool-call" };
+      yield {
+        type: "block-end",
+        index: 0,
+        block: {
+          type: "tool-call",
+          id: "question-call",
+          name: "ask_user_question",
+          arguments: JSON.stringify({
+            questions: [
+              {
+                id: "format",
+                question: "Which format?",
+                options: [{ label: "Markdown" }, { label: "HTML" }],
+              },
+            ],
+            timeout: 1,
+          }),
+        },
+      };
+      yield { type: "finish", reason: { kind: "tool-calls" } };
+      return;
+    }
+    if (this.mode === "hold") {
+      await this.beforeHold?.();
+      this.holding.resolve();
+      await new Promise((resolve) => {
+        if (options.signal.aborted) resolve();
+        else options.signal.addEventListener("abort", resolve, { once: true });
+      });
+      yield {
+        type: "finish",
+        reason: {
+          kind: "aborted",
+          failure: {
+            code: "TEST_ABORT",
+            message: "Deterministic cancellation",
+          },
+        },
+      };
+      return;
+    }
+    if (this.mode.startsWith("first")) {
+      const toolResult = options.messages.some(
+        (message) =>
+          message.role === "tool" &&
+          message.source.callId === "native-tool-call",
+      );
+      if (!toolResult) {
+        yield { type: "block-start", index: 0, blockType: "tool-call" };
+        yield {
+          type: "block-end",
+          index: 0,
+          block: {
+            type: "tool-call",
+            id: "native-tool-call",
+            name: "native_fact",
+            arguments: "{}",
+          },
+        };
+        yield { type: "finish", reason: { kind: "tool-calls" } };
+        return;
+      }
+      if (this.mode === "first-stopped") {
+        this.mode = "hold";
+        yield* this.stream(options);
+        return;
+      }
+      if (this.mode === "first-failed") {
+        yield {
+          type: "finish",
+          reason: {
+            kind: "error",
+            failure: {
+              code: "TEST_FAILURE",
+              message: "Deterministic model failure",
+            },
+          },
+        };
+        return;
+      }
+    }
+    yield* text("NATIVE_FINAL");
+  }
+}
+
+async function composition(config, model) {
+  const ctx = new Context();
+  try {
+    for (const plugin of [Llm, Sessions, Projection, Prompt, Tools, Agents])
+      await ctx.plugin(plugin);
+    await ctx.plugin(Jsonl, { root, compression: "none" });
+    await ctx.plugin(Loop, { agents: [] });
+    await ctx.plugin(Checkpoint);
+    await ctx.plugin(UserQuestionService);
+    await ctx.plugin(Ask, { mode: "timed", timeout: 1 });
+    ctx.on(
+      "user-questions/request",
+      async () => {
+        throw new UserQuestionError(
+          "Deterministic foreground timeout",
+          "ASK_TIMED_OUT",
+        );
+      },
+      { global: true },
+    );
+    ctx.llm.registerAdapter(["deterministic"], model);
+    ctx.tools.register(
+      defineTool({
+        name: "native_fact",
+        description: "Return a deterministic native tool result",
+        parameters: {},
+        output: {
+          schema: { type: "string" },
+          render: (_args, result) => [{ type: "text", text: result }],
+        },
+        async execute() {
+          return "PERSISTED_NATIVE_TOOL_RESULT";
+        },
+      }),
+    );
+    const handle = await openTaskAgent(ctx, config, {
+      agentOptions: { provider: "deterministic", model: "test-model" },
+    });
+    return { ctx, agent: handle.agent };
+  } catch (error) {
+    await ctx.fiber.dispose();
+    throw error;
+  }
+}
+
+async function run(config, model) {
+  const { ctx, agent } = await composition(config, model);
+  try {
+    const startSeq = config.startSeq ?? agent.session.seq;
+    const running = driveTaskSession(ctx, agent, config, startSeq);
+    if (model.mode === "first-stopped") {
+      await model.holding.promise;
+      agent.cancel({ kind: "user" });
+    }
+    const result = await running;
+    await ctx.sessions.flush(agent.session);
+    return { result, messages: agent.session.deriveMessages() };
+  } finally {
+    await ctx.fiber.dispose();
+  }
+}
+
+async function events(sessionId = "conversation-session") {
+  const ctx = new Context();
+  try {
+    await ctx.plugin(Jsonl, { root, compression: "none" });
+    return await readRawSession(ctx.sessionPersistence, sessionId);
+  } finally {
+    await ctx.fiber.dispose();
+  }
+}
+
+function assertNativeHistory(messages) {
+  assert.equal(
+    messages.filter((message) => message.id === inputId("first")).length,
+    1,
+  );
+  const call = messages.find(
+    (message) =>
+      message.role === "assistant" &&
+      message.content.some(
+        (block) =>
+          block.type === "tool-call" && block.id === "native-tool-call",
+      ),
+  );
+  const result = messages.find(
+    (message) =>
+      message.role === "tool" && message.source.callId === "native-tool-call",
+  );
+  assert.ok(
+    call,
+    "Native assistant tool-call must reach the next model request",
+  );
+  assert.ok(
+    result,
+    "Native tool result must retain its role and call correlation",
+  );
+  assert.match(JSON.stringify(result.content), /PERSISTED_NATIVE_TOOL_RESULT/);
+  assert.ok(!JSON.stringify(messages).includes("conversation_history"));
+}
+
+async function nativeHistory() {
+  const mode =
+    scenario === "stopped-history"
+      ? "first-stopped"
+      : scenario === "failed-history"
+        ? "first-failed"
+        : "first-complete";
+  const first = await run(configuration("first"), new Model(mode));
+  assert.equal(
+    first.result.reason,
+    mode === "first-stopped"
+      ? "aborted"
+      : mode === "first-failed"
+        ? "error"
+        : "completed",
+  );
+  const next = new Model();
+  const second = await run(configuration("second"), next);
+  assert.equal(
+    next.requests.length,
+    1,
+    "A previous completed turn cannot complete new work",
+  );
+  assertNativeHistory(next.requests[0]);
+  assert.equal(second.result.reason, "completed");
+  assert.equal(
+    second.messages.filter((message) => message.id === inputId("second"))
+      .length,
+    1,
+  );
+  assert.ok(second.result.startSeq >= first.result.endSeqExclusive);
+}
+
+async function seedWindow() {
+  process.once("disconnect", () => process.exit(0));
+  const config = configuration("crash-task", "crash-session");
+  const model = new Model(window === "consumed-gap" ? "hold" : "complete");
+  const { ctx, agent } = await composition(config, model);
+  const startSeq = agent.session.seq;
+  const ready = async () => {
+    await ctx.sessions.flush(agent.session);
+    const raw = await readRawSession(ctx.sessionPersistence, config.sessionId);
+    process.send({
+      startSeq,
+      admitted: raw.some(
+        (event) =>
+          event.type === "user/message" &&
+          event.data.id === inputId(config.task),
+      ),
+      pending: agent.inbox.nextTurn.length + agent.inbox.nextStep.length,
+    });
+  };
+  if (window === "queued-gap") {
+    agent.send(
+      freezeMessage({
+        id: MessageId(inputId(config.task)),
+        role: "user",
+        source: { kind: "user" },
+        content: [{ type: "text", text: config.prompt }],
+      }),
+      "next-turn",
+      false,
+    );
+    await ready();
+  } else if (window === "consumed-gap") {
+    model.beforeHold = ready;
+    void driveTaskSession(ctx, agent, config, startSeq);
+  } else if (window === "claimed-gap") {
+    ctx.on(
+      "agent/pre-step",
+      async () => {
+        await ready();
+        await new Promise(() => {});
+      },
+      { global: true },
+    );
+    void driveTaskSession(ctx, agent, config, startSeq);
+  } else if (window === "completed-gap") {
+    await driveTaskSession(ctx, agent, config, startSeq);
+    await ready();
+  } else {
+    await ready();
+  }
+  // Stay alive until the parent SIGKILLs us; graceful disposal changes inbox state.
+  setInterval(() => {}, 1000);
+}
+
+async function crashWindow() {
+  const child = spawn(
+    process.execPath,
+    [
+      fileURLToPath(import.meta.url),
+      runtime,
+      root,
+      "seed-window",
+      scenario === "predecessor-inbox" ? "queued-gap" : scenario,
+    ],
+    { stdio: ["ignore", "ignore", "pipe", "ipc"] },
+  );
+  let diagnostics = "";
+  child.stderr.on("data", (value) => (diagnostics += value));
+  const exited = new Promise((resolve) => child.once("exit", resolve));
+  let timer;
+  try {
+    const checkpoint = await new Promise((resolve, reject) => {
+      timer = setTimeout(
+        () => reject(new Error("Checkpoint timed out: " + diagnostics)),
+        10000,
+      );
+      child.once("message", resolve);
+      child.once("exit", (code) =>
+        reject(new Error(`Seed exited ${code}: ${diagnostics}`)),
+      );
+    });
+    child.kill("SIGKILL");
+    await exited;
+    if (scenario === "claimed-gap") {
+      assert.equal(
+        checkpoint.pending,
+        0,
+        "The failure must follow inbox claim",
+      );
+      assert.equal(
+        checkpoint.admitted,
+        false,
+        "The failure must precede native user admission",
+      );
+    }
+    const model = new Model();
+    const config =
+      scenario === "predecessor-inbox"
+        ? configuration("replacement", "crash-session")
+        : {
+            ...configuration("crash-task", "crash-session"),
+            startSeq: checkpoint.startSeq,
+          };
+    const recovered = await run(config, model);
+    const raw = await events("crash-session");
+    const admitted = raw.filter(
+      (event) =>
+        event.type === "user/message" &&
+        (event.data.id ?? event.data.message?.id) === inputId(config.task),
+    );
+    assert.equal(
+      admitted.length,
+      1,
+      "Recovery must not admit the original instruction twice",
+    );
+    assert.equal(model.requests.length, scenario === "completed-gap" ? 0 : 1);
+    assert.equal(recovered.result.reason, "completed");
+    if (model.requests.length)
+      assert.equal(
+        model.requests[0].filter(
+          (message) => message.id === inputId(config.task),
+        ).length,
+        1,
+      );
+    if (scenario === "predecessor-inbox") {
+      assert.equal(checkpoint.pending, 1);
+      assert.ok(
+        !JSON.stringify(model.requests[0]).includes("USER_INPUT:crash-task"),
+      );
+      assert.ok(
+        !raw.some(
+          (event) =>
+            event.type === "user/message" &&
+            event.data.id === inputId("crash-task"),
+        ),
+      );
+      assert.ok(
+        raw.some(
+          (event) =>
+            event.type === "agent/inbox/spliced" &&
+            event.data.outcome === "canceled",
+        ),
+      );
+    }
+  } finally {
+    clearTimeout(timer);
+    if (child.exitCode === null && child.signalCode === null)
+      child.kill("SIGKILL");
+    await exited;
+  }
+}
+
+async function dependencyContinuation() {
+  const config = configuration("dependency-owner");
+  const first = await run(config, new Model());
+  const continued = {
+    ...config,
+    startSeq: first.result.startSeq,
+    continue: true,
+    recovered: [{ task_id: "completed-child" }],
+  };
+  const model = new Model();
+  await run(continued, model);
+  assert.equal(model.requests.length, 1);
+  const repeated = new Model();
+  await run(continued, repeated);
+  assert.equal(
+    repeated.requests.length,
+    0,
+    "One recovered dependency batch must not drive two continuations",
+  );
+  const raw = await events();
+  assert.equal(
+    raw.filter(
+      (event) =>
+        event.type === "user/message" && event.data.id === inputId(config.task),
+    ).length,
+    1,
+  );
+  assert.equal(
+    raw.filter(
+      (event) =>
+        event.type === "user/message" &&
+        event.data.source.kind === "orchmesh-continuation",
+    ).length,
+    1,
+  );
+}
+
+async function questionContract() {
+  const config = configuration("question-owner");
+  const first = await run(config, new Model("question"));
+  assert.equal(first.result.phase, "question");
+  assert.equal(first.result.questions.length, 1);
+  const answer = {
+    call_id: "question-call",
+    answer: { answers: [{ id: "format", selected: ["Markdown"] }] },
+  };
+  if (scenario === "question-isolation") {
+    const model = new Model();
+    const next = await run(
+      { ...configuration("after-question"), answer },
+      model,
+    );
+    assert.equal(model.requests.length, 1);
+    assert.equal(next.result.phase, "completed");
+    assert.deepEqual(next.result.questions, []);
+    assert.equal(
+      next.messages.filter(
+        (message) => message.source.kind === "user-question-reply",
+      ).length,
+      0,
+    );
+    assert.equal(
+      next.messages.filter(
+        (message) => message.id === inputId("after-question"),
+      ).length,
+      1,
+    );
+  } else {
+    const model = new Model();
+    const continued = { ...config, startSeq: first.result.startSeq, answer };
+    const answered = await run(continued, model);
+    assert.equal(model.requests.length, 1);
+    assert.deepEqual(answered.result.questions, []);
+    assert.equal(
+      answered.messages.filter(
+        (message) => message.source.kind === "user-question-reply",
+      ).length,
+      1,
+    );
+    const duplicate = new Model();
+    await run(continued, duplicate);
+    assert.equal(duplicate.requests.length, 0);
+  }
+}
+
+async function childIsolation() {
+  await run(configuration("first"), new Model("first-complete"));
+  const model = new Model();
+  await run(configuration("child", "isolated-child-session"), model);
+  assert.equal(model.requests.length, 1);
+  assert.ok(!JSON.stringify(model.requests[0]).includes("USER_INPUT:first"));
+  assert.ok(
+    !JSON.stringify(model.requests[0]).includes("PERSISTED_NATIVE_TOOL_RESULT"),
+  );
+  assert.equal(
+    model.requests[0].filter((message) => message.id === inputId("child"))
+      .length,
+    1,
+  );
+}
+
+async function nativeFork() {
+  await run(configuration("first"), new Model("first-complete"));
+  const before = await events();
+  const forkModel = new Model();
+  await run(
+    {
+      ...configuration("fork", "fork-session"),
+      fork: {
+        root,
+        sessionId: "conversation-session",
+        boundary: before.at(-1).seq,
+      },
+    },
+    forkModel,
+  );
+  assertNativeHistory(forkModel.requests[0]);
+  assert.deepEqual(
+    await events(),
+    before,
+    "Forking must not acquire or mutate the source writer",
+  );
+  const sourceModel = new Model();
+  await run(configuration("source-followup"), sourceModel);
+  assert.ok(
+    !JSON.stringify(sourceModel.requests[0]).includes("USER_INPUT:fork"),
+  );
+  const forkLog = await events("fork-session");
+  assert.ok(!JSON.stringify(forkLog).includes("USER_INPUT:source-followup"));
+}
+
+if (scenario === "seed-window") await seedWindow();
+else {
+  let metadata = {};
+  if (scenario.endsWith("-gap") || scenario === "predecessor-inbox")
+    await crashWindow();
+  else if (scenario === "child-isolation") await childIsolation();
+  else if (scenario === "native-fork") await nativeFork();
+  else if (scenario === "dependency-continuation")
+    await dependencyContinuation();
+  else if (scenario.startsWith("question-")) await questionContract();
+  else if (scenario === "seed-api") {
+    const first = await run(
+      configuration("first"),
+      new Model("first-complete"),
+    );
+    const second = await run(configuration("second"), new Model());
+    metadata = {
+      sessionId: "conversation-session",
+      first: {
+        start: first.result.startSeq,
+        end: first.result.endSeqExclusive,
+      },
+      second: {
+        start: second.result.startSeq,
+        end: second.result.endSeqExclusive,
+      },
+    };
+  } else if (scenario === "seed-legacy") {
+    await run(
+      configuration("first", "old-native-last"),
+      new Model("first-complete"),
+    );
+  } else await nativeHistory();
+  process.stdout.write(JSON.stringify({ scenario, passed: true, ...metadata }));
+}

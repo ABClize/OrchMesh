@@ -55,6 +55,8 @@ async def test_model_selection_capabilities_ownership_and_snapshot(app):
             assert frozen["id"] == "wire-fast" and frozen["reasoning"] == "high"
             assert "private-fast" not in str(frozen)
             root.status = "completed"
+            # The mocked DBOS client never dispatched a Session writer.
+            root.session_start_seq = root.session_end_seq = 0
         assert (
             await one.put(url, json={"model_id": "plain", "reasoning": "high"})
         ).status_code == 422

@@ -16,6 +16,7 @@ type Part = {
 export type PiMessage = {
   role: string;
   content: string | Part[];
+  task_id?: string;
   timestamp?: number;
   toolCallId?: string;
   isError?: boolean;
@@ -28,6 +29,7 @@ export type Snapshot = {
   run_id: string | null;
   cursor: number;
   read_only?: boolean;
+  history_notice?: string | null;
   activity?: import("./activity-types").Activity | null;
   error?: string | null;
 };
@@ -60,6 +62,7 @@ const empty = {
   error: null,
   current: null,
   read_only: false,
+  history_notice: null,
   activity: null,
 } satisfies Snapshot & { current: null };
 
@@ -133,7 +136,7 @@ export const useChat = create<State>((set) => ({
 // The presentation envelope stays compatible with the existing Pi projector.
 // DSH normalization happens on the server; this package renders legacy history too.
 export function toThreadMessages(messages: PiMessage[], status = "idle") {
-  return projectPiThreadMessages({
+  const projected = projectPiThreadMessages({
     messages: messages as PiAgentMessage[],
     toolExecutions: {},
     hostUiRequests: [],
@@ -143,5 +146,25 @@ export function toThreadMessages(messages: PiMessage[], status = "idle") {
         : status === "failed"
           ? "failed"
           : "idle",
+  });
+  return projected.map((message) => {
+    // The pinned Pi projector identifies each bubble by its first source index,
+    // and its merged assistant steps by their original source indices.
+    const source = /^pi-msg:(\d+)$/.exec(message.id ?? "");
+    const taskId = source ? messages[Number(source[1])]?.task_id : undefined;
+    if (!taskId) return message;
+    const sameOrigin = message.metadata?.steps?.every((step) => {
+      const index = /^pi-step:(\d+)$/.exec(step.messageId ?? "");
+      return index && messages[Number(index[1])]?.task_id === taskId;
+    });
+    // A mixed legacy/Task group has no single truthful navigation target.
+    if (sameOrigin === false) return message;
+    return {
+      ...message,
+      metadata: {
+        ...message.metadata,
+        custom: { ...message.metadata?.custom, orchmeshTaskId: taskId },
+      },
+    };
   });
 }

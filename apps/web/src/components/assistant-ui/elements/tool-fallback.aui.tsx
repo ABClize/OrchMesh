@@ -31,6 +31,7 @@ import {
   type ToolCallMessagePartComponent,
 } from "@assistant-ui/react";
 import { cn } from "@/lib/utils";
+import { toolLabel } from "@/lib/toolLabels";
 import {
   CollapsibleRoot as Collapsible,
   CollapsibleContent,
@@ -157,14 +158,16 @@ function ToolFallbackTrigger({
   const Icon = statusIconMap[statusType];
   const label =
     responseDeliveryStatus === "queued"
-      ? "Reply queued, not sent yet"
+      ? "回复等待发送"
       : statusType === "running"
-        ? "Running tool"
+        ? "正在执行"
         : statusType === "requires-action"
-          ? "Waiting on tool"
+          ? "等待处理"
           : statusType === "incomplete"
-            ? `${isCancelled ? "Cancelled" : "Failed"} tool`
-            : "Used tool";
+            ? isCancelled
+              ? "已停止"
+              : "未完成"
+            : "执行结束";
 
   return (
     <CollapsibleTrigger
@@ -191,7 +194,7 @@ function ToolFallbackTrigger({
           isRunning && "shimmer motion-reduce:animate-none",
         )}
       >
-        {label}: <b>{toolName}</b>
+        {label}：<b>{toolLabel(toolName)}</b>
       </span>
       <ToolFallbackDuration />
       <ChevronDownIcon

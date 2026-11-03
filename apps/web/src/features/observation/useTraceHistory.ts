@@ -96,5 +96,16 @@ export function useTraceHistory(calls: Call[], expanded: ReadonlySet<string>) {
       clearTimeout(timer);
     };
   }, [key, attempt]);
-  return { histories, retry: () => setAttempt((n) => n + 1) };
+  return {
+    histories,
+    retry: () => {
+      // Terminal log absence may be temporary. A manual retry must bypass the
+      // settled cache while retaining already loaded records and cursors.
+      for (const call of targets) {
+        const old = cache.current[call.id];
+        if (old) cache.current[call.id] = { ...old, settled: false };
+      }
+      setAttempt((n) => n + 1);
+    },
+  };
 }

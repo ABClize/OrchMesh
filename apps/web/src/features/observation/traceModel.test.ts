@@ -19,6 +19,62 @@ const e = (
   time,
 });
 describe("executionSpans", () => {
+  it.each([
+    ["completed", "complete", "已完成"],
+    ["error", "error", "执行错误"],
+    ["max-tokens", "error", "达到输出上限"],
+    ["aborted", "incomplete", "已停止"],
+    ["interrupted", "incomplete", "执行中断"],
+    ["blocked", "incomplete", "执行被阻止"],
+    ["forked", "incomplete", "已在分支处截断"],
+  ])("retains native %s Turn outcomes", (kind, state, label) => {
+    const [turn] = executionSpans([
+      e(0, "turn/start", { turn: 3 }),
+      e(1, "turn/end", { turn: 3, reason: { kind } }),
+    ]);
+    expect(turn).toMatchObject({ name: "turn: 3", state, label, end: 100 });
+  });
+  it("does not turn an interrupted attempt into success after a recovered Turn completes", () => {
+    const spans = executionSpans([
+      e(0, "turn/start", { turn: 1 }),
+      e(1, "step/start", { turn: 1, step: 1 }),
+      e(2, "turn/end", { turn: 1, reason: { kind: "interrupted" } }),
+      e(3, "turn/start", { turn: 2 }),
+      e(4, "step/start", { turn: 2, step: 1 }),
+      e(5, "step/end", { turn: 2, step: 1 }),
+      e(6, "turn/end", { turn: 2, reason: { kind: "completed" } }),
+    ]);
+    expect(spans.map(({ state }) => state)).toEqual([
+      "incomplete",
+      "incomplete",
+      "complete",
+      "complete",
+    ]);
+    expect(spans[0].label).toBe("执行中断");
+    expect(spans[3].label).toBe("已结束");
+  });
+  it("does not infer success when the native ending reason is absent", () => {
+    const [turn] = executionSpans([e(0, "turn/start"), e(1, "turn/end")]);
+    expect(turn).toMatchObject({
+      state: "incomplete",
+      label: "结束原因未记录",
+    });
+  });
+  it("retains a partial assistant message as interrupted evidence", () => {
+    const [message] = executionSpans([
+      e(0, "assistant/message", {
+        interrupted: true,
+        message: { content: [] },
+      }),
+    ]);
+    expect(message).toMatchObject({ state: "incomplete", label: "输出中断" });
+  });
+  it("does not mark an unmatched interrupted Turn ending as successful", () => {
+    const [ending] = executionSpans([
+      e(9, "turn/end", { turn: 3, reason: { kind: "interrupted" } }),
+    ]);
+    expect(ending).toMatchObject({ state: "incomplete", label: "执行中断" });
+  });
   it("pairs overlapping repeated tools by call id and retains hierarchy", () => {
     const spans = executionSpans([
       e(0, "turn/start", { turn: 1 }),
@@ -55,6 +111,25 @@ describe("executionSpans", () => {
     ]);
     expect(spans).toHaveLength(2);
     expect(spans[1].start).toBeNull();
+  });
+  it("uses plain message labels without changing native Step or unknown event identities", () => {
+    const spans = executionSpans([
+      e(0, "turn/start", { turn: 17 }),
+      e(1, "user/message", { source: { kind: "user" } }),
+      e(2, "step/start", { step: 6 }),
+      e(3, "assistant/message"),
+      e(4, "user/message", { source: { kind: "user-question-reply" } }),
+      e(5, "custom/record"),
+    ]);
+    expect(spans.map((span) => span.name)).toEqual([
+      "turn: 17",
+      "user/message",
+      "step: 6",
+      "assistant/message",
+      "user/message · source.kind: user-question-reply",
+      "custom/record",
+    ]);
+    expect(spans[2]).toMatchObject({ id: "task:2", parentId: "task:0" });
   });
 });
 
@@ -104,8 +179,8 @@ it("retains genuine model retry events as separate evidence", () => {
     e(3, "turn/end"),
   ]);
   expect(spans.slice(1).map((s) => s.name)).toEqual([
-    "等待模型重试",
-    "开始模型重试",
+    "llm/retry",
+    "llm/retry-started",
   ]);
 });
 

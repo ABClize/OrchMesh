@@ -15,6 +15,7 @@ export type DiagramEdge = {
   y: number;
   running?: boolean;
   selected?: boolean;
+  color?: string;
   label: ReactNode;
 };
 /** Presentation only: callers supply layout, accessible controls and domain state. */
@@ -40,32 +41,37 @@ export function RelationshipDiagram({
           aria-hidden="true"
         >
           <defs>
-            <marker
-              id={marker}
-              viewBox="0 0 10 10"
-              refX="9"
-              refY="5"
-              markerWidth="7"
-              markerHeight="7"
-              orient="auto-start-reverse"
-            >
-              <path
-                d="M 0 0 L 10 5 L 0 10 z"
-                fill="var(--diagram-accent, currentColor)"
-              />
-            </marker>
+            {edges.map((edge, index) => (
+              <marker
+                key={edge.id}
+                id={`${marker}-${index}`}
+                viewBox="0 0 10 10"
+                refX="9"
+                refY="5"
+                markerWidth="7"
+                markerHeight="7"
+                orient="auto-start-reverse"
+              >
+                <path
+                  d="M 0 0 L 10 5 L 0 10 z"
+                  fill={edge.color ?? "var(--diagram-accent, currentColor)"}
+                />
+              </marker>
+            ))}
           </defs>
-          {edges.map((edge) => (
+          {edges.map((edge, index) => (
             <g
               key={edge.id}
               className="relationship-connector"
               data-running={edge.running}
               data-selected={edge.selected}
+              data-edge-id={edge.id}
             >
               <path
                 d={edge.path}
                 className="relationship-line"
-                markerEnd={`url(#${marker})`}
+                style={edge.color ? { stroke: edge.color } : undefined}
+                markerEnd={`url(#${marker}-${index})`}
               />
               {edge.running && (
                 <path d={edge.path} className="relationship-flow" />

@@ -9,7 +9,7 @@ import * as ToolBash from "@deepseek-ai/dsh-tool-bash";
 import * as ToolFs from "@deepseek-ai/dsh-tool-fs";
 import * as Search from "@deepseek-ai/dsh-tool-fs-search";
 import * as Present from "@deepseek-ai/dsh-tool-present";
-export async function mountRemote(ctx, remote) {
+export async function mountRemote(ctx, remote, { execution = false } = {}) {
   await ctx.plugin(SandboxPolicyService, {
     mode: "workspace-write",
     workspaceRoot: "/workspace",
@@ -22,11 +22,11 @@ export async function mountRemote(ctx, remote) {
     workspace: "/workspace",
     leaseMs: 5000,
   });
-  for (const plugin of [
-    SshFileSystem,
-    SshSubprocessRuntime,
-    SshSandboxProvider,
-  ])
+  await ctx.plugin(SshFileSystem);
+  // Skill catalogs/loading need the official working-directory dependency,
+  // but preparing their filesystem must not grant model execution tools.
+  if (!execution) return;
+  for (const plugin of [SshSubprocessRuntime, SshSandboxProvider])
     await ctx.plugin(plugin);
   await ctx.plugin(Bash, { cwd: "/workspace" });
   await ctx.plugin(ShellEnvRegistry);

@@ -1,13 +1,29 @@
 import { record, type ObservedEvent } from "./model";
 import type { TraceSpan } from "@/components/trace-waterfall/TraceWaterfall";
 export type ExecutionSpan = TraceSpan & { events: ObservedEvent[] };
-const names: Record<string, string> = {
-  "assistant/message": "助手输出",
-  "assistant/attempt": "模型尝试结束",
-  "user/message": "用户输入",
-  "llm/retry": "等待模型重试",
-  "llm/retry-started": "开始模型重试",
-};
+/** Native Turn closure is not synonymous with successful completion. */
+function turnOutcome(
+  data: Record<string, unknown>,
+): Pick<ExecutionSpan, "state" | "label"> {
+  switch (record(data.reason).kind) {
+    case "completed":
+      return { state: "complete", label: "已完成" };
+    case "error":
+      return { state: "error", label: "执行错误" };
+    case "max-tokens":
+      return { state: "error", label: "达到输出上限" };
+    case "aborted":
+      return { state: "incomplete", label: "已停止" };
+    case "interrupted":
+      return { state: "incomplete", label: "执行中断" };
+    case "blocked":
+      return { state: "incomplete", label: "执行被阻止" };
+    case "forked":
+      return { state: "incomplete", label: "已在分支处截断" };
+    default:
+      return { state: "incomplete", label: "结束原因未记录" };
+  }
+}
 /** DSH shell replay retains the official trailing exit-status marker, not ShellRunResult. */
 export function toolResultFailed(name: string, data: Record<string, unknown>) {
   const message = record(data.message);
@@ -48,9 +64,16 @@ export function executionSpans(events: ObservedEvent[]): ExecutionSpan[] {
     if (matched) {
       matched.end = timestamp;
       matched.events.push(event);
-      matched.state = toolResultFailed(matched.name, event.data)
-        ? "error"
-        : "complete";
+      if (kind === "turn") Object.assign(matched, turnOutcome(event.data));
+      else if (kind === "step") {
+        matched.state = "complete";
+        matched.label = "已结束";
+      } else {
+        matched.state = toolResultFailed(matched.name, event.data)
+          ? "error"
+          : "complete";
+        matched.label = matched.state === "error" ? "工具失败" : "已返回";
+      }
       open.delete(key);
       if (kind === "turn") {
         turn = undefined;
@@ -69,12 +92,15 @@ export function executionSpans(events: ObservedEvent[]): ExecutionSpan[] {
       parentId: kind === "turn" ? null : ((step ?? turn)?.id ?? null),
       name:
         event.type === "turn/start"
-          ? `轮次 ${event.data.turn ?? "—"}`
+          ? `turn: ${event.data.turn ?? "—"}`
           : event.type === "step/start"
-            ? `步骤 ${event.data.step ?? "—"}`
+            ? `step: ${event.data.step ?? "—"}`
             : event.type === "tool/call"
-              ? String(event.data.name ?? "工具调用")
-              : (names[event.type] ?? event.type),
+              ? String(event.data.name ?? event.type)
+              : event.type === "user/message" &&
+                  record(event.data.source).kind === "user-question-reply"
+                ? "user/message · source.kind: user-question-reply"
+                : event.type,
       kind: starts ? kind : "event",
       start: timestamp,
       end: starts ? null : timestamp,
@@ -85,6 +111,11 @@ export function executionSpans(events: ObservedEvent[]): ExecutionSpan[] {
           : "complete",
       events: [event],
     };
+    if (event.type === "assistant/message" && event.data.interrupted === true) {
+      span.state = "incomplete";
+      span.label = "输出中断";
+    }
+    if (event.type === "turn/end") Object.assign(span, turnOutcome(event.data));
     if (kind === "step") span.parentId = turn?.id ?? null;
     spans.push(span);
     if (starts) {

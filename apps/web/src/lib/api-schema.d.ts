@@ -456,6 +456,23 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/tasks/{task_id}/session-history": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** Session History */
+    get: operations["session_history_api_tasks__task_id__session_history_get"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/tasks/{task_id}/events": {
     parameters: {
       query?: never;
@@ -516,6 +533,23 @@ export interface paths {
     };
     /** Tasks */
     get: operations["tasks_api_admin_tasks_get"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/admin/task-sessions": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** Task Sessions */
+    get: operations["task_sessions_api_admin_task_sessions_get"];
     put?: never;
     post?: never;
     delete?: never;
@@ -982,6 +1016,11 @@ export interface components {
       /** Project Id */
       project_id?: string | null;
     };
+    /** ConversationFork */
+    ConversationFork: {
+      /** Source Task Id */
+      source_task_id?: string | null;
+    };
     /** ConversationRead */
     ConversationRead: {
       /** Id */
@@ -1000,6 +1039,13 @@ export interface components {
       pinned: boolean;
       /** Archived */
       archived: boolean;
+      /**
+       * Read Only
+       * @default false
+       */
+      read_only: boolean;
+      /** History Notice */
+      history_notice?: string | null;
       /** Created At */
       created_at: string;
     };
@@ -1243,6 +1289,70 @@ export interface components {
        */
       id: string;
     };
+    /** SessionTrace */
+    SessionTrace: {
+      /** Session Id */
+      session_id: string;
+      /** Legacy */
+      legacy: boolean;
+      /** Conversation Id */
+      conversation_id: string;
+      /** Events */
+      events: components["schemas"]["SessionTraceEvent"][];
+      /** Tasks */
+      tasks: components["schemas"]["SessionTraceTask"][];
+      /** Next After */
+      next_after: number;
+      /** Has More */
+      has_more: boolean;
+      /** Available */
+      available: boolean;
+    };
+    /** SessionTraceEvent */
+    SessionTraceEvent: {
+      /** Seq */
+      seq: number;
+      /** Type */
+      type: string;
+      /** Time */
+      time: number;
+      /** Data */
+      data: {
+        [key: string]: unknown;
+      };
+      /** Task Id */
+      task_id: string | null;
+      /**
+       * Ownership
+       * @enum {string}
+       */
+      ownership: "task" | "inherited" | "maintenance" | "unmapped";
+    };
+    /** SessionTraceTask */
+    SessionTraceTask: {
+      /** Id */
+      id: string;
+      /** Ordinal */
+      ordinal: number;
+      /** Prompt */
+      prompt: string;
+      /** Management Hidden */
+      management_hidden: boolean;
+      /** Status */
+      status: string;
+      /** Start Seq */
+      start_seq: number | null;
+      /** End Seq */
+      end_seq: number | null;
+      /** Parent Id */
+      parent_id: string | null;
+      /** Root Id */
+      root_id: string;
+      /** Created At */
+      created_at: string;
+      /** Finished At */
+      finished_at: string | null;
+    };
     /** SkillBinding */
     SkillBinding: {
       /** Id */
@@ -1274,6 +1384,8 @@ export interface components {
        * @default false
        */
       read_only: boolean;
+      /** History Notice */
+      history_notice?: string | null;
       /** Activity */
       activity?: {
         [key: string]: unknown;
@@ -1302,6 +1414,10 @@ export interface components {
       parent_id: string | null;
       /** Conversation Id */
       conversation_id: string;
+      /** Session Id */
+      session_id: string | null;
+      /** Session Legacy */
+      session_legacy: boolean;
       /** Agent Id */
       agent_id: string | null;
       /** Version Id */
@@ -1351,6 +1467,10 @@ export interface components {
       parent_id: string | null;
       /** Conversation Id */
       conversation_id: string;
+      /** Session Id */
+      session_id: string | null;
+      /** Session Legacy */
+      session_legacy: boolean;
       /** Agent Id */
       agent_id: string | null;
       /** Version Id */
@@ -1375,6 +1495,54 @@ export interface components {
       sandbox_requested: boolean;
       /** Revision */
       revision: number;
+    };
+    /** TaskSessionPage */
+    TaskSessionPage: {
+      /** Total */
+      total: number;
+      /** Task Total */
+      task_total: number;
+      /** Items */
+      items: components["schemas"]["TaskSessionRead"][];
+    };
+    /** TaskSessionRead */
+    TaskSessionRead: {
+      /** Key */
+      key: string;
+      /** Anchor Task Id */
+      anchor_task_id: string;
+      /** Session Id */
+      session_id: string;
+      /** Legacy */
+      legacy: boolean;
+      /**
+       * Owner Id
+       * Format: uuid
+       */
+      owner_id: string;
+      /** Owner */
+      owner: string;
+      /** Conversation Id */
+      conversation_id: string;
+      /** Title */
+      title: string;
+      /**
+       * Kind
+       * @enum {string}
+       */
+      kind: "root" | "child";
+      /** Parent Id */
+      parent_id: string | null;
+      /** Task Count */
+      task_count: number;
+      /** Statuses */
+      statuses: {
+        [key: string]: number;
+      };
+      /** First At */
+      first_at: string;
+      /** Last At */
+      last_at: string;
     };
     /** Token */
     Token: {
@@ -2829,6 +2997,40 @@ export interface operations {
       };
     };
   };
+  session_history_api_tasks__task_id__session_history_get: {
+    parameters: {
+      query?: {
+        after?: number;
+        limit?: number;
+      };
+      header?: never;
+      path: {
+        task_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["SessionTrace"];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["HTTPValidationError"];
+        };
+      };
+    };
+  };
   events_api_tasks__task_id__events_get: {
     parameters: {
       query?: {
@@ -2926,6 +3128,10 @@ export interface operations {
     parameters: {
       query?: {
         offset?: number;
+        session_id?: string;
+        legacy_session?: boolean | null;
+        conversation_id?: string;
+        order?: "newest" | "oldest";
         status?: string;
         search?: string;
         period?: "" | "1" | "7" | "30";
@@ -2949,6 +3155,44 @@ export interface operations {
           "application/json": {
             [key: string]: unknown;
           };
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["HTTPValidationError"];
+        };
+      };
+    };
+  };
+  task_sessions_api_admin_task_sessions_get: {
+    parameters: {
+      query?: {
+        offset?: number;
+        status?: string;
+        search?: string;
+        period?: "" | "1" | "7" | "30";
+        kind?: "" | "root" | "child";
+        worker?: "" | "attached";
+        agent_id?: string;
+        owner_id?: string | null;
+      };
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["TaskSessionPage"];
         };
       };
       /** @description Validation Error */
@@ -3346,7 +3590,11 @@ export interface operations {
       };
       cookie?: never;
     };
-    requestBody?: never;
+    requestBody?: {
+      content: {
+        "application/json": components["schemas"]["ConversationFork"] | null;
+      };
+    };
     responses: {
       /** @description Successful Response */
       201: {

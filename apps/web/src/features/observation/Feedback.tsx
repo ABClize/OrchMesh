@@ -1,6 +1,6 @@
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
-import { Skeleton } from "@/components/ui/skeleton";
+import { LoadingNotice } from "@/components/loading-notice";
 import type { Connection } from "./stream";
 export function FeedNotice({
   connection,
@@ -28,11 +28,5 @@ export function FeedNotice({
   );
 }
 export function LoadingObservation() {
-  return (
-    <div role="status" className="flex flex-col gap-3 p-4">
-      <span className="text-sm text-muted-foreground">正在读取记录…</span>
-      <Skeleton className="h-5 w-2/3" />
-      <Skeleton className="h-16 w-full" />
-    </div>
-  );
+  return <LoadingNotice label="正在读取记录…" className="min-h-16 p-4" />;
 }

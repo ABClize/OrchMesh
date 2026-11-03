@@ -96,7 +96,7 @@ function QuestionBatch({
       )}
       {readOnly && (
         <p className="text-sm text-muted-foreground">
-          此对话为只读，不能提交回答。
+          当前仅供查看，不能提交回答。
         </p>
       )}
     </section>

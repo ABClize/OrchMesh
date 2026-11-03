@@ -32,7 +32,7 @@ export function collaborationSpans(
         taskId: call.id,
         parentId: null,
         depth,
-        name: `${call.name} · ${call.id.slice(-6)}`,
+        name: call.name,
         kind: "agent",
         start: time(call.created_at),
         end: time(call.finished_at),
@@ -51,9 +51,16 @@ export function collaborationSpans(
       if (expanded.has(call.id)) {
         const history = histories[call.id];
         const records = executionSpans(history?.events ?? []);
-        for (const record of records.filter(
-          (span) => span.kind === "tool" || span.name.includes("重试"),
-        )) {
+        const visibleRecords = records.filter(
+          (span) =>
+            span.kind === "tool" ||
+            span.events.some(
+              (event) =>
+                event.type === "llm/retry" ||
+                event.type === "llm/retry-started",
+            ),
+        );
+        for (const record of visibleRecords) {
           const waiting = ["wait_for_tasks", "user_question"].includes(
             record.name,
           );
@@ -80,9 +87,9 @@ export function collaborationSpans(
           : history?.loading || !history
             ? "正在读取执行记录…"
             : history.available === false
-              ? "执行日志不可用"
-              : !records.length
-                ? "暂无执行记录"
+              ? "暂无可读取的执行记录"
+              : !visibleRecords.length
+                ? "本次没有工具调用或重试记录"
                 : null;
         if (notice)
           spans.push({
@@ -94,7 +101,13 @@ export function collaborationSpans(
             kind: "notice",
             start: null,
             end: null,
-            state: "incomplete",
+            state: history?.error
+              ? "error"
+              : history?.loading || !history
+                ? "open"
+                : history.available === false
+                  ? "incomplete"
+                  : "complete",
             events: [],
             label: history?.error ? "读取失败" : "",
           });

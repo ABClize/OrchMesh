@@ -18,6 +18,8 @@ const call = (
   root_id: root,
   parent_id: id === root ? null : root,
   conversation_id: "c",
+  session_id: id === root ? "main-session" : "child-session",
+  session_legacy: false,
   agent_id: "agent",
   version_id: version,
   name: `name-${id}`,

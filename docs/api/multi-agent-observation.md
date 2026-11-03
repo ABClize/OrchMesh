@@ -15,6 +15,16 @@
 
 所有请求使用 `Authorization: Bearer <access_token>`。普通用户只允许查看自己所属任务；管理员可通过管理后台跨用户只读查看任务、调用图、历史与实际提示词。此权限不授予停止任务、回答问题或访问其他用户文件的能力。管理员也可以查看已删除对话留下的任务链路。不存在和无权限均返回 404。SSE 在响应头发送前校验归属和游标，并在连接中持续校验令牌。
 
+### 最近一次模型输入
+
+`GET /api/tasks/{task_id}/effective-prompt` 仅管理员可读，继续检查任务访问范围。返回 `{available, snapshot}`；无记录时 `snapshot` 为 `null`。新快照包含 `captured_at`、`task_id`、`session_id`、`model`、`boundary: "dsh-llm-stream"` 和 `input`：
+
+- `input.system`：可选请求级系统文本，没有则为 `null`。
+- `input.messages`：官方 `llm/stream` 收到的完整消息数组，保留角色、重复条目、工具调用/结果及每条消息内部内容块的原始顺序。
+- `input.tools`：同一请求的独立工具定义数组，保留原始定义和顺序，不插入消息序号。
+
+观察器在继续执行前同步序列化，原样传递请求与模型流；只保留当前主 Session 最近一次普通模型请求，不让标题生成或上下文压缩覆盖记录，不保存认证头或提供商配置。这里是模型适配器输入，提供商适配后可能合并系统消息或投影内容，不能作为最终 HTTP 报文。读取上限仍为 16MiB。新界面不解析旧分类快照，不迁移历史。
+
 浏览器用支持自定义 headers 的 fetch SSE 客户端；不要把令牌放 URL。原生 EventSource 不能设置本项目需要的 Authorization header。
 
 ## 接口目录
@@ -25,9 +35,36 @@
 | GET `/api/conversations/{conversation_id}/graph/events?root_id=…` | 图的 SSE 更新，包含新子任务和状态变化 |
 | GET `/api/tasks/{task_id}` | 根任务或任意子任务的详情和当前消息 |
 | GET `/api/tasks/{task_id}/history?after=-1&limit=100` | 分页回放官方持久事件 |
+| GET `/api/tasks/{task_id}/session-history?after=-1&limit=100` | 从任务的真实存储绑定读取完整 Session 的分页轨迹和 Task 范围 |
 | GET `/api/tasks/{task_id}/events?after=-1` | 任务快照与可续读历史的 SSE |
 
 交互沿用现有 `/api/tasks/{task_id}/answers` 和 `/api/conversations/{id}/stop`。本次没有增加独立取消子任务、重试或修改计划接口；不要仅因为界面有按钮就假设后端支持。
+
+## 管理任务的 Session 分组（2026-11-02）
+
+仅管理员可使用 `GET /api/admin/task-sessions`，筛选参数与 `/api/admin/tasks` 相同：`search/status/period/kind/worker/agent_id/owner_id`。先筛选、按 Session 分组，再以 `offset` 分页，每页 50 组。响应 `total` 为符合筛选的 Session 数，`task_total` 为任务数，`items` 包含会话标题、所属用户、Session 身份、匹配任务数、状态计数以及首次/最近活动时间。
+
+分组 `key` 是不透明身份，区分原生/旧存储、owner、Conversation 和有效 Session ID。同名标题不能作为分组键。旧 Task 的空 Session 映射回退到其独立 Task ID，不把同一旧 Conversation 的多个独立日志伪装成一个 Session；子任务自己的 Session 仍单独显示，并保留 `parent_id`。标题只从 owner 匹配的 Conversation 读取，来源已移除时保留任务组及安全回退标题。
+
+展开一组时请求 `/api/admin/tasks?session_id=…&legacy_session=…&conversation_id=…&owner_id=…&order=oldest`，同时保留当前筛选，任务页每页 50 项。Session 按最近一次已知创建/结束活动倒序；组内按 `created_at` 正序，同一时间以原生 `session_start_seq`（NULL 在后）及 Task ID 稳定排序。结束时间或恢复重试不改变 Task 的创建顺序。
+
+指定 Session 范围时，Task 行额外返回稳定 `session_order`：排名在该 Session 全部原始 Task 上计算，早于搜索、状态等筛选，并包含已从管理列表隐藏的 Task。因此筛选第二项仍显示序号 2，隐藏第一项后后续序号也不会重排。未指定 Session 的旧平铺接口保留原有默认倒序及字段兼容，`session_order` 为 null。
+
+分组接口不改变执行或日志所有权。`anchor_task_id` 是当前筛选范围内最早的可见任务，作为会话标题直接进入观察工作台的授权锚点；内层“管理任务”保留独立分页和批量操作。管理列表的删除继续针对选中的已结束主任务及其子任务，不删除原生日志。
+
+## 原生 Session 轨迹（2026-11-03）
+
+`GET /api/tasks/{task_id}/session-history` 先按 Task 校验本人或管理员权限，再派生固定的 owner、Conversation、存储根和 Session ID。客户端不能指定任意存储根。旧 Task 的空 Session 使用自己的独立旧日志，不与同名原生 Session 或其他旧 Task 合并。
+
+响应 `session_id/legacy/conversation_id` 标识物理日志；`tasks` 给出同一绑定的全部 Task 的 `id/ordinal/prompt/status/start_seq/end_seq/parent_id/root_id/created_at/finished_at/management_hidden`。ordinal 在原始顺序上计算。管理隐藏记录保留身份和范围占位，`management_hidden=true`、`prompt=""`，避免清空管理列表后使原有执行历史失去定位路径。管理列表和统计仍排除隐藏记录，后续序号保留缺口；完整 Session 的历史内容仍保留。
+
+`events` 保留原生 `seq/type/time/data`，增加可空 `task_id` 与 `ownership`：`task` 表示唯一匹配 Task 的 `[start_seq,end_seq)`；`inherited` 是官方 fork 继承前缀；`maintenance` 是范围间的原生维护事件；无法安全归属则 `unmapped`。Task 可以覆盖零个或多个原生 Turn。Turn 以其 start 身份建立归属；恢复关闭旧 Turn 的 end 可能落在维护间隙，不能因此把它当成下一次请求。
+
+游标 `after` 默认 -1，`limit` 为 1–500。`next_after`、`has_more` 在公开过滤之前按物理日志推进，因此纯私有事件页也必须继续读取。Task 范围元数据在日志物理切片之后读取，避免写入器封口并启动下个 Task 时使用过时的开放区间。未开始的 Task 可以出现在元数据中，但不伪造 Turn。
+
+公开事件沿用白名单；用户问题回答 `user-question-reply` 属于可见的人工输入，不是新的用户请求 Task。系统提示词、请求头、provider 诊断和未知事件仍不公开。`turn/end.reason.kind` 区分完成、错误、中断、停止、受阻、输出上限和分支截断；`step/end` 只表示步骤结束，不能推导执行成功。
+
+前端默认以用户请求为导航，从同一物理 Session 的真实事件投影执行轨迹，之前的上下文按需展开；协作子任务进入自己的 Session 并可返回。长历史应根据选中 Task 的边界定位，不能要求用户从最老记录反复翻页才能看到最近请求。Task 级 `/history` 和 SSE 的原有范围与游标语义保持不变。
 
 ## 图：Agent 节点与调用关系边
 
@@ -189,7 +226,7 @@ data: {"after":15}
 
 start_agent_task 返回即产生真实调用树节点和聚合关系；父级继续工作时不显示等待协作者。wait_for_tasks 建立显式依赖后，活动依赖才进入 waiting_dependency 观测；历史终态等待边不影响当前状态。节点和事件 API 不变。
 
-瀑布图分别保留 start_agent_task 的短受理跨度、父级独立工具跨度及 wait_for_tasks 的收集跨度。两种工具的结果详情可按 task_id 跳转各协作调用；批量结果展示每个目标入口，复用现有详情、树祖先展开和订阅生命周期。当前瀑布图仍是所选调用的真实日志，不将子任务事件混入父级工具时间轴。
+甘特图分别保留 start_agent_task 的短受理跨度、父级独立工具跨度及 wait_for_tasks 的收集跨度。两种工具的结果详情可按 task_id 跳转各协作调用；批量结果展示每个目标入口，复用现有详情、树祖先展开和订阅生命周期。当前甘特图仍是所选调用的真实日志，不将子任务事件混入父级工具时间轴。
 
 ### 状态与结果分离（2026-10-27）
 
@@ -197,12 +234,12 @@ wait_for_tasks 支持 mode=any/all（默认all），仅返回 `{mode,tasks:[{tas
 
 get_task_result 是唯一的新显式成果读取工具：未完成返回身份状态，终态返回最终输出；不阻塞，不回传完整历史。不提供阻塞式委派工具。没有自动消息注入或主Agent主动通知唤醒功能，状态通过查询/等待工具获知。
 
-瀑布图详情标识“等待任意一个完成”“等待全部完成”“按需读取最终结果”，各状态和结果工具的任务引用均可跳转原调用详情。等待结束清理活动依赖，不让any中未完成的其他任务继续把主Agent标为等待；完整审计仍由官方tool/call、tool/result日志保留。
+甘特图详情标识“等待任意一个完成”“等待全部完成”“按需读取最终结果”，各状态和结果工具的任务引用均可跳转原调用详情。等待结束清理活动依赖，不让any中未完成的其他任务继续把主Agent标为等待；完整审计仍由官方tool/call、tool/result日志保留。
 
-### 全链路瀑布图生命周期（2026-10-27）
+### 全链路甘特图生命周期（2026-10-27）
 
 TaskNode/TaskDetail新增可空finished_at。新任务完成、失败、停止时在同一状态事务写入UTC结束时间，重复终态发布保留原时间。起点使用created_at，故生命周期包含排队、执行和等待。旧记录不回填推测值；缺失结束时间明确标为“结束时间未记录”。迁移ab04e1f29117仅新增可空列。
 
-桌面协作默认全链路瀑布图。默认只展示所有Agent生命周期，按父子顺序缩进；Agent行展开只展示其工具与重试事件，不隐藏后代Agent。工具与等待来自原DSH日志，经原Trace事件适配器配对，所有条目统一绝对时间轴。未持久记录的等待细分不推算为新的span；生命周期与工具之间的间隙保留。
+桌面协作默认全链路甘特图。默认只展示所有Agent生命周期，按父子顺序缩进；Agent行展开只展示其工具与重试事件，不隐藏后代Agent。工具与等待来自原DSH日志，经原Trace事件适配器配对，所有条目统一绝对时间轴。未持久记录的等待细分不推算为新的span；生命周期与工具之间的间隙保留。
 
 复用原graph SSE、授权history分页、TraceWaterfall、AnimatedDisclosure和调用详情。仅展开调用读取日志，浏览器最多3个并发请求，每页200条；积压分页读完后活动任务约1.5秒补读，终态读完停止。折叠/范围切换/离页取消请求，恢复展开保留游标和已读记录。图连接中断停止时间外推与执行动画。概览工具计数仅为当前显示记录，不冒充整个协作的工具总数。

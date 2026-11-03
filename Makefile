@@ -29,6 +29,8 @@ check:
 	node --check apps/runtime/model-route.mjs
 	node --check apps/runtime/model-probe.mjs
 	node --check apps/runtime/task-worker.mjs
+	node --check apps/runtime/task-session.mjs
+	node --check apps/runtime/session-info.mjs
 	node --check apps/runtime/task-remote.mjs
 	node --check apps/runtime/export-history.mjs
 	node --check apps/runtime/observe-session.mjs

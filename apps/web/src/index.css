@@ -29,6 +29,11 @@
   --color-input: var(--input);
   --color-border: var(--border);
   --color-destructive: var(--destructive);
+  --color-info: var(--info);
+  --color-success: var(--success);
+  --color-warning: var(--warning);
+  --color-selection: var(--selection);
+  --color-selection-foreground: var(--selection-foreground);
   --color-accent-foreground: var(--accent-foreground);
   --color-accent: var(--accent);
   --color-muted-foreground: var(--muted-foreground);
@@ -90,24 +95,29 @@
   --accent: #ebebeb;
   --accent-foreground: var(--foreground);
   --destructive: oklch(0.577 0.245 27.325);
+  --info: #1d4ed8;
+  --success: #166534;
+  --warning: #92400e;
+  --selection: #eaf2ff;
+  --selection-foreground: #1d4ed8;
   /* Quiet dividers, distinct input surfaces, and readable checkbox outlines. */
   --border: rgb(0 0 0 / 10%);
   --input: #d1d1d1;
   --input-surface: #ffffff;
   --control-border: #737373;
-  --ring: #0d0d0d;
-  --chart-1: oklch(0.87 0 0);
-  --chart-2: oklch(0.556 0 0);
-  --chart-3: oklch(0.439 0 0);
-  --chart-4: oklch(0.371 0 0);
-  --chart-5: oklch(0.269 0 0);
+  --ring: var(--info);
+  --chart-1: #2563eb;
+  --chart-2: #0f766e;
+  --chart-3: #7c3aed;
+  --chart-4: #be185d;
+  --chart-5: #4f46e5;
   --radius: 0.625rem;
   --sidebar: #fcfcfc;
   --sidebar-foreground: var(--foreground);
   --sidebar-primary: var(--primary);
   --sidebar-primary-foreground: var(--primary-foreground);
-  --sidebar-accent: #ebebeb;
-  --sidebar-accent-foreground: var(--foreground);
+  --sidebar-accent: var(--selection);
+  --sidebar-accent-foreground: var(--selection-foreground);
   --sidebar-border: var(--border);
   --sidebar-ring: var(--ring);
 }
@@ -128,22 +138,27 @@
   --accent: #2a2a2a;
   --accent-foreground: var(--foreground);
   --destructive: oklch(0.704 0.191 22.216);
+  --info: #82b1ff;
+  --success: #71d99b;
+  --warning: #f3c46c;
+  --selection: #13243e;
+  --selection-foreground: #a6c8ff;
   --border: rgb(255 255 255 / 15%);
   --input: #424242;
   --input-surface: #212121;
   --control-border: #9a9a9a;
-  --ring: #eeeeee;
-  --chart-1: oklch(0.87 0 0);
-  --chart-2: oklch(0.556 0 0);
-  --chart-3: oklch(0.439 0 0);
-  --chart-4: oklch(0.371 0 0);
-  --chart-5: oklch(0.269 0 0);
+  --ring: var(--info);
+  --chart-1: #82b1ff;
+  --chart-2: #5edbc5;
+  --chart-3: #b7a0ff;
+  --chart-4: #f69bc1;
+  --chart-5: #a5adff;
   --sidebar: #000000;
   --sidebar-foreground: var(--foreground);
   --sidebar-primary: var(--primary);
   --sidebar-primary-foreground: var(--primary-foreground);
-  --sidebar-accent: #2a2a2a;
-  --sidebar-accent-foreground: var(--foreground);
+  --sidebar-accent: var(--selection);
+  --sidebar-accent-foreground: var(--selection-foreground);
   --sidebar-border: var(--border);
   --sidebar-ring: var(--ring);
 }
@@ -187,6 +202,7 @@
   flex-direction: column;
   gap: 16px;
   padding: 12px;
+  overflow-y: auto;
 }
 .sidebar-brand {
   display: flex;
@@ -198,13 +214,8 @@
   font-weight: 600;
 }
 .brand-mark {
-  display: grid;
-  place-items: center;
-}
-.brand-mark svg {
-  width: 22px;
-  height: 22px;
-  stroke-width: 1.8;
+  width: 32px;
+  height: 32px;
 }
 .sidebar-new {
   width: 100%;
@@ -377,13 +388,13 @@
   display: none;
 }
 @media (min-width: 768px) and (max-width: 1199px) {
-  .workspace-layout[data-files-open="true"] .workspace-sidebar {
+  .workspace-layout[data-details-open="true"] .workspace-sidebar {
     display: none;
   }
-  .workspace-layout[data-files-open="true"] .workbench-nav-toggle {
+  .workspace-layout[data-details-open="true"] .workbench-nav-toggle {
     display: inline-flex;
   }
-  .workspace-layout[data-files-open="true"][data-sidebar-open="true"]
+  .workspace-layout[data-details-open="true"][data-sidebar-open="true"]
     .workspace-sidebar {
     display: flex;
     width: 100%;
@@ -420,8 +431,12 @@
   overflow-wrap: anywhere;
 }
 .task-output {
+  display: flex;
+  flex-direction: column;
   height: 420px;
+  min-height: 0;
   min-width: 0;
+  overflow: hidden;
 }
 .task-output .aui-thread-root {
   min-width: 0;
@@ -515,8 +530,8 @@
   background: var(--muted);
 }
 .conversation-row[data-selected="true"] {
-  background: var(--accent);
-  color: var(--accent-foreground);
+  background: var(--selection);
+  color: var(--selection-foreground);
 }
 .conversation-row[data-selected="true"] > button:first-child {
   font-weight: 500;
@@ -641,16 +656,6 @@
   .sidebar-brand {
     height: 38px;
     margin-bottom: 6px;
-  }
-  .brand-mark {
-    background: var(--foreground);
-    color: var(--background);
-    border-radius: 7px;
-    padding: 5px;
-  }
-  .brand-mark svg {
-    width: 17px;
-    height: 17px;
   }
   .workspace-sidebar nav[aria-label="工作空间导航"] {
     padding: 4px 0 12px;

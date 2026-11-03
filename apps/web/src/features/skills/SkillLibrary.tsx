@@ -1,4 +1,5 @@
 import { AdminAgentEditor } from "@/features/admin/AdminAgentEditor";
+import { LoadingNotice } from "@/components/loading-notice";
 import { useState } from "react";
 import { requestNavigation, useUnsavedChanges } from "@/lib/unsavedChanges";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -39,6 +40,8 @@ export function SkillLibrary() {
     queryFn: ({ signal }) =>
       platformRequest<Detail>(`/skills/${selected}`, "GET", undefined, signal),
   });
+  const failedRead =
+    selected && detail.error ? detail : list.error ? list : null;
   async function action(work: () => Promise<unknown>, message: string) {
     setBusy(true);
     setError("");
@@ -91,6 +94,15 @@ export function SkillLibrary() {
             <AlertDescription>
               {error || list.error?.message || detail.error?.message}
             </AlertDescription>
+            {failedRead && (
+              <Button
+                variant="outline"
+                disabled={failedRead.isFetching}
+                onClick={() => void failedRead.refetch()}
+              >
+                重新读取
+              </Button>
+            )}
           </Alert>
         )}
         {success && (
@@ -116,7 +128,7 @@ export function SkillLibrary() {
               返回技能库
             </Button>
             {detail.isPending ? (
-              <p role="status">正在读取…</p>
+              <LoadingNotice label="正在读取技能…" className="min-h-16" />
             ) : (
               detail.data && (
                 <SkillDetail
@@ -133,7 +145,9 @@ export function SkillLibrary() {
         ) : (
           <>
             {admin && (
-              <details open={!list.data?.length || undefined}>
+              <details
+                open={(list.isSuccess && list.data.length === 0) || undefined}
+              >
                 <summary className="cursor-pointer text-sm font-medium">
                   导入技能
                 </summary>
@@ -225,8 +239,9 @@ export function SkillLibrary() {
               </details>
             )}
             {list.isPending ? (
-              <p role="status">正在加载技能库…</p>
-            ) : !list.data?.length ? (
+              <LoadingNotice label="正在加载技能库…" className="min-h-16" />
+            ) : list.isError && !list.data?.length ? null : !list.data
+                ?.length ? (
               <Card>
                 <CardContent className="flex flex-col items-center gap-3 py-12">
                   <BookOpen />

@@ -1,12 +1,12 @@
 import { RelationshipDiagram } from "@/components/relationship-diagram/RelationshipDiagram";
-import { useMemo, type ReactNode } from "react";
+import { useMemo, type CSSProperties, type ReactNode } from "react";
 import {
   layoutRelations,
   curvePath,
   NODE_WIDTH,
   NODE_HEIGHT,
 } from "./graphLayout";
-import { GitBranch } from "lucide-react";
+import { Check, CircleAlert, CircleDot, GitBranch, Pause } from "lucide-react";
 import { Button } from "@/components/ui/button-clean";
 import type { AgentGraph, AgentNode } from "./model";
 import { countsLabel } from "./model";
@@ -17,34 +17,47 @@ import {
   activityTone,
 } from "./ObservationStatus";
 
+function agentColor(id: string) {
+  let hash = 0;
+  for (const character of id)
+    hash = (hash * 31 + character.codePointAt(0)!) >>> 0;
+  return `var(--chart-${(hash % 5) + 1})`;
+}
+
 function AgentSummary({
   agent,
   root,
   selected,
   onClick,
+  color,
 }: {
   agent: AgentNode;
   root: boolean;
   selected: boolean;
   onClick: () => void;
+  color: string;
 }) {
+  const style: CSSProperties & { "--agent-color": string } = {
+    "--agent-color": color,
+  };
   return (
     <button
       type="button"
       className="observation-agent-summary"
+      style={style}
       aria-expanded={selected}
       data-running={Object.entries(agent.activity_counts).some(
         ([activity, count]) =>
           count > 0 && activityTone(activity) === "running",
       )}
       onClick={onClick}
-      aria-label={`${agent.name}，${agent.call_count} 次调用，${countsLabel(agent.activity_counts)}`}
+      aria-label={`${agent.name}，${agent.call_count} 个任务，${countsLabel(agent.activity_counts)}`}
     >
       <AgentIdentity name={agent.name} root={root} />
       <span className="min-w-0 flex-1">
         <span className="observation-agent-name">{agent.name}</span>
         <span className="observation-agent-caption">
-          {root ? "任务发起" : "协作智能体"} · {agent.call_count} 次调用
+          {root ? "主智能体" : "协作智能体"} · {agent.call_count} 个任务
           {Object.values(agent.activity_counts).filter((count) => count > 0)
             .length > 1 && (
             <span className="block">{countsLabel(agent.activity_counts)}</span>
@@ -79,13 +92,46 @@ export function AgentRelations({
     graph.calls.filter((call) => !call.parent_id).map((call) => call.id),
   );
   return (
-    <section className="observation-relations" aria-label="智能体调用关系">
+    <section className="observation-relations" aria-label="智能体协作关系">
       <div className="observation-relations-intro">
         <GitBranch size={16} aria-hidden="true" />
         <span>协作关系</span>
-        <span className="observation-agent-caption">
-          点击节点或调用次数展开详情
-        </span>
+      </div>
+      <div className="observation-relation-legend" aria-label="协作图图例">
+        <p>箭头指向接收任务的智能体，连线与接收方同色。</p>
+        <ul aria-label="智能体颜色">
+          {graph.nodes.map((agent) => (
+            <li key={agent.id}>
+              <span
+                className="observation-identity-dot"
+                style={{ backgroundColor: agentColor(agent.id) }}
+                aria-hidden="true"
+              />
+              {agent.name}
+            </li>
+          ))}
+        </ul>
+        <div
+          className="observation-relation-status-legend"
+          aria-label="状态颜色"
+        >
+          <span data-tone="running">
+            <CircleDot aria-hidden="true" />
+            执行中
+          </span>
+          <span data-tone="waiting">
+            <Pause aria-hidden="true" />
+            等待
+          </span>
+          <span data-tone="failed">
+            <CircleAlert aria-hidden="true" />
+            失败
+          </span>
+          <span data-tone="completed">
+            <Check aria-hidden="true" />
+            完成
+          </span>
+        </div>
       </div>
       <RelationshipDiagram
         width={layout.width}
@@ -101,6 +147,7 @@ export function AgentRelations({
             content: (
               <AgentSummary
                 agent={node}
+                color={agentColor(node.id)}
                 root={node.task_ids.some((id) => roots.has(id))}
                 selected={selected === node.id}
                 onClick={() => onSelect("node", node.id)}
@@ -122,6 +169,7 @@ export function AgentRelations({
             x: point.x,
             y: point.y,
             selected: selected === edge.id,
+            color: agentColor(edge.target),
             running: graph.calls.some(
               (call) =>
                 edge.task_ids.includes(call.id) &&
@@ -131,10 +179,15 @@ export function AgentRelations({
               <Button
                 variant="secondary"
                 size="sm"
+                style={{ color: agentColor(edge.target) }}
                 aria-expanded={selected === edge.id}
                 onClick={() => onSelect("edge", edge.id)}
-                aria-label={`查看 ${source} 调用 ${target} 的 ${edge.call_count} 次调用`}
-              >{`${edge.source === edge.target ? "自调用 · " : ""}${edge.call_count} 次调用`}</Button>
+                aria-label={
+                  edge.source === edge.target
+                    ? `查看 ${source} 的 ${edge.call_count} 个自身任务`
+                    : `查看 ${source} 交给 ${target} 的 ${edge.call_count} 个任务`
+                }
+              >{`${edge.source === edge.target ? "自身任务 · " : ""}${edge.call_count} 次${edge.source === edge.target ? "" : "协作"}`}</Button>
             ),
           };
         })}

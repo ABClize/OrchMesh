@@ -1,4 +1,5 @@
 import { requestNavigation } from "@/lib/unsavedChanges";
+import { BrandMark } from "@/components/brand-mark";
 import { initializeTheme } from "@/features/workspace/ThemeToggle";
 import { SkillLibrary } from "@/features/skills/SkillLibrary";
 import { AdminPanel } from "@/features/admin/AdminPanel";
@@ -15,6 +16,7 @@ import { SidebarLayout } from "@/features/workspace/SidebarLayout";
 import { Workbench } from "@/features/workspace/Workbench";
 import { AccountMenu } from "@/features/workspace/AccountMenu";
 import { useFiles } from "@/features/workspace/files";
+import { useDetails } from "@/features/observation/detailsStore";
 import { lazy, Suspense, useState, useEffect } from "react";
 import {
   QueryClient,
@@ -22,15 +24,7 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import {
-  MessageSquare,
-  Bot,
-  BookOpen,
-  PanelRight,
-  Layers,
-  PanelLeft,
-  SquarePen,
-} from "lucide-react";
+import { Bot, BookOpen, PanelRight, PanelLeft, SquarePen } from "lucide-react";
 import { api } from "@/lib/api";
 import { setToken, watchSession } from "@/lib/session";
 import { Button } from "@/components/ui/button";
@@ -73,7 +67,7 @@ function Workspace() {
   function activatePage(value: typeof page) {
     setPage(value);
     setShowConversations(false);
-    useFiles.getState().close();
+    useDetails.getState().close();
   }
   function navigate(value: typeof page, changeSelection?: () => void) {
     requestNavigation(() => {
@@ -84,9 +78,10 @@ function Workspace() {
   const [projectId, setProjectId] = useState<string | null>(null);
   const [error, setError] = useState("");
   const [showConversations, setShowConversations] = useState(false);
-  const filesOpen = useFiles((s) => s.open);
+  const detailsOpen = useDetails((s) => s.open);
   const [starting, setStarting] = useState(false);
   const running = useChat((s) => s.status === "running");
+  const historyReadOnly = useChat((s) => !!s.read_only);
   const { me, signIn } = useAuth();
   const conversations = useQuery({
     queryKey: ["conversations", me.data?.id],
@@ -104,6 +99,7 @@ function Workspace() {
   useEffect(() => {
     // Artifact selection belongs to a conversation, even when directories match.
     useFiles.setState({ open: false, path: null, tabs: [] });
+    useDetails.getState().reset();
   }, [id]);
   const currentConversation = conversations.data?.find((c) => c.id === id);
   const workspaceId = id
@@ -118,6 +114,7 @@ function Workspace() {
         setProjectId(null);
         setStarting(false);
         useChat.getState().reset();
+        useDetails.getState().reset();
         void resetAuthCache(query);
       }),
     [query],
@@ -127,6 +124,7 @@ function Workspace() {
     setToken(null);
     setProjectId(null);
     useChat.getState().reset();
+    useDetails.getState().reset();
     query.setQueryData(["me"], null);
   }
   const busy = signIn.isPending || starting;
@@ -163,7 +161,7 @@ function Workspace() {
           <CardHeader>
             <CardTitle className="text-2xl">
               <h1 className="flex items-center gap-3">
-                <Layers aria-hidden="true" />
+                <BrandMark className="size-10" />
                 OrchMesh
               </h1>
             </CardTitle>
@@ -232,7 +230,7 @@ function Workspace() {
     <div
       className="workspace-layout"
       data-sidebar-open={showConversations}
-      data-files-open={filesOpen}
+      data-details-open={detailsOpen}
     >
       <SidebarLayout
         showConversations={showConversations}
@@ -240,9 +238,7 @@ function Workspace() {
         sidebar={
           <aside id="conversations" className="workspace-sidebar">
             <div className="sidebar-brand">
-              <span className="brand-mark">
-                <Layers aria-hidden="true" />
-              </span>
+              <BrandMark className="brand-mark" />
               <span>OrchMesh</span>
 
               <Button
@@ -270,15 +266,8 @@ function Workspace() {
               className="flex flex-col gap-1 px-2 pb-3"
             >
               <Button
-                variant={page === "chat" ? "secondary" : "ghost"}
-                className="justify-start"
-                onClick={() => navigate("chat")}
-              >
-                <MessageSquare />
-                对话工作空间
-              </Button>
-              <Button
-                variant={page === "agents" ? "secondary" : "ghost"}
+                variant={page === "agents" ? "selected" : "ghost"}
+                aria-current={page === "agents" ? "page" : undefined}
                 className="justify-start"
                 onClick={() => navigate("agents")}
               >
@@ -286,7 +275,8 @@ function Workspace() {
                 智能体库
               </Button>
               <Button
-                variant={page === "skills" ? "secondary" : "ghost"}
+                variant={page === "skills" ? "selected" : "ghost"}
+                aria-current={page === "skills" ? "page" : undefined}
                 className="justify-start"
                 onClick={() => navigate("skills")}
               >
@@ -294,7 +284,8 @@ function Workspace() {
                 技能库
               </Button>
               <Button
-                variant={page === "context" ? "secondary" : "ghost"}
+                variant={page === "context" ? "selected" : "ghost"}
+                aria-current={page === "context" ? "page" : undefined}
                 className="justify-start"
                 onClick={() => navigate("context")}
               >
@@ -304,7 +295,9 @@ function Workspace() {
             </nav>
             <Navigation
               conversations={conversations.data ?? []}
-              id={id}
+              loading={conversations.isPending}
+              failed={conversations.isError}
+              id={page === "chat" ? id : null}
               onSelect={(conversation) => {
                 navigate("chat", () => {
                   setError("");
@@ -331,7 +324,11 @@ function Workspace() {
           </aside>
         }
       >
-        <Workbench conversationId={id}>
+        <Workbench
+          conversationId={id}
+          active={page === "chat"}
+          readOnly={historyReadOnly || !!currentConversation?.archived}
+        >
           <main className="workspace-main">
             <header className="chat-header">
               {page === "admin" && (
@@ -386,15 +383,18 @@ function Workspace() {
                 <Button
                   variant="outline"
                   size="sm"
-                  aria-expanded={filesOpen}
+                  aria-expanded={detailsOpen}
+                  aria-controls="conversation-details"
+                  data-details-trigger
+                  disabled={!id}
                   onClick={() =>
-                    filesOpen
-                      ? useFiles.getState().close()
-                      : useFiles.getState().show()
+                    detailsOpen
+                      ? useDetails.getState().close()
+                      : id && useDetails.getState().show({ conversationId: id })
                   }
                 >
                   <PanelRight />
-                  详情与文件
+                  详情
                 </Button>
               )}
             </header>
@@ -403,6 +403,14 @@ function Workspace() {
                 <AlertDescription>
                   {error || conversations.error?.message}
                 </AlertDescription>
+                {conversations.error && (
+                  <Button
+                    variant="outline"
+                    onClick={() => void conversations.refetch()}
+                  >
+                    重新读取对话
+                  </Button>
+                )}
               </Alert>
             )}
             {page === "agents" && (

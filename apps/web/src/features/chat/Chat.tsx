@@ -1,19 +1,11 @@
 import { ReasoningSettings } from "./ReasoningSettings";
 import { useComposerDraft } from "./useComposerDraft";
 import { TaskInputs } from "../platform/TaskInputs";
-import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Button } from "@/components/ui/button";
-import { useAgentGraph } from "@/features/observation/hooks";
-import { scopeGraph, isActive } from "@/features/observation/model";
-import {
-  FeedNotice,
-  LoadingObservation,
-} from "@/features/observation/Feedback";
-import {
-  ObservationWorkspace,
-  type Selection,
-} from "@/features/observation/ObservationWorkspace";
-import { useFiles } from "@/features/workspace/files";
+import { useConversationGraph } from "@/features/observation/ConversationGraph";
+import { scopeGraph } from "@/features/observation/model";
+import { FeedNotice } from "@/features/observation/Feedback";
+import { useDetails } from "@/features/observation/detailsStore";
 import {
   useEffect,
   useMemo,
@@ -34,13 +26,22 @@ import { Alert, AlertDescription } from "@/components/ui/alert";
 import { api } from "@/lib/api";
 import { connectEvents } from "@/lib/events";
 import { toThreadMessages, useChat, type Snapshot } from "./store";
+import {
+  DetailsActionsProvider,
+  ReplyDetailsAction,
+} from "./ReplyDetailsAction";
 
 class HistoryBusy extends Error {}
 
 function ToolCards({ children }: PropsWithChildren) {
   return <div className="flex flex-col gap-2">{children}</div>;
 }
-const components = { Welcome, ToolFallback: AffectTool, ToolGroup: ToolCards };
+const components = {
+  Welcome,
+  ToolFallback: AffectTool,
+  ToolGroup: ToolCards,
+  AssistantMessageFooter: ReplyDetailsAction,
+};
 
 export function Chat({
   id,
@@ -67,18 +68,10 @@ export function Chat({
   const savingModel =
     useIsMutating({ mutationKey: ["model-preference", id] }) > 0;
   const readOnly = !!state.read_only || archived;
-  const [view, setView] = useState("chat");
-  const [selection, setSelection] = useState<Selection>(null);
-  const graph = useAgentGraph(id, active);
-  const filesOpen = useFiles((s) => s.open);
+  const graph = useConversationGraph(id, active);
   const latestRoot = graph.data.calls.filter((c) => !c.parent_id).at(-1);
   const latest = scopeGraph(graph.data, latestRoot?.id ?? null);
   const waiting = latest.calls.filter((c) => c.activity === "waiting_user");
-  function showObservation(taskId?: string) {
-    useFiles.getState().close();
-    if (taskId) setSelection({ kind: "task", id: taskId });
-    setView("observation");
-  }
   const mounted = useRef(true);
   const query = useQueryClient();
   const source = useRef<AbortController | null>(null);
@@ -199,127 +192,83 @@ export function Chat({
   );
   return (
     <AssistantRuntimeProvider runtime={runtime}>
-      <div className="flex min-h-0 flex-1 flex-col">
-        {storageError && (
-          <Alert className="mx-auto mt-3 max-w-3xl">
-            <AlertDescription>
-              浏览器无法保存草稿，刷新前请先复制输入内容。
-            </AlertDescription>
-          </Alert>
-        )}
-        {readOnly && (
-          <Alert className="mx-auto mt-3 max-w-3xl">
-            <AlertDescription>
-              此对话为只读。历史对话请从菜单创建分支；归档对话可恢复后继续。
-            </AlertDescription>
-          </Alert>
-        )}
-        {(state.error || connectionError || state.status === "stopped") && (
-          <Alert className="mx-auto mt-3 max-w-3xl">
-            <AlertDescription>
-              {state.error ||
-                (connectionError
-                  ? "连接中断，正在重连；任务仍在后台运行。"
-                  : "已停止。已经完成的文件操作不会回滚。")}
-            </AlertDescription>
-          </Alert>
-        )}
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-2">
-          <Tabs
-            value={view}
-            onValueChange={(value) => {
-              if (value === "observation") showObservation();
-              else setView(value);
-            }}
-          >
-            <TabsList aria-label="对话视图">
-              <TabsTrigger value="chat">对话</TabsTrigger>
-              <TabsTrigger value="observation">协作</TabsTrigger>
-            </TabsList>
-          </Tabs>
-          {waiting.length > 0 && (
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => showObservation(waiting[0].id)}
-            >
-              {waiting.length} 次调用待回答
-            </Button>
+      <DetailsActionsProvider conversationId={id}>
+        <div className="flex min-h-0 flex-1 flex-col">
+          {storageError && (
+            <Alert className="mx-auto mt-3 max-w-3xl">
+              <AlertDescription>
+                浏览器无法保存草稿，刷新前请先复制输入内容。
+              </AlertDescription>
+            </Alert>
           )}
-        </div>
-        <div className="px-4 pt-2">
-          <FeedNotice {...graph} />
-        </div>
-        <div
-          hidden={view !== "chat"}
-          className="chat-conversation-view min-h-0 flex-1 flex-col"
-        >
-          {latest.calls.length > 0 && (
-            <div className="flex flex-wrap items-center gap-2 px-4 py-2">
+          {readOnly && (
+            <Alert className="mx-auto mt-3 max-w-3xl">
+              <AlertDescription>
+                {archived
+                  ? "此对话已归档，恢复后可继续。"
+                  : "此对话仅供查看。要继续，请从菜单选择「在新对话继续」。"}
+              </AlertDescription>
+            </Alert>
+          )}
+          {state.history_notice && (
+            <Alert className="mx-auto mt-3 max-w-3xl">
+              <AlertDescription>{state.history_notice}</AlertDescription>
+            </Alert>
+          )}
+          {(state.error || connectionError || state.status === "stopped") && (
+            <Alert className="mx-auto mt-3 max-w-3xl">
+              <AlertDescription>
+                {state.error ||
+                  (connectionError
+                    ? "连接中断，正在重连；任务仍在后台运行。"
+                    : "已停止。已经完成的文件操作不会回滚。")}
+              </AlertDescription>
+            </Alert>
+          )}
+          {waiting.length > 0 && (
+            <div className="px-4 pt-2">
               <Button
-                variant="ghost"
+                variant="outline"
                 size="sm"
-                onClick={() => showObservation()}
+                onClick={() =>
+                  useDetails.getState().show({
+                    conversationId: id,
+                    taskId: waiting[0].id,
+                    tab: "process",
+                  })
+                }
               >
-                {latest.nodes.length} 个智能体参与 ·{" "}
-                {latest.calls.filter((c) => isActive(c.status)).length}{" "}
-                次调用进行中 · 查看协作
+                {waiting.length} 个任务待回答
               </Button>
             </div>
           )}
-          <Thread
-            components={components}
-            readOnly={readOnly}
-            composerActions={
-              !readOnly ? (
-                <>
-                  <TaskInputs
-                    id={id}
-                    disabled={loading || state.status === "running"}
-                  />
-                  <ReasoningSettings
-                    id={id}
-                    value={reasoning}
-                    modelId={modelId}
-                    running={loading || state.status === "running"}
-                  />
-                </>
-              ) : undefined
-            }
-          />
-        </div>
-        <div
-          hidden={view !== "observation" || !active || filesOpen}
-          className="min-h-0 flex-1 overflow-auto"
-        >
-          {graph.connection === "connecting" && !graph.data.calls.length ? (
-            <LoadingObservation />
-          ) : graph.connection === "error" &&
-            !graph.data.calls.length ? null : (
-            <ObservationWorkspace
-              active={view === "observation" && active && !filesOpen}
-              live={graph.connection === "live"}
-              graph={graph.data}
-              readOnly={readOnly}
-              selection={selection}
-              onSelect={setSelection}
-            />
-          )}
-        </div>
-        {view === "observation" && filesOpen && (
-          <div className="p-6">
-            <p className="mb-3 text-sm text-muted-foreground">
-              正在预览调用中的文件。
-            </p>
-            <Button
-              variant="outline"
-              onClick={() => useFiles.getState().close()}
-            >
-              返回协作详情
-            </Button>
+          <div className="px-4 pt-2">
+            <FeedNotice {...graph} />
           </div>
-        )}
-      </div>
+          <div className="chat-conversation-view flex min-h-0 flex-1 flex-col">
+            <Thread
+              components={components}
+              readOnly={readOnly}
+              composerActions={
+                !readOnly ? (
+                  <>
+                    <TaskInputs
+                      id={id}
+                      disabled={loading || state.status === "running"}
+                    />
+                    <ReasoningSettings
+                      id={id}
+                      value={reasoning}
+                      modelId={modelId}
+                      running={loading || state.status === "running"}
+                    />
+                  </>
+                ) : undefined
+              }
+            />
+          </div>
+        </div>
+      </DetailsActionsProvider>
     </AssistantRuntimeProvider>
   );
 }

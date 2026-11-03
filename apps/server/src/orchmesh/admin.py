@@ -1,14 +1,25 @@
 """Administrator management. Execution and configuration keep their existing owners."""
 
 import uuid
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, or_, select
 
-from .storage import AgentDefinition, AgentVersion, Conversation, Skill, Task, User
+from .admin_tasks import (
+    TaskFilters,
+    TaskSessionPage,
+    chronological_tasks,
+    scoped_task_query,
+    search_pattern,
+    task_filters,
+    task_query,
+    task_session_page,
+    with_session_order,
+)
+from .storage import AgentDefinition, AgentVersion, Skill, Task, User
 
 FINISHED = ("completed", "failed", "stopped")
 
@@ -41,14 +52,6 @@ def deletion_block(task: Task, busy_roots: set[str]) -> str | None:
     if task.status not in FINISHED or task.root_id in busy_roots:
         return "任务及其子任务全部结束后才可删除；请先停止仍在执行或等待的任务。"
     return None
-
-
-def search_pattern(value: str) -> str:
-    return (
-        "%"
-        + value.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-        + "%"
-    )
 
 
 def router(auth, db, manager):
@@ -133,56 +136,37 @@ def router(auth, db, manager):
 
     @api.get("/tasks")
     async def tasks(
+        filters: Annotated[TaskFilters, Depends(task_filters)],
         offset: Annotated[int, Query(ge=0)] = 0,
-        status: str = "",
-        search: str = "",
-        period: Literal["", "1", "7", "30"] = "",
-        kind: Literal["", "root", "child"] = "",
-        worker: Literal["", "attached"] = "",
-        agent_id: str = "",
-        owner_id: uuid.UUID | None = None,
+        session_id: str = "",
+        legacy_session: bool | None = None,
+        conversation_id: str = "",
+        order: Literal["newest", "oldest"] = "newest",
     ) -> dict:
-        statement = (
-            select(Task, User.email, Conversation.title)
-            .outerjoin(User, Task.owner_id == User.id)
-            .outerjoin(Conversation, Task.conversation_id == Conversation.id)
-            .where(Task.admin_deleted_at.is_(None))
+        statement = scoped_task_query(
+            task_query(filters, list(manager.live)),
+            session_id=session_id,
+            legacy_session=legacy_session,
+            conversation_id=conversation_id,
         )
-        if owner_id:
-            statement = statement.where(Task.owner_id == owner_id)
-        if status:
-            statement = statement.where(Task.status == status)
-        if search.strip():
-            pattern = search_pattern(search)
-            statement = statement.where(
-                User.email.ilike(pattern, escape="\\")
-                | Task.id.ilike(pattern, escape="\\")
-                | Conversation.title.ilike(pattern, escape="\\")
-                | Task.prompt.ilike(pattern, escape="\\")
-                | Task.definition["name"].as_string().ilike(pattern, escape="\\")
-            )
-        if worker:
-            statement = statement.where(Task.id.in_(list(manager.live)))
-        if agent_id:
-            statement = statement.where(
-                Task.agent_id.in_([agent_id, "draft:" + agent_id])
-            )
-        if period:
-            since = (datetime.now(UTC) - timedelta(days=int(period))).isoformat()
-            statement = statement.where(Task.created_at >= since)
-        if kind:
-            statement = statement.where(
-                Task.parent_id.is_(None)
-                if kind == "root"
-                else Task.parent_id.is_not(None)
-            )
+        statement = with_session_order(
+            statement,
+            session_id=session_id,
+            legacy_session=legacy_session,
+            conversation_id=conversation_id,
+            owner_id=filters.owner_id,
+        )
         async with db.sessions() as session:
             total = await session.scalar(
                 select(func.count()).select_from(statement.subquery())
             )
             rows = (
                 await session.execute(
-                    statement.order_by(Task.created_at.desc(), Task.id)
+                    (
+                        chronological_tasks(statement)
+                        if order == "oldest"
+                        else statement.order_by(Task.created_at.desc(), Task.id)
+                    )
                     .offset(offset)
                     .limit(50)
                 )
@@ -190,7 +174,7 @@ def router(auth, db, manager):
             busy_roots = set(
                 await session.scalars(
                     select(Task.root_id).where(
-                        Task.root_id.in_([t.root_id for t, _, _ in rows]),
+                        Task.root_id.in_([row[0].root_id for row in rows]),
                         or_(
                             Task.status.not_in(FINISHED),
                             Task.id.in_(list(manager.live)),
@@ -204,6 +188,12 @@ def router(auth, db, manager):
                     {
                         "id": t.id,
                         "conversation_id": t.conversation_id,
+                        "owner_id": t.owner_id,
+                        "session_id": effective_id,
+                        "session_key": key,
+                        "legacy_session": legacy,
+                        "session_order": position,
+                        "prompt": t.prompt,
                         "name": t.definition.get("name", "智能体"),
                         "title": title
                         if not t.parent_id and title and title != "新对话"
@@ -217,9 +207,19 @@ def router(auth, db, manager):
                         "can_delete": deletion_block(t, busy_roots) is None,
                         "delete_block_reason": deletion_block(t, busy_roots),
                     }
-                    for t, email, title in rows
+                    for t, email, title, key, effective_id, legacy, position in rows
                 ],
             }
+
+    @api.get("/task-sessions")
+    async def task_sessions(
+        filters: Annotated[TaskFilters, Depends(task_filters)],
+        offset: Annotated[int, Query(ge=0)] = 0,
+    ) -> TaskSessionPage:
+        async with db.sessions() as session:
+            return await task_session_page(
+                session, task_query(filters, list(manager.live)), offset
+            )
 
     async def remove_tasks(identifiers: list[str]) -> DeletedTasks:
         identifiers = sorted(set(identifiers))

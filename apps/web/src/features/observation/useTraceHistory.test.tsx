@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, renderHook, waitFor } from "@testing-library/react";
+import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
 import { useTraceHistory } from "./useTraceHistory";
 import { platformRequest } from "@/lib/platform";
@@ -38,4 +38,30 @@ test("lazy history drains pagination and aborts on collapse", async () => {
   expect(signal?.aborted).toBe(true);
   hook.rerender({ expanded: new Set(["a"]) });
   expect(platformRequest).toHaveBeenCalledTimes(2);
+});
+
+test("manual retry can reread an unavailable terminal log instead of accepting its settled cache forever", async () => {
+  vi.mocked(platformRequest)
+    .mockResolvedValueOnce({
+      events: [],
+      next_after: -1,
+      has_more: false,
+      log_available: false,
+    })
+    .mockResolvedValueOnce({
+      events: [],
+      next_after: 8,
+      has_more: false,
+      log_available: true,
+    });
+  const hook = renderHook(() => useTraceHistory([call], new Set(["a"])));
+  await waitFor(() =>
+    expect(hook.result.current.histories.a?.available).toBe(false),
+  );
+  act(() => hook.result.current.retry());
+  await waitFor(() =>
+    expect(hook.result.current.histories.a?.available).toBe(true),
+  );
+  expect(platformRequest).toHaveBeenCalledTimes(2);
+  expect(hook.result.current.histories.a.after).toBe(8);
 });

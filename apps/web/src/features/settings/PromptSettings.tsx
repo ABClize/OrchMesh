@@ -10,7 +10,7 @@ import { platformRequest } from "@/lib/platform";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { Alert, AlertDescription } from "@/components/ui/alert";
-import { Skeleton } from "@/components/ui/skeleton";
+import { LoadingNotice } from "@/components/loading-notice";
 import {
   Card,
   CardHeader,
@@ -194,7 +194,9 @@ export function PromptSettings() {
             设置智能体的工作方式和回答要求。
           </p>
         </header>
-        {catalog.isPending && <Skeleton className="h-60" />}
+        {catalog.isPending && (
+          <LoadingNotice label="正在读取提示词…" className="min-h-16" />
+        )}
         {catalog.error && (
           <Alert variant="destructive">
             <AlertDescription>{catalog.error.message}</AlertDescription>

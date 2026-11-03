@@ -1,5 +1,6 @@
 // Adapted from shadcn-admin TasksTable and row actions; see components/data-table/README.md.
 import { useMemo, useState } from "react";
+import { LoadingNotice } from "@/components/loading-notice";
 import { cn } from "cn";
 import {
   flexRender,
@@ -9,19 +10,10 @@ import {
   type RowSelectionState,
   type VisibilityState,
 } from "@tanstack/react-table";
-import {
-  ChevronFirst,
-  ChevronLast,
-  ChevronLeft,
-  ChevronRight,
-  MoreHorizontal,
-  SlidersHorizontal,
-  Trash2,
-} from "lucide-react";
+import { MoreHorizontal, SlidersHorizontal, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Checkbox } from "@/components/ui/checkbox";
-import { Skeleton } from "@/components/ui/skeleton";
 import {
   Table,
   TableBody,
@@ -42,20 +34,24 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { DataTableBulkActions } from "@/components/data-table/bulk-actions";
 import { ListFilters, type Filters } from "./ListFilters";
+import { AdminPagination } from "./AdminPagination";
 import type { Row } from "./types";
 
-export type ListSection = "users" | "tasks" | "agents";
+export type ListSection = "users" | "agents";
 export type ListPage = { total: number; items: Row[] };
 const emptyRows: Row[] = [];
-const statuses: Record<string, string> = {
-  queued: "排队中",
-  running: "执行中",
-  waiting: "等待中",
-  completed: "已完成",
-  failed: "失败",
-  stopped: "已停止",
-};
-
+function LoadingRow({ columns }: { columns: number }) {
+  return (
+    <TableRow>
+      <TableCell
+        colSpan={columns}
+        className="h-16 text-center text-muted-foreground"
+      >
+        <LoadingNotice />
+      </TableCell>
+    </TableRow>
+  );
+}
 export function AdminDataTable({
   section,
   page,
@@ -66,7 +62,6 @@ export function AdminDataTable({
   onOffset,
   onFilters,
   onOpen,
-  onTasks,
   onAgents,
   onDelete,
 }: {
@@ -78,16 +73,20 @@ export function AdminDataTable({
   filters: Filters;
   onOffset: (offset: number) => void;
   onFilters: (filters: Filters) => void;
-  onOpen: (row: Row) => void;
-  onTasks: (row: Row) => void;
+  onOpen?: (row: Row, returnFocus?: HTMLElement) => void;
   onAgents: (row: Row) => void;
   onDelete: (rows: Row[], clear: () => void, returnFocus?: HTMLElement) => void;
 }) {
+  const [selecting, setSelecting] = useState(false);
+  const showSelection = selecting;
   const scope = JSON.stringify({ offset, filters });
   const [selection, setSelection] = useState<{
     scope: string;
     rows: RowSelectionState;
   }>({ scope, rows: {} });
+  // Advance the remembered scope as well as clearing its visible selection;
+  // returning to an earlier page/filter must not resurrect hidden checkboxes.
+  if (selection.scope !== scope) setSelection({ scope, rows: {} });
   const rowSelection = selection.scope === scope ? selection.rows : {};
   const [columnVisibility, setColumnVisibility] = useState<VisibilityState>({});
   const labels = {
@@ -95,10 +94,10 @@ export function AdminDataTable({
     owner: section === "users" ? "角色" : "所属用户",
     status: "状态",
   };
-  const entityName = section === "agents" ? "智能体" : "主任务";
+  const entityName = "智能体";
   const columns = useMemo<ColumnDef<Row>[]>(
     () => [
-      ...(section !== "users"
+      ...(section !== "users" && showSelection
         ? [
             {
               id: "select",
@@ -123,7 +122,7 @@ export function AdminDataTable({
               cell: ({ row }) => (
                 <Checkbox
                   className="mx-auto"
-                  aria-label={`选择${section === "agents" ? "智能体" : "任务"} ${row.id.slice(0, 8)}`}
+                  aria-label={`选择智能体 ${row.id.slice(0, 8)}`}
                   title={row.original.delete_block_reason ?? undefined}
                   disabled={!row.getCanSelect()}
                   checked={row.getCanSelect() && row.getIsSelected()}
@@ -137,38 +136,27 @@ export function AdminDataTable({
         : []),
       {
         id: "name",
-        accessorFn: (row) => row.name || row.title || row.email,
+        accessorFn: (row) => row.name || row.email,
         header: section === "users" ? "账户" : "名称",
         size: 440,
         enableHiding: false,
         cell: ({ row: { original: row } }) => (
           <div className="flex min-w-0 flex-col gap-1">
-            {section === "users" ? (
-              row.email
+            {section === "users" || !onOpen ? (
+              <span className="line-clamp-2 break-words">
+                {section === "users" ? row.email : row.name}
+              </span>
             ) : (
               <Button
                 variant="link"
+                data-admin-focus={`agent:${row.id}`}
                 className="h-auto max-w-full whitespace-normal p-0 text-center"
-                onClick={() => onOpen(row)}
+                onClick={(event) => onOpen(row, event.currentTarget)}
               >
-                <span
-                  className="line-clamp-2 break-words"
-                  title={
-                    section === "agents" ? row.name : row.title || row.name
-                  }
-                >
-                  {section === "agents" ? row.name : row.title || row.name}
+                <span className="line-clamp-2 break-words" title={row.name}>
+                  {row.name}
                 </span>
               </Button>
-            )}
-            {section === "tasks" && (
-              <p className="text-xs text-muted-foreground">
-                {row.name} ·{" "}
-                {row.created_at
-                  ? new Date(row.created_at).toLocaleString()
-                  : ""}{" "}
-                · {row.id.slice(0, 8)}
-              </p>
             )}
           </div>
         ),
@@ -195,13 +183,23 @@ export function AdminDataTable({
         size: 110,
         cell: ({ row: { original: row } }) => (
           <Badge
-            variant={row.status === "failed" ? "destructive" : "secondary"}
+            variant={
+              section === "users"
+                ? row.is_active
+                  ? "success"
+                  : "secondary"
+                : row.status === "已发布"
+                  ? "success"
+                  : row.status === "草稿"
+                    ? "info"
+                    : "secondary"
+            }
           >
             {section === "users"
               ? row.is_active
                 ? "已启用"
                 : "已停用"
-              : (statuses[row.status ?? ""] ?? row.status)}
+              : row.status}
           </Badge>
         ),
       },
@@ -223,18 +221,9 @@ export function AdminDataTable({
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="w-44">
               <DropdownMenuGroup>
-                {section !== "users" && (
+                {section === "agents" && onOpen && (
                   <DropdownMenuItem onSelect={() => onOpen(row)}>
-                    {section === "tasks"
-                      ? "查看详情"
-                      : row.status === "已删除"
-                        ? "查看智能体"
-                        : "编辑智能体"}
-                  </DropdownMenuItem>
-                )}
-                {section !== "tasks" && (
-                  <DropdownMenuItem onSelect={() => onTasks(row)}>
-                    查看任务
+                    {row.status === "已删除" ? "查看智能体" : "编辑智能体"}
                   </DropdownMenuItem>
                 )}
                 {section === "users" && (
@@ -243,22 +232,6 @@ export function AdminDataTable({
                   </DropdownMenuItem>
                 )}
               </DropdownMenuGroup>
-              {section === "tasks" && (
-                <>
-                  <DropdownMenuSeparator />
-                  <DropdownMenuGroup>
-                    <DropdownMenuItem
-                      variant="destructive"
-                      disabled={!row.can_delete}
-                      title={row.delete_block_reason ?? undefined}
-                      onSelect={() => onDelete([row], () => {})}
-                    >
-                      <Trash2 />
-                      {row.parent_id ? "随主任务删除" : "删除任务"}
-                    </DropdownMenuItem>
-                  </DropdownMenuGroup>
-                </>
-              )}
               {section === "agents" && row.status !== "已删除" && (
                 <>
                   <DropdownMenuSeparator />
@@ -278,7 +251,7 @@ export function AdminDataTable({
         ),
       },
     ],
-    [section, entityName, onOpen, onTasks, onAgents, onDelete],
+    [section, entityName, onOpen, onAgents, onDelete, showSelection],
   );
   // TanStack Table v8 exposes a mutable table instance; keep its own state model.
   const table = useReactTable({
@@ -315,6 +288,18 @@ export function AdminDataTable({
   return (
     <div className="flex flex-col gap-4">
       <ListFilters section={section} value={filters} onChange={onFilters}>
+        {section === "agents" && (
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => {
+              table.resetRowSelection();
+              setSelecting(!selecting);
+            }}
+          >
+            {selecting ? "取消多选" : "多选"}
+          </Button>
+        )}
         <DropdownMenu modal={false}>
           <DropdownMenuTrigger asChild>
             <Button variant="outline" size="sm">
@@ -360,7 +345,7 @@ export function AdminDataTable({
         </Button>
       </DataTableBulkActions>
       <div className="overflow-hidden rounded-xl border">
-        <Table className="min-w-[48rem] table-fixed">
+        <Table className="min-w-[48rem] table-fixed" aria-busy={pending}>
           <TableHeader>
             {table.getHeaderGroups().map((group) => (
               <TableRow key={group.id}>
@@ -386,16 +371,7 @@ export function AdminDataTable({
           </TableHeader>
           <TableBody>
             {pending ? (
-              Array.from({ length: 4 }, (_, i) => (
-                <TableRow key={i}>
-                  <TableCell
-                    colSpan={table.getVisibleLeafColumns().length}
-                    className="p-4"
-                  >
-                    <Skeleton className="h-12 w-full" />
-                  </TableCell>
-                </TableRow>
-              ))
+              <LoadingRow columns={table.getVisibleLeafColumns().length} />
             ) : table.getRowModel().rows.length ? (
               table.getRowModel().rows.map((row) => (
                 <TableRow
@@ -435,54 +411,14 @@ export function AdminDataTable({
           </TableBody>
         </Table>
       </div>
-      <div className="flex flex-wrap items-center justify-between gap-3 text-sm text-muted-foreground">
-        <span>
-          {pending
-            ? "正在查询…"
-            : failed
-              ? "查询失败"
-              : `第 ${offset / 50 + 1}/${table.getPageCount()} 页 · ${page?.total ? offset + 1 : 0}–${offset + (page?.items.length ?? 0)} 条，共 ${page?.total ?? 0} 条`}
-        </span>
-        <div className="flex items-center gap-2">
-          <span className="mr-2">每页 50 条</span>
-          <Button
-            variant="outline"
-            size="icon-sm"
-            aria-label="第一页"
-            disabled={pending || !table.getCanPreviousPage()}
-            onClick={() => table.firstPage()}
-          >
-            <ChevronFirst />
-          </Button>
-          <Button
-            variant="outline"
-            size="icon-sm"
-            aria-label="上一页"
-            disabled={pending || !table.getCanPreviousPage()}
-            onClick={() => table.previousPage()}
-          >
-            <ChevronLeft />
-          </Button>
-          <Button
-            variant="outline"
-            size="icon-sm"
-            aria-label="下一页"
-            disabled={pending || !table.getCanNextPage()}
-            onClick={() => table.nextPage()}
-          >
-            <ChevronRight />
-          </Button>
-          <Button
-            variant="outline"
-            size="icon-sm"
-            aria-label="最后一页"
-            disabled={pending || !table.getCanNextPage()}
-            onClick={() => table.lastPage()}
-          >
-            <ChevronLast />
-          </Button>
-        </div>
-      </div>
+      <AdminPagination
+        total={page?.total ?? 0}
+        count={page?.items.length ?? 0}
+        offset={offset}
+        pending={pending}
+        failed={failed}
+        onOffset={onOffset}
+      />
     </div>
   );
 }

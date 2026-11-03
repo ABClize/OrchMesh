@@ -1,7 +1,7 @@
 import { useState } from "react";
 import type { ToolCallMessagePartComponent } from "@assistant-ui/react";
 import { Button } from "@/components/ui/button-clean";
-import { deliveredFiles, downloadFile, useFiles } from "./files";
+import { deliveredFiles, downloadFile } from "./files";
 
 export const Delivery: ToolCallMessagePartComponent = ({
   result,
@@ -35,13 +35,9 @@ export function DeliveryFiles({
       </p>
       {files.map((file) => (
         <div key={file.path} className="flex flex-wrap items-center gap-2 py-2">
-          <Button
-            variant="ghost"
-            className="min-w-0 max-w-full truncate"
-            onClick={() => useFiles.getState().show(file.path)}
-          >
+          <span className="min-w-0 max-w-full truncate" title={file.name}>
             {file.name}
-          </Button>
+          </span>
           {file.size !== undefined && (
             <span className="text-xs text-muted-foreground">
               {Math.ceil(file.size / 1024)} KB
@@ -73,7 +69,7 @@ export function DeliveryFiles({
         </div>
       ))}
       <p className="text-xs text-muted-foreground">
-        已交付的文件可预览或下载。
+        已交付的文件可下载到本地。
       </p>
       {(error || (isError && !files.length)) && (
         <p role="alert">

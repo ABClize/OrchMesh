@@ -1913,6 +1913,76 @@
         }
       }
     },
+    "/api/tasks/{task_id}/session-history": {
+      "get": {
+        "tags": [
+          "Observation"
+        ],
+        "summary": "Session History",
+        "operationId": "session_history_api_tasks__task_id__session_history_get",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "task_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Task Id"
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": -1,
+              "default": -1,
+              "title": "After"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 500,
+              "minimum": 1,
+              "default": 100,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionTrace"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/tasks/{task_id}/events": {
       "get": {
         "tags": [
@@ -2146,6 +2216,56 @@
             }
           },
           {
+            "name": "session_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "",
+              "title": "Session Id"
+            }
+          },
+          {
+            "name": "legacy_session",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Legacy Session"
+            }
+          },
+          {
+            "name": "conversation_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "",
+              "title": "Conversation Id"
+            }
+          },
+          {
+            "name": "order",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "newest",
+                "oldest"
+              ],
+              "type": "string",
+              "default": "newest",
+              "title": "Order"
+            }
+          },
+          {
             "name": "status",
             "in": "query",
             "required": false,
@@ -2247,6 +2367,147 @@
                   "type": "object",
                   "additionalProperties": true,
                   "title": "Response Tasks Api Admin Tasks Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/task-sessions": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Task Sessions",
+        "operationId": "task_sessions_api_admin_task_sessions_get",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "Offset"
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "",
+              "title": "Status"
+            }
+          },
+          {
+            "name": "search",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "",
+              "title": "Search"
+            }
+          },
+          {
+            "name": "period",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "",
+                "1",
+                "7",
+                "30"
+              ],
+              "type": "string",
+              "default": "",
+              "title": "Period"
+            }
+          },
+          {
+            "name": "kind",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "",
+                "root",
+                "child"
+              ],
+              "type": "string",
+              "default": "",
+              "title": "Kind"
+            }
+          },
+          {
+            "name": "worker",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "",
+                "attached"
+              ],
+              "type": "string",
+              "default": "",
+              "title": "Worker"
+            }
+          },
+          {
+            "name": "agent_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "",
+              "title": "Agent Id"
+            }
+          },
+          {
+            "name": "owner_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Owner Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskSessionPage"
                 }
               }
             }
@@ -2851,6 +3112,23 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/ConversationFork"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
         "responses": {
           "201": {
             "description": "Successful Response",
@@ -3555,6 +3833,25 @@
         "type": "object",
         "title": "ConversationCreate"
       },
+      "ConversationFork": {
+        "properties": {
+          "source_task_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 64
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Task Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "ConversationFork"
+      },
       "ConversationRead": {
         "properties": {
           "id": {
@@ -3611,6 +3908,22 @@
           "archived": {
             "type": "boolean",
             "title": "Archived"
+          },
+          "read_only": {
+            "type": "boolean",
+            "title": "Read Only",
+            "default": false
+          },
+          "history_notice": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "History Notice"
           },
           "created_at": {
             "type": "string",
@@ -4280,6 +4593,203 @@
         ],
         "title": "RunRead"
       },
+      "SessionTrace": {
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "title": "Session Id"
+          },
+          "legacy": {
+            "type": "boolean",
+            "title": "Legacy"
+          },
+          "conversation_id": {
+            "type": "string",
+            "title": "Conversation Id"
+          },
+          "events": {
+            "items": {
+              "$ref": "#/components/schemas/SessionTraceEvent"
+            },
+            "type": "array",
+            "title": "Events"
+          },
+          "tasks": {
+            "items": {
+              "$ref": "#/components/schemas/SessionTraceTask"
+            },
+            "type": "array",
+            "title": "Tasks"
+          },
+          "next_after": {
+            "type": "integer",
+            "title": "Next After"
+          },
+          "has_more": {
+            "type": "boolean",
+            "title": "Has More"
+          },
+          "available": {
+            "type": "boolean",
+            "title": "Available"
+          }
+        },
+        "type": "object",
+        "required": [
+          "session_id",
+          "legacy",
+          "conversation_id",
+          "events",
+          "tasks",
+          "next_after",
+          "has_more",
+          "available"
+        ],
+        "title": "SessionTrace"
+      },
+      "SessionTraceEvent": {
+        "properties": {
+          "seq": {
+            "type": "integer",
+            "title": "Seq"
+          },
+          "type": {
+            "type": "string",
+            "title": "Type"
+          },
+          "time": {
+            "type": "integer",
+            "title": "Time"
+          },
+          "data": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Data"
+          },
+          "task_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Id"
+          },
+          "ownership": {
+            "type": "string",
+            "enum": [
+              "task",
+              "inherited",
+              "maintenance",
+              "unmapped"
+            ],
+            "title": "Ownership"
+          }
+        },
+        "type": "object",
+        "required": [
+          "seq",
+          "type",
+          "time",
+          "data",
+          "task_id",
+          "ownership"
+        ],
+        "title": "SessionTraceEvent"
+      },
+      "SessionTraceTask": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "ordinal": {
+            "type": "integer",
+            "title": "Ordinal"
+          },
+          "prompt": {
+            "type": "string",
+            "title": "Prompt"
+          },
+          "management_hidden": {
+            "type": "boolean",
+            "title": "Management Hidden"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "start_seq": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start Seq"
+          },
+          "end_seq": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "End Seq"
+          },
+          "parent_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parent Id"
+          },
+          "root_id": {
+            "type": "string",
+            "title": "Root Id"
+          },
+          "created_at": {
+            "type": "string",
+            "title": "Created At"
+          },
+          "finished_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finished At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "ordinal",
+          "prompt",
+          "management_hidden",
+          "status",
+          "start_seq",
+          "end_seq",
+          "parent_id",
+          "root_id",
+          "created_at",
+          "finished_at"
+        ],
+        "title": "SessionTraceTask"
+      },
       "SkillBinding": {
         "properties": {
           "id": {
@@ -4349,6 +4859,17 @@
             "type": "boolean",
             "title": "Read Only",
             "default": false
+          },
+          "history_notice": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "History Notice"
           },
           "activity": {
             "anyOf": [
@@ -4451,6 +4972,21 @@
           "conversation_id": {
             "type": "string",
             "title": "Conversation Id"
+          },
+          "session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Id"
+          },
+          "session_legacy": {
+            "type": "boolean",
+            "title": "Session Legacy"
           },
           "agent_id": {
             "anyOf": [
@@ -4566,6 +5102,8 @@
           "root_id",
           "parent_id",
           "conversation_id",
+          "session_id",
+          "session_legacy",
           "agent_id",
           "version_id",
           "name",
@@ -4608,6 +5146,21 @@
           "conversation_id": {
             "type": "string",
             "title": "Conversation Id"
+          },
+          "session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Id"
+          },
+          "session_legacy": {
+            "type": "boolean",
+            "title": "Session Legacy"
           },
           "agent_id": {
             "anyOf": [
@@ -4692,6 +5245,8 @@
           "root_id",
           "parent_id",
           "conversation_id",
+          "session_id",
+          "session_legacy",
           "agent_id",
           "version_id",
           "name",
@@ -4705,6 +5260,125 @@
           "revision"
         ],
         "title": "TaskNode"
+      },
+      "TaskSessionPage": {
+        "properties": {
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          },
+          "task_total": {
+            "type": "integer",
+            "title": "Task Total"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/TaskSessionRead"
+            },
+            "type": "array",
+            "title": "Items"
+          }
+        },
+        "type": "object",
+        "required": [
+          "total",
+          "task_total",
+          "items"
+        ],
+        "title": "TaskSessionPage"
+      },
+      "TaskSessionRead": {
+        "properties": {
+          "key": {
+            "type": "string",
+            "title": "Key"
+          },
+          "anchor_task_id": {
+            "type": "string",
+            "title": "Anchor Task Id"
+          },
+          "session_id": {
+            "type": "string",
+            "title": "Session Id"
+          },
+          "legacy": {
+            "type": "boolean",
+            "title": "Legacy"
+          },
+          "owner_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Owner Id"
+          },
+          "owner": {
+            "type": "string",
+            "title": "Owner"
+          },
+          "conversation_id": {
+            "type": "string",
+            "title": "Conversation Id"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "root",
+              "child"
+            ],
+            "title": "Kind"
+          },
+          "parent_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parent Id"
+          },
+          "task_count": {
+            "type": "integer",
+            "title": "Task Count"
+          },
+          "statuses": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "Statuses"
+          },
+          "first_at": {
+            "type": "string",
+            "title": "First At"
+          },
+          "last_at": {
+            "type": "string",
+            "title": "Last At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "key",
+          "anchor_task_id",
+          "session_id",
+          "legacy",
+          "owner_id",
+          "owner",
+          "conversation_id",
+          "title",
+          "kind",
+          "parent_id",
+          "task_count",
+          "statuses",
+          "first_at",
+          "last_at"
+        ],
+        "title": "TaskSessionRead"
       },
       "Token": {
         "properties": {

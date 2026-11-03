@@ -14,6 +14,8 @@ const buttonVariants = cva(
           "rounded-full border-input bg-input-surface hover:bg-muted hover:text-foreground aria-expanded:bg-muted aria-expanded:text-foreground",
         secondary:
           "bg-secondary text-secondary-foreground hover:bg-[color-mix(in_oklch,var(--secondary),var(--foreground)_5%)] aria-expanded:bg-secondary aria-expanded:text-secondary-foreground",
+        selected:
+          "bg-selection text-selection-foreground hover:bg-selection/80 aria-expanded:bg-selection aria-expanded:text-selection-foreground",
         ghost:
           "hover:bg-muted hover:text-foreground aria-expanded:bg-muted aria-expanded:text-foreground dark:hover:bg-muted/50",
         destructive:

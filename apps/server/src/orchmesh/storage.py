@@ -41,6 +41,10 @@ class Conversation(Base):
     archived: Mapped[bool] = mapped_column(default=False)
     legacy: Mapped[bool] = mapped_column(default=False)
     legacy_messages: Mapped[list] = mapped_column(JSON, default=list)
+    # DSH owns native history. SQL stores only its identity and immutable fork binding.
+    session_id: Mapped[str | None] = mapped_column(String(64), unique=True)
+    session_fork: Mapped[dict | None] = mapped_column(JSON)
+    history_notice: Mapped[str | None] = mapped_column(Text)
     agent_id: Mapped[str | None] = mapped_column(String(64))
     creator: Mapped[bool] = mapped_column(default=False)
 
@@ -131,6 +135,10 @@ class Task(Base):
     owner_id: Mapped[uuid.UUID] = mapped_column(index=True)
     request_id: Mapped[str] = mapped_column(String(128))
     conversation_id: Mapped[str] = mapped_column(String(128), index=True)
+    # NULL identifies the pre-native, task-local Session layout; never backfill it.
+    session_id: Mapped[str | None] = mapped_column(String(64), index=True)
+    session_start_seq: Mapped[int | None] = mapped_column()
+    session_end_seq: Mapped[int | None] = mapped_column()
     root_id: Mapped[str] = mapped_column(String(64), index=True)
     parent_id: Mapped[str | None] = mapped_column(String(64), index=True)
     agent_id: Mapped[str | None] = mapped_column(String(64))

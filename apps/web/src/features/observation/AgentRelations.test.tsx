@@ -1,6 +1,12 @@
 // @vitest-environment jsdom
-import { afterEach, expect, test, vi } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@testing-library/react";
 import { AgentRelations } from "./AgentRelations";
 import type { AgentGraph } from "./model";
 vi.mock("@/components/ui/button-clean", () => ({
@@ -18,7 +24,11 @@ vi.mock("@/components/ui/button-clean", () => ({
     </button>
   ),
 }));
-afterEach(cleanup);
+beforeEach(() => vi.stubGlobal("matchMedia", () => ({ matches: true })));
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
 const graph: AgentGraph = {
   nodes: ["A", "B", "独立"].map((id) => ({
     id,
@@ -58,13 +68,13 @@ test("cycles, self calls and isolated agents remain finite and direction buttons
     />,
   );
   expect(screen.getAllByRole("region")).toHaveLength(1);
-  expect(screen.getAllByRole("button", { name: /，2 次调用，/ })).toHaveLength(
+  expect(screen.getAllByRole("button", { name: /，2 个任务，/ })).toHaveLength(
     3,
   );
   expect(screen.getAllByText("唯一详情")).toHaveLength(1);
-  expect(screen.getByText("自调用 · 2 次调用")).toBeTruthy();
+  expect(screen.getByText("自身任务 · 2 次")).toBeTruthy();
   fireEvent.click(
-    screen.getByRole("button", { name: "查看 B 调用 A 的 2 次调用" }),
+    screen.getByRole("button", { name: "查看 B 交给 A 的 2 个任务" }),
   );
   expect(onSelect).toHaveBeenCalledWith("edge", "B-A");
 });
@@ -85,6 +95,8 @@ test("waiting dependencies do not animate as actively executing", () => {
     root_id: "task",
     parent_id: null,
     conversation_id: "c",
+    session_id: "session",
+    session_legacy: false,
     agent_id: null,
     version_id: null,
     name: "A",
@@ -113,4 +125,114 @@ test("waiting dependencies do not animate as actively executing", () => {
     />,
   );
   expect(container.querySelectorAll('[data-running="true"]')).toHaveLength(3);
+});
+
+test("real agent identity colors stay stable across reordering, renaming and new agents", () => {
+  const onSelect = vi.fn();
+  const { container, rerender } = render(
+    <AgentRelations graph={graph} selected={null} onSelect={onSelect} />,
+  );
+  const first = screen.getByRole("button", { name: /^A，/ });
+  const second = screen.getByRole("button", { name: /^B，/ });
+  const colorA = first.style.getPropertyValue("--agent-color");
+  const colorB = second.style.getPropertyValue("--agent-color");
+  expect(colorA).toMatch(/^var\(--chart-[1-5]\)$/);
+  expect(colorA).not.toBe(colorB);
+  const legend = screen.getByRole("list", { name: "智能体颜色" });
+  expect(within(legend).getByText("A")).toBeTruthy();
+  expect(within(legend).getByText("B")).toBeTruthy();
+  expect(
+    screen.getByText("箭头指向接收任务的智能体，连线与接收方同色。"),
+  ).toBeTruthy();
+  const line = container.querySelector(
+    '[data-edge-id="A-B"] .relationship-line',
+  )!;
+  expect(line.getAttribute("style")).toContain(colorB);
+  const marker = line.getAttribute("marker-end")!.slice(5, -1);
+  expect(
+    document
+      .getElementById(marker)!
+      .querySelector("path")!
+      .getAttribute("fill"),
+  ).toBe(colorB);
+  rerender(
+    <AgentRelations
+      graph={{
+        ...graph,
+        nodes: [
+          { ...graph.nodes[0], id: "new-agent", name: "新成员" },
+          ...graph.nodes
+            .toReversed()
+            .map((node) =>
+              node.id === "A" ? { ...node, name: "改名后的智能体" } : node,
+            ),
+        ],
+      }}
+      selected="A"
+      onSelect={onSelect}
+    />,
+  );
+  const renamed = screen.getByRole("button", { name: /^改名后的智能体，/ });
+  expect(renamed.style.getPropertyValue("--agent-color")).toBe(colorA);
+  expect(
+    screen
+      .getByRole("button", { name: /^B，/ })
+      .style.getPropertyValue("--agent-color"),
+  ).toBe(colorB);
+  fireEvent.click(renamed);
+  expect(onSelect).toHaveBeenCalledWith("node", "A");
+});
+
+test("status markers retain actual running, waiting, failed and completed counts independently of identity", () => {
+  const statuses = [
+    ["executing", "running"],
+    ["waiting_user", "waiting"],
+    ["failed", "failed"],
+    ["completed", "completed"],
+  ];
+  const nodes = statuses.map(([activity], index) => ({
+    ...graph.nodes[0],
+    id: `agent-${index}`,
+    name: `成员${index}`,
+    activity_counts: { [activity]: 2 },
+  }));
+  const { rerender } = render(
+    <AgentRelations
+      graph={{ calls: [], edges: [], nodes }}
+      selected={null}
+      onSelect={vi.fn()}
+    />,
+  );
+  const first = screen.getByRole("button", { name: /^成员0，/ });
+  const identity = first.style.getPropertyValue("--agent-color");
+  statuses.forEach(([, tone], index) => {
+    const node = screen.getByRole("button", {
+      name: new RegExp(`^成员${index}，`),
+    });
+    expect(
+      node.querySelector(".observation-status")!.getAttribute("data-tone"),
+    ).toBe(tone);
+  });
+  rerender(
+    <AgentRelations
+      graph={{
+        calls: [],
+        edges: [],
+        nodes: nodes.map((node, index) =>
+          index === 0
+            ? { ...node, activity_counts: { failed: 1, executing: 1 } }
+            : node,
+        ),
+      }}
+      selected={null}
+      onSelect={vi.fn()}
+    />,
+  );
+  const mixed = screen.getByRole("button", { name: /^成员0，/ });
+  expect(mixed.style.getPropertyValue("--agent-color")).toBe(identity);
+  expect(mixed.textContent).toContain("1 失败");
+  expect(mixed.textContent).toContain("1 执行中");
+  expect(
+    mixed.querySelector(".observation-status")!.getAttribute("data-tone"),
+  ).toBe("failed");
 });

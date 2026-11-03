@@ -10,7 +10,7 @@ import {
   CardFooter,
 } from "@/components/ui/card";
 import { Alert, AlertDescription } from "@/components/ui/alert";
-import { Skeleton } from "@/components/ui/skeleton";
+import { LoadingNotice } from "@/components/loading-notice";
 import { platformRequest as request } from "@/lib/platform";
 import { ModelEditor } from "./ModelEditor";
 import { effortNames, type Profile, type Catalog } from "./types";
@@ -30,7 +30,8 @@ export function ModelSettings() {
   const [notice, setNotice] = useState("");
   const catalog = useQuery({
     queryKey: ["model-settings"],
-    queryFn: async () => (await request("/settings/models")) as Catalog,
+    queryFn: ({ signal }) =>
+      request<Catalog>("/settings/models", "GET", undefined, signal),
   });
   const fresh = () => ({
     key: crypto.randomUUID(),
@@ -71,7 +72,9 @@ export function ModelSettings() {
             <AlertDescription>{notice}</AlertDescription>
           </Alert>
         )}
-        {catalog.isPending && <Skeleton className="h-40 w-full" />}
+        {catalog.isPending && (
+          <LoadingNotice label="正在读取模型…" className="min-h-16" />
+        )}
         {catalog.error && (
           <Alert variant="destructive">
             <AlertDescription>

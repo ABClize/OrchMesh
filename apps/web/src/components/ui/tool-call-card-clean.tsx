@@ -121,10 +121,10 @@ export function ToolCallCard({
 
   const announce =
     status === "running"
-      ? `${name} running`
+      ? `${name}：正在执行`
       : status === "success"
-        ? `${name} finished`
-        : `${name} failed${error ? `: ${error}` : ""}`;
+        ? `${name}：已完成`
+        : `${name}：失败${error ? `：${error}` : ""}`;
 
   return (
     <div
@@ -175,7 +175,7 @@ export function ToolCallCard({
           {status === "error" && <ErrorIcon />}
           <span className="ui-tcc__time">
             {status === "error"
-              ? "Failed"
+              ? "失败"
               : ms != null
                 ? formatMs(ms, status === "running")
                 : null}
@@ -190,9 +190,7 @@ export function ToolCallCard({
             {status === "error" && (
               <div className="ui-tcc__error">
                 <ErrorIcon />
-                <p className="ui-tcc__error-text">
-                  {error ?? "The tool call failed."}
-                </p>
+                <p className="ui-tcc__error-text">{error ?? "操作失败。"}</p>
                 {onRetry && (
                   <button
                     type="button"
@@ -203,28 +201,32 @@ export function ToolCallCard({
                       <path d="M2.75 8a5.25 5.25 0 1 0 1.6-3.77" />
                       <path d="M2.5 2.5v2.75h2.75" />
                     </svg>
-                    Retry
+                    重试
                   </button>
                 )}
               </div>
             )}
             {args !== undefined && (
-              <CodeSection label="Arguments" value={args} cap={maxCodeHeight} />
+              <CodeSection label="执行内容" value={args} cap={maxCodeHeight} />
             )}
             {result !== undefined ? (
-              <CodeSection label="Result" value={result} cap={maxCodeHeight} />
+              <CodeSection
+                label="执行结果"
+                value={result}
+                cap={maxCodeHeight}
+              />
             ) : status === "running" ? (
               <div className="ui-tcc__section">
                 <div className="ui-tcc__section-head">
-                  <span className="ui-tcc__label">Result</span>
+                  <span className="ui-tcc__label">执行结果</span>
                 </div>
-                <p className="ui-tcc__pending">Waiting for result…</p>
+                <p className="ui-tcc__pending">等待执行结果…</p>
               </div>
             ) : null}
             {args === undefined &&
               result === undefined &&
               status === "success" && (
-                <p className="ui-tcc__pending">No arguments or result.</p>
+                <p className="ui-tcc__pending">没有执行内容或结果。</p>
               )}
           </div>
         </div>
@@ -238,7 +240,7 @@ export function ToolCallCard({
 export function ToolCallGroup({
   children,
   label,
-  runningLabel = "Using tools…",
+  runningLabel = "正在执行…",
   duration,
   defaultOpen = false,
   open: openProp,
@@ -264,7 +266,7 @@ export function ToolCallGroup({
       : null;
   const ms = running ? measured : (duration ?? sum ?? measured);
 
-  const count = `Used ${calls.length} ${calls.length === 1 ? "tool" : "tools"}`;
+  const count = `${calls.length} 项操作`;
   const title = running ? runningLabel : (label ?? count);
   const icons = calls.slice(-3);
 
@@ -280,7 +282,7 @@ export function ToolCallGroup({
       <span className="ui-tcc-sr" role="status" aria-live="polite">
         {running
           ? runningLabel
-          : `${count}${failed ? `, ${failed} failed` : ""}`}
+          : `${count}${failed ? `，${failed} 项失败` : ""}`}
       </span>
 
       <button
@@ -315,7 +317,7 @@ export function ToolCallGroup({
             {title}
           </span>
           {!running && failed > 0 && (
-            <span className="ui-tcc-group__failed">· {failed} failed</span>
+            <span className="ui-tcc-group__failed">· {failed} 项失败</span>
           )}
           {ms != null && (
             <span className="ui-tcc-group__time">
@@ -386,7 +388,7 @@ function CodeSection({
           aria-expanded={full}
           onClick={() => setFull(!full)}
         >
-          {full ? "Show less" : "Show all"}
+          {full ? "收起" : "展开全部"}
         </button>
       )}
     </div>
@@ -406,8 +408,8 @@ function CopyButton({ text, label }: { text: string; label: string }) {
       type="button"
       className="ui-tcc__copy"
       data-copied={copied || undefined}
-      aria-label={copied ? "Copied" : `Copy ${label}`}
-      title={copied ? "Copied" : `Copy ${label}`}
+      aria-label={copied ? "已复制" : `复制${label}`}
+      title={copied ? "已复制" : `复制${label}`}
       onClick={() => copyText(text).then((ok) => ok && setCopied(true))}
     >
       <svg className="ui-tcc__copy-icon" viewBox="0 0 16 16" aria-hidden="true">
@@ -581,8 +583,8 @@ const css = /* css */ `
   --ui-tcc-wash-big: rgba(0, 0, 0, 0.015);
   /* The code panel: a 2% black frame, kept opaque so the fade of capped blocks can end on it */
   --ui-tcc-code: #fafafa;
-  --ui-tcc-accent: rgba(0, 96, 226, 0.765);
-  --ui-tcc-red: #d93a2b;
+  --ui-tcc-accent: var(--info);
+  --ui-tcc-red: var(--destructive);
   --ui-tcc-red-bg: rgba(217, 58, 43, 0.04);
   --ui-tcc-red-line: rgba(217, 58, 43, 0.14);
   --ui-tcc-key: rgba(0, 0, 0, 0.88);
@@ -710,16 +712,17 @@ const css = /* css */ `
   animation: ui-tcc-in 360ms var(--ui-tcc-ease) both;
 }
 .ui-tcc[data-status="error"] .ui-tcc__status { color: var(--ui-tcc-red); font-weight: 500; }
+.ui-tcc[data-status="success"] .ui-tcc__status { color: var(--success); }
 .ui-tcc__status > svg { width: 14px; height: 14px; flex: none; fill: none; stroke-linecap: round; stroke-linejoin: round; }
 .ui-tcc__spinner circle { stroke: var(--ui-tcc-line); stroke-width: 1.6; }
 .ui-tcc__spinner path { stroke: var(--ui-tcc-accent); stroke-width: 1.6; }
 .ui-tcc__spinner { animation: ui-tcc-spin 800ms linear infinite; }
-/* Done: a solid blue dot whose white check draws itself */
+/* Completion uses the shared success color; running keeps the info accent. */
 .ui-tcc__ok { animation: ui-tcc-pop 460ms cubic-bezier(0.34, 1.56, 0.64, 1) both; }
-.ui-tcc__ok circle { fill: var(--ui-tcc-accent); }
-.ui-tcc__ok path { stroke: #fff; stroke-width: 1.5; stroke-dasharray: 1; stroke-dashoffset: 1; animation: ui-tcc-draw 360ms var(--ui-tcc-ease) 160ms forwards; }
+.ui-tcc__ok circle { fill: var(--success); }
+.ui-tcc__ok path { stroke: var(--primary-foreground); stroke-width: 1.5; stroke-dasharray: 1; stroke-dashoffset: 1; animation: ui-tcc-draw 360ms var(--ui-tcc-ease) 160ms forwards; }
 .ui-tcc__err circle { fill: var(--ui-tcc-red); }
-.ui-tcc__err path { stroke: #fff; stroke-width: 1.6; stroke-linecap: round; }
+.ui-tcc__err path { stroke: var(--primary-foreground); stroke-width: 1.6; stroke-linecap: round; }
 
 .ui-tcc__chevron {
   flex: none;
@@ -1018,8 +1021,6 @@ const css = /* css */ `
   --ui-tcc-wash: rgba(255, 255, 255, 0.04);
   --ui-tcc-wash-big: rgba(255, 255, 255, 0.025);
   --ui-tcc-code: #212123;
-  --ui-tcc-accent: #4d8dff;
-  --ui-tcc-red: #ff7b72;
   --ui-tcc-red-bg: rgba(255, 110, 100, 0.07);
   --ui-tcc-red-line: rgba(255, 110, 100, 0.18);
   --ui-tcc-key: rgba(255, 255, 255, 0.9);

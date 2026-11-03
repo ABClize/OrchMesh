@@ -5,7 +5,7 @@ import { platformRequest } from "@/lib/platform";
 import { Button } from "@/components/ui/button";
 import { Plus, Search, Bot } from "lucide-react";
 import { Input } from "@/components/ui/input";
-import { Skeleton } from "@/components/ui/skeleton";
+import { LoadingNotice } from "@/components/loading-notice";
 import { AgentCard } from "./AgentCard";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import {
@@ -118,14 +118,10 @@ export function Library({
                   className="flex flex-col gap-4"
                 >
                   {request.isLoading && (
-                    <div
-                      role="status"
-                      aria-label="正在读取智能体"
-                      className="agent-library-grid"
-                    >
-                      <Skeleton className="h-56" />
-                      <Skeleton className="h-56" />
-                    </div>
+                    <LoadingNotice
+                      label="正在读取智能体…"
+                      className="min-h-16"
+                    />
                   )}
                   {request.error && (
                     <Alert variant="destructive">

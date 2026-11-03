@@ -83,7 +83,7 @@ SSE 使用 256 条有界事件队列，首次连接或重连发送当前快照�
 本节替代前述 Cookie/CSRF 选型与修复记录。依据用户决定，采用 FastAPI 官方全栈模板的 OAuth2PasswordBearer、PyJWT HS256、pwdlib Argon2/Bcrypt 和 localStorage access_token。官方参考：[安全函数](https://github.com/fastapi/full-stack-fastapi-template/blob/master/backend/app/core/security.py)、[登录路由](https://github.com/fastapi/full-stack-fastapi-template/blob/master/backend/app/api/routes/login.py)、[前端登录/退出](https://github.com/fastapi/full-stack-fastapi-template/blob/master/frontend/src/hooks/useAuth.ts)。保留现有 async SQLAlchemy/SQLite 和 Pi 结构，不复制整个模板。
 
 - 删除 FastAPI Users、starlette-csrf、旧 CookieTransport/DatabaseStrategy、CSRF 子类、前端 Cookie 读取和旧登录/退出端点。
-- `POST /api/login/access-token` 返回 JWT，API/SSE 只接受 Authorization Bearer；签名算法固定，要求 sub/exp，检查过期、用户存在和 active 状态。默认 60 分钟，JWT secret 持久保存在私有 `.data/jwt-secret`，不复用旧 CSRF secret。
+- `POST /api/login/access-token` 返回 JWT，API/SSE 只接受 Authorization Bearer；签名算法固定，要求 sub/exp，检查过期、用户存在和 active 状态。默认 7 天（2026-11-03 从 60 分钟调整），可通过 `ORCHMESH_ACCESS_TOKEN_EXPIRE_MINUTES` 配置；有效期从登录签发时起计算，旧凭证保留原到期时间。JWT secret 持久保存在私有 `.data/jwt-secret`，不复用旧 CSRF secret。
 - SSE 复用微软 `@microsoft/fetch-event-source`。统一凭据来源，omit cookies；意外 EOF 重连读取快照，终态主动关闭，401/过期停止重试，退出/卸载 abort。本地登录变更跨标签页同步，迟到的旧请求/流错误不能清除新登录。
 - 模板退出语义：清除本地 JWT，不在服务器即时吊销 JWT，不终止后台任务。流中继续检查 JWT 到期与账号禁用。没有伪装成撤销机制的空 logout API，也没有同时保留两套认证。
 

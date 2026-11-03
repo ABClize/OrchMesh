@@ -260,8 +260,20 @@ export function AgentEditor({
                 <p className="text-sm text-muted-foreground">
                   添加产品介绍、业务规则等参考资料，供智能体回答问题时使用。资料在「知识与记忆」中管理。
                 </p>
+                {knowledge.error && (
+                  <p role="alert">
+                    {knowledge.error.message}
+                    <Button
+                      type="button"
+                      onClick={() => void knowledge.refetch()}
+                    >
+                      重新加载资料
+                    </Button>
+                  </p>
+                )}
                 <ResourcePicker
                   title="资料"
+                  pending={knowledge.isPending}
                   items={(knowledge.data ?? []).map((k) => ({
                     id: k.id,
                     name: k.title || "未命名资料",
@@ -302,6 +314,7 @@ export function AgentEditor({
                 )}
                 <ResourcePicker
                   title="技能"
+                  pending={skills.isPending}
                   items={(skills.data ?? []).map((s) => ({
                     ...s,
                     disabled: !s.enabled,

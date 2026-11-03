@@ -34,6 +34,7 @@ function conversation(
     id,
     title,
     archived,
+    read_only: false,
     pinned: false,
     reasoning: "default",
     project_id: null,

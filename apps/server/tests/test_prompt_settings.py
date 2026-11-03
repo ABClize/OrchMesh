@@ -119,11 +119,38 @@ async def test_effective_prompt_requires_admin(app):
         assert (await client.get(url)).json() == {"available": False, "snapshot": None}
         root = app.state.manager.sandboxes.root(task_id)
         root.mkdir(parents=True, exist_ok=True)
+        repeated = {
+            "role": "user",
+            "content": [{"type": "text", "text": "  repeated input\n"}],
+        }
         snapshot = {
-            "sections": [{"name": "actual", "text": "recorded, not current settings"}]
+            "captured_at": "2026-11-03T00:00:00Z",
+            "task_id": task_id,
+            "session_id": "native-session",
+            "model": "test-model",
+            "boundary": "dsh-llm-stream",
+            "input": {
+                "system": "separate system slot",
+                "messages": [
+                    repeated,
+                    {
+                        "role": "system",
+                        "content": [
+                            {"type": "text", "text": "SECOND_BLOCK"},
+                            {"type": "text", "text": "FIRST_BLOCK"},
+                        ],
+                    },
+                    repeated,
+                ],
+                "tools": [
+                    {"name": "z_tool", "parameters": {}},
+                    {"name": "a_tool", "parameters": {}},
+                ],
+            },
         }
         (root / "effective-prompt.json").write_text(json.dumps(snapshot))
         assert (await client.get(url)).json()["snapshot"] == snapshot
+        assert (await other.get(url)).status_code == 403
         from orchmesh.storage import User
 
         other_id = uuid.UUID((await other.get("/api/me")).json()["id"])

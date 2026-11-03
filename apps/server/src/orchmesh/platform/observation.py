@@ -14,6 +14,7 @@ from sqlalchemy import select, true
 
 from ..auth import bearer
 from ..storage import Artifact, Conversation, Task, TaskWait, User
+from . import sessions
 from .engine import ACTIVE
 
 
@@ -22,6 +23,8 @@ class TaskNode(BaseModel):
     root_id: str
     parent_id: str | None
     conversation_id: str
+    session_id: str | None
+    session_legacy: bool
     agent_id: str | None
     version_id: str | None
     name: str
@@ -140,6 +143,40 @@ class EventPage(BaseModel):
     log_available: bool
 
 
+class SessionTraceTask(BaseModel):
+    id: str
+    ordinal: int
+    prompt: str
+    management_hidden: bool
+    status: str
+    start_seq: int | None
+    end_seq: int | None
+    parent_id: str | None
+    root_id: str
+    created_at: str
+    finished_at: str | None
+
+
+class SessionTraceEvent(BaseModel):
+    seq: int
+    type: str
+    time: int
+    data: dict
+    task_id: str | None
+    ownership: Literal["task", "inherited", "maintenance", "unmapped"]
+
+
+class SessionTrace(BaseModel):
+    session_id: str
+    legacy: bool
+    conversation_id: str
+    events: list[SessionTraceEvent]
+    tasks: list[SessionTraceTask]
+    next_after: int
+    has_more: bool
+    available: bool
+
+
 # Explicit public payloads; never expose system prompts, request headers,
 # tool-private metadata, or provider diagnostic envelopes.
 FIELDS = {
@@ -157,24 +194,32 @@ FIELDS = {
 }
 
 
-def public_event(task_id: str, event: dict) -> ObservedEvent | None:
+def public_data(event: dict) -> dict | None:
     kind, data = event["type"], event["data"]
     if kind not in FIELDS:
         return None
     if kind == "user/message" and data.get("source", {}).get("kind") not in (
         "user",
         "user-rpc",
+        "user-question-reply",
     ):
         return None
     payload = {key: data[key] for key in FIELDS[kind] if key in data}
     if kind == "turn/end":
         payload["reason"] = {"kind": data.get("reason", {}).get("kind")}
+    return payload
+
+
+def public_event(task_id: str, event: dict) -> ObservedEvent | None:
+    payload = public_data(event)
+    if payload is None:
+        return None
     return ObservedEvent(
         id=f"{task_id}:{event['seq']}",
         task_id=task_id,
         seq=event["seq"],
         time=event["time"],
-        type=kind,
+        type=event["type"],
         data=payload,
     )
 
@@ -213,6 +258,8 @@ class Observation:
             root_id=task.root_id,
             parent_id=task.parent_id,
             conversation_id=task.conversation_id,
+            session_id=task.session_id if task.session_id is not None else task.id,
+            session_legacy=task.session_id is None,
             agent_id=task.agent_id,
             version_id=task.version_id,
             name=task.definition.get("name", "Agent"),
@@ -321,40 +368,143 @@ class Observation:
         )
 
     async def page(self, task_id: str, after: int, limit: int) -> EventPage:
-        root = self.manager.sandboxes.root(task_id) / "sessions"
-        if not root.is_dir():
+        async with self.manager.db.sessions() as session:
+            task = await session.get(Task, task_id)
+        if task is None:
+            raise HTTPException(404, "Task not found")
+        start, end = 0, None
+        if task.session_id is not None:
+            start, end = task.session_start_seq, task.session_end_seq
+        # A shared Session cannot be read until this Task owns a fixed range.
+        # Terminal ranges are sealed only after their writer has actually exited.
+        if start is None or (
+            task.session_id is not None and end is None and task.status not in ACTIVE
+        ):
             return EventPage(
                 events=[], next_after=after, has_more=False, log_available=False
             )
+        if start < 0 or end is not None and end < start:
+            raise HTTPException(503, "Session log range temporarily unavailable")
+        root, session_id = sessions.binding(self.manager.settings, task)
+        offset = max(after + 1, start)
+        length = limit + 1
+        if end is not None:
+            length = max(0, min(length, end - offset))
         async with self.read_slots:
-            proc = await asyncio.create_subprocess_exec(
-                "node",
-                str(self.manager.settings.runtime_dir / "observe-session.mjs"),
-                str(root),
-                task_id,
-                str(after + 1),
-                str(limit + 1),
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.DEVNULL,
-            )
             try:
-                output, _ = await asyncio.wait_for(proc.communicate(), 15)
-                if proc.returncode:
-                    raise HTTPException(503, "Session log temporarily unavailable")
-                result = json.loads(output)
-            except TimeoutError as exc:
-                raise HTTPException(503, "Session log read timed out") from exc
-            finally:
-                if proc.returncode is None:
-                    proc.kill()
-                    await proc.wait()
-        raw = result["events"][:limit]
+                result = await sessions.read(
+                    self.manager.settings, root, session_id, offset, length
+                )
+            except RuntimeError as exc:
+                raise HTTPException(503, str(exc)) from exc
+        raw = result.events[:limit]
         return EventPage(
             events=[p for e in raw if (p := public_event(task_id, e)) is not None],
             next_after=raw[-1]["seq"] if raw else after,
-            has_more=len(result["events"]) > limit,
-            log_available=result["available"],
+            has_more=len(result.events) > limit,
+            log_available=result.available,
         )
+
+    async def session_trace(
+        self, task_id: str, user: User, after: int, limit: int
+    ) -> SessionTrace:
+        anchor = await self.owned_task(task_id, user)
+        legacy = anchor.session_id is None
+        root, session_id = sessions.binding(self.manager.settings, anchor)
+        async with self.read_slots:
+            try:
+                log = await sessions.read(
+                    self.manager.settings, root, session_id, after + 1, limit + 1
+                )
+            except RuntimeError as exc:
+                raise HTTPException(503, str(exc)) from exc
+        # Read ownership after the physical cut. A preceding writer may seal and
+        # a followup may start during the read; its input requires a committed
+        # Task boundary, so this order cannot attribute it to a stale open range.
+        async with self.manager.db.sessions() as session:
+            statement = select(Task).where(
+                Task.owner_id == anchor.owner_id,
+                Task.conversation_id == anchor.conversation_id,
+                Task.id == anchor.id
+                if legacy
+                else Task.session_id == anchor.session_id,
+            )
+            tasks = list(
+                await session.scalars(
+                    statement.order_by(
+                        Task.created_at,
+                        Task.session_start_seq.asc().nulls_last(),
+                        Task.id,
+                    )
+                )
+            )
+        raw = log.events[:limit]
+        events = []
+        for event in raw:
+            payload = public_data(event)
+            if payload is None:
+                continue
+            owner, ownership = event_owner(
+                event["seq"], tasks, legacy, log.inherited_event_count
+            )
+            events.append(
+                SessionTraceEvent(
+                    seq=event["seq"],
+                    type=event["type"],
+                    time=event["time"],
+                    data=payload,
+                    task_id=owner,
+                    ownership=ownership,
+                )
+            )
+        return SessionTrace(
+            session_id=session_id,
+            legacy=legacy,
+            conversation_id=anchor.conversation_id,
+            events=events,
+            tasks=[
+                SessionTraceTask(
+                    id=task.id,
+                    ordinal=index,
+                    prompt=task.prompt if task.admin_deleted_at is None else "",
+                    management_hidden=task.admin_deleted_at is not None,
+                    status=task.status,
+                    start_seq=task.session_start_seq,
+                    end_seq=task.session_end_seq,
+                    parent_id=task.parent_id,
+                    root_id=task.root_id,
+                    created_at=task.created_at,
+                    finished_at=task.finished_at,
+                )
+                for index, task in enumerate(tasks, 1)
+            ],
+            next_after=raw[-1]["seq"] if raw else after,
+            has_more=len(log.events) > limit,
+            available=log.available,
+        )
+
+
+def event_owner(
+    seq: int, tasks: list[Task], legacy: bool, inherited_count: int
+) -> tuple[str | None, Literal["task", "inherited", "maintenance", "unmapped"]]:
+    if seq < inherited_count:
+        return None, "inherited"
+    if not tasks:
+        return None, "unmapped"
+    if legacy:
+        return tasks[0].id, "task"
+    owners = [
+        task
+        for task in tasks
+        if task.session_start_seq is not None
+        and task.session_start_seq <= seq
+        and (task.session_end_seq is None or seq < task.session_end_seq)
+    ]
+    if len(owners) == 1:
+        return owners[0].id, "task"
+    if owners or not any(task.session_start_seq is not None for task in tasks):
+        return None, "unmapped"
+    return None, "maintenance"
 
 
 def router(auth, manager) -> APIRouter:
@@ -432,6 +582,15 @@ def router(auth, manager) -> APIRouter:
     ) -> EventPage:
         await observation.owned_task(task_id, user)
         return await observation.page(task_id, after, limit)
+
+    @api.get("/tasks/{task_id}/session-history")
+    async def session_history(
+        task_id: str,
+        user: Annotated[User, Depends(auth.current_user)],
+        after: Annotated[int, Query(ge=-1)] = -1,
+        limit: Annotated[int, Query(ge=1, le=500)] = 100,
+    ) -> SessionTrace:
+        return await observation.session_trace(task_id, user, after, limit)
 
     async def stream_owner(
         task_id: str,

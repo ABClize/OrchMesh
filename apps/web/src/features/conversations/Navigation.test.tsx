@@ -30,7 +30,26 @@ afterEach(() => {
   cleanup();
   vi.resetAllMocks();
 });
-function setup() {
+test.each(["loading", "failed"] as const)(
+  "%s history is not an empty conversation list",
+  (state) => {
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <Navigation
+          conversations={[]}
+          id={null}
+          onSelect={vi.fn()}
+          onArchive={vi.fn()}
+          loading={state === "loading"}
+          failed={state === "failed"}
+        />
+      </QueryClientProvider>,
+    );
+    expect(screen.queryByText("开始一段新对话")).toBeNull();
+    expect(screen.queryByText(/最近对话 · 0/)).toBeNull();
+  },
+);
+function setup(readOnly = false) {
   const onArchive = vi.fn();
   render(
     <QueryClientProvider
@@ -44,6 +63,7 @@ function setup() {
             id: "one",
             title: "验收对话",
             archived: false,
+            read_only: readOnly,
             pinned: false,
             reasoning: "default",
             project_id: null,
@@ -70,6 +90,19 @@ test("failed archive keeps the current conversation open", async () => {
   expect(closed).not.toHaveBeenCalled();
 });
 
+test("read-only history continues through the explicit new-conversation action", async () => {
+  vi.mocked(platformRequest).mockResolvedValue({ id: "new-conversation" });
+  const archived = setup(true);
+  fireEvent.click(screen.getByRole("button", { name: "在新对话继续" }));
+  await vi.waitFor(() => {
+    expect(platformRequest).toHaveBeenCalledWith(
+      "/conversations/one/fork",
+      "POST",
+    );
+  });
+  expect(archived).not.toHaveBeenCalled();
+});
+
 test("navigation preserves pinned history without booting a project runtime", () => {
   const select = vi.fn();
   const rows = [
@@ -82,6 +115,7 @@ test("navigation preserves pinned history without booting a project runtime", ()
     directory_id: null,
     created_at: "2026-10-27",
     reasoning: "default",
+    read_only: false,
   }));
   render(
     <QueryClientProvider client={new QueryClient()}>

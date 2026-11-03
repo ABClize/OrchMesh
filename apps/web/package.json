@@ -39,6 +39,7 @@
     "radix-ui": "^1.8.1",
     "react": "19.3.1",
     "react-dom": "19.3.1",
+    "react-json-view-lite": "2.5.0",
     "react-markdown": "10.1.0",
     "react-resizable-panels": "^4.15.0",
     "remark-gfm": "^4.0.1",

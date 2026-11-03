@@ -78,7 +78,7 @@ class Settings(BaseSettings):
     search_model: str = "deepseek-v4-flash"
     model_reasoning_efforts: dict[str, str | None] | None = None
     model_thinking_format: Literal["deepseek"] | None = None
-    access_token_expire_minutes: int = Field(default=60, ge=1)
+    access_token_expire_minutes: int = Field(default=7 * 24 * 60, ge=1)
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
     log_retention_days: int = Field(default=30, ge=1)
     database_dsn: SecretStr = Field(

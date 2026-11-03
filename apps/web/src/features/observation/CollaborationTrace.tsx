@@ -20,10 +20,7 @@ export function CollaborationTrace({
   const spans = collaborationSpans(calls, histories, expanded);
   return (
     <div className="collaboration-trace">
-      <div className="flex items-center justify-between gap-3">
-        <p className="text-sm text-muted-foreground">
-          按时间查看所有智能体的执行过程，展开可查看工具调用和等待。
-        </p>
+      <div className="flex items-center justify-end gap-3">
         <Button
           variant="ghost"
           size="sm"
@@ -36,16 +33,16 @@ export function CollaborationTrace({
             setExpanded(new Set());
           }}
         >
-          收起执行记录
+          收起详情
         </Button>
       </div>
       <TraceWaterfall
         spans={spans}
         live={live && calls.some((call) => isActive(call.status))}
         running={false}
-        title="全链路瀑布图"
+        title="执行时间"
         statusLabel={
-          live
+          live || !calls.some((call) => isActive(call.status))
             ? countsLabel(
                 calls.reduce<Record<string, number>>((counts, call) => {
                   counts[call.activity] = (counts[call.activity] ?? 0) + 1;
@@ -56,14 +53,12 @@ export function CollaborationTrace({
         }
         summary={
           <>
-            <span>{calls.length} 次智能体调用</span>
-            <span>
-              已显示 {spans.filter((s) => s.kind === "tool").length} 个工具记录
-            </span>
+            <span>{calls.length} 个任务</span>
           </>
         }
 
-        axisLabel="智能体 / 工具 / 等待"
+        axisLabel="任务执行"
+        labelForSpan={(span) => span.name}
         expandedIds={expanded}
         selectedId={selectedId}
         onToggle={(id) => {

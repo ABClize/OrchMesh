@@ -23,7 +23,7 @@ export function RequestCard({
       aria-label={request.kind === "approval" ? "工具审批" : "等待你的回答"}
     >
       {actor && (
-        <p className="text-xs text-muted-foreground">来自调用：{actor}</p>
+        <p className="text-xs text-muted-foreground">提问者：{actor}</p>
       )}
       {request.kind === "approval" ? (
         <>

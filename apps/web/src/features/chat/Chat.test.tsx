@@ -1,0 +1,251 @@
+// @vitest-environment jsdom
+import "@testing-library/jest-dom/vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { useDetails } from "@/features/observation/detailsStore";
+import { useChat, type Snapshot } from "./store";
+import { Chat } from "./Chat";
+import type { connectEvents } from "@/lib/events";
+
+const { get, post, connect, send, mounts } = vi.hoisted(() => ({
+  get: vi.fn(),
+  post: vi.fn(),
+  connect: vi.fn(),
+  send: vi.fn(),
+  mounts: { current: 0 },
+}));
+vi.mock("@/lib/api", () => ({ api: { GET: get, POST: post } }));
+vi.mock("@/lib/events", () => ({ connectEvents: connect }));
+vi.mock("./commands", () => ({ sendPrompt: send }));
+vi.mock("./ReasoningSettings", () => ({ ReasoningSettings: () => null }));
+vi.mock("../platform/TaskInputs", () => ({ TaskInputs: () => null }));
+vi.mock("@/features/observation/hooks", () => ({
+  useAgentGraph: () => ({
+    data: { nodes: [], edges: [], calls: [] },
+    connection: "live",
+    retry: vi.fn(),
+  }),
+}));
+vi.mock("@/components/assistant-ui/elements/thread.aui", async () => {
+  const { ComposerPrimitive, ThreadPrimitive, MessagePrimitive, useAuiState } =
+    await import("@assistant-ui/react");
+  const { useEffect } = await import("react");
+  type Footer = React.ComponentType | undefined;
+  function Message({ Footer }: { Footer: Footer }) {
+    const role = useAuiState((state) => state.message.role);
+    const content = useAuiState((state) => state.message.content);
+    return (
+      <MessagePrimitive.Root>
+        <p>
+          {content
+            .filter((part) => part.type === "text")
+            .map((part) => part.text)
+            .join("")}
+        </p>
+        {role === "assistant" && Footer && <Footer />}
+      </MessagePrimitive.Root>
+    );
+  }
+  return {
+    Thread: ({
+      components,
+      readOnly,
+    }: {
+      components: { AssistantMessageFooter?: Footer };
+      readOnly: boolean;
+    }) => {
+      useEffect(() => {
+        mounts.current++;
+      }, []);
+      return (
+        <ThreadPrimitive.Root>
+          <ThreadPrimitive.Messages>
+            {() => <Message Footer={components.AssistantMessageFooter} />}
+          </ThreadPrimitive.Messages>
+          {!readOnly && (
+            <ComposerPrimitive.Root>
+              <ComposerPrimitive.Input aria-label="草稿" />
+              <ComposerPrimitive.Send>发送测试</ComposerPrimitive.Send>
+              <ComposerPrimitive.Cancel>停止测试</ComposerPrimitive.Cancel>
+            </ComposerPrimitive.Root>
+          )}
+        </ThreadPrimitive.Root>
+      );
+    },
+  };
+});
+
+let snapshot: Snapshot;
+let subscription: Parameters<typeof connectEvents>[1];
+let controller: AbortController;
+const clients: QueryClient[] = [];
+beforeEach(() => {
+  mounts.current = 0;
+  snapshot = {
+    status: "running",
+    run_id: "task-current",
+    cursor: 0,
+    messages: [
+      {
+        role: "user",
+        content: "重复的问题",
+        timestamp: 1,
+        task_id: "task-old",
+      },
+      {
+        role: "assistant",
+        content: [{ type: "text", text: "历史回复" }],
+        timestamp: 2,
+        task_id: "task-old",
+        stopReason: "stop",
+      },
+      {
+        role: "user",
+        content: "重复的问题",
+        timestamp: 3,
+        task_id: "task-current",
+      },
+      {
+        role: "assistant",
+        content: [{ type: "text", text: "当前回复" }],
+        timestamp: 4,
+        task_id: "task-current",
+      },
+    ],
+  };
+  get.mockImplementation(async () => ({
+    data: snapshot,
+    response: new Response(null, { status: 200 }),
+  }));
+  post.mockResolvedValue({});
+  send.mockResolvedValue(undefined);
+  connect.mockImplementation(
+    (_url: string, callbacks: Parameters<typeof connectEvents>[1]) => {
+      subscription = callbacks;
+      controller = new AbortController();
+      return controller;
+    },
+  );
+});
+afterEach(() => {
+  cleanup();
+  clients.splice(0).forEach((client) => client.clear());
+  useChat.getState().reset();
+  useDetails.getState().reset();
+  localStorage.clear();
+  vi.clearAllMocks();
+});
+function page(archived = false) {
+  const query = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  clients.push(query);
+  function Layout() {
+    const open = useDetails((state) => state.open);
+    return (
+      <>
+        <Chat
+          id="conversation"
+          ownerId="owner"
+          onUnauthorized={vi.fn()}
+          archived={archived}
+        />
+        {open && <aside aria-label="详情测试">详情已打开</aside>}
+      </>
+    );
+  }
+  render(
+    <QueryClientProvider client={query}>
+      <Layout />
+    </QueryClientProvider>,
+  );
+}
+
+test("opening and closing reply details preserves the live chat, draft and stop subscription", async () => {
+  page();
+  await screen.findByText("历史回复");
+  fireEvent.change(screen.getByRole("textbox", { name: "草稿" }), {
+    target: { value: "尚未发送的草稿" },
+  });
+  fireEvent.click(screen.getAllByRole("button", { name: "查看本次详情" })[0]);
+  expect(useDetails.getState().target).toEqual({
+    conversationId: "conversation",
+    taskId: "task-old",
+    tab: "process",
+  });
+  expect(screen.getByRole("complementary", { name: "详情测试" })).toBeTruthy();
+  expect(screen.getByRole("textbox", { name: "草稿" })).toHaveValue(
+    "尚未发送的草稿",
+  );
+  expect(screen.queryByRole("tablist")).toBeNull();
+  act(() =>
+    subscription.update(
+      JSON.stringify({
+        type: "snapshot",
+        ...snapshot,
+        messages: [
+          ...snapshot.messages.slice(0, -1),
+          {
+            ...snapshot.messages.at(-1),
+            content: [{ type: "text", text: "继续收到的当前回复" }],
+          },
+        ],
+      }),
+    ),
+  );
+  await screen.findByText("继续收到的当前回复");
+  expect(useDetails.getState().target?.taskId).toBe("task-old");
+  act(() => useDetails.getState().close());
+  expect(screen.getByRole("textbox", { name: "草稿" })).toHaveValue(
+    "尚未发送的草稿",
+  );
+  expect(mounts.current).toBe(1);
+  expect(get).toHaveBeenCalledOnce();
+  expect(connect).toHaveBeenCalledOnce();
+  expect(controller.signal.aborted).toBe(false);
+  fireEvent.click(screen.getByRole("button", { name: "停止测试" }));
+  await waitFor(() =>
+    expect(post).toHaveBeenCalledWith(
+      "/api/conversations/{conversation_id}/stop",
+      { params: { path: { conversation_id: "conversation" } } },
+    ),
+  );
+  expect(send).not.toHaveBeenCalled();
+});
+
+test("sending another request keeps an explicitly selected historical detail target", async () => {
+  snapshot = { ...snapshot, status: "completed", run_id: null };
+  page();
+  await screen.findByText("历史回复");
+  fireEvent.click(screen.getAllByRole("button", { name: "查看本次详情" })[0]);
+  fireEvent.change(screen.getByRole("textbox", { name: "草稿" }), {
+    target: { value: "接着处理" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "发送测试" }));
+  await waitFor(() =>
+    expect(send).toHaveBeenCalledWith("conversation", "接着处理"),
+  );
+  expect(useDetails.getState().target?.taskId).toBe("task-old");
+  expect(useDetails.getState().open).toBe(true);
+  expect(mounts.current).toBe(1);
+  expect(connect).toHaveBeenCalledOnce();
+});
+
+test("archived chat can inspect provenanced replies while its composer remains absent", async () => {
+  page(true);
+  await screen.findByText("历史回复");
+  expect(screen.queryByRole("textbox")).toBeNull();
+  fireEvent.click(screen.getAllByRole("button", { name: "查看本次详情" })[0]);
+  expect(useDetails.getState().target?.taskId).toBe("task-old");
+  expect(screen.queryByRole("textbox")).toBeNull();
+  expect(send).not.toHaveBeenCalled();
+  expect(post).not.toHaveBeenCalled();
+});

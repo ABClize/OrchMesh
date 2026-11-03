@@ -8,6 +8,7 @@ import {
   ArrowUpRight,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
 import {
   Card,
   CardHeader,
@@ -55,9 +56,11 @@ export function AgentCard({
           <div className="agent-library-icon">
             <Bot aria-hidden="true" />
           </div>
-          <span className="text-xs text-muted-foreground">
+          <Badge
+            variant={changed ? "warning" : published ? "success" : "secondary"}
+          >
             {changed ? "有未发布修改" : published ? "已发布" : "草稿"}
-          </span>
+          </Badge>
         </div>
         <CardTitle className="min-w-0 break-words text-base leading-6">
           {agent.name}

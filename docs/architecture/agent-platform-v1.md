@@ -7,7 +7,7 @@
 1. 保留 React + FastAPI 同源部署、现有页面风格、账号认证与 DSH Agent Loop。产品中心改为智能体定义、任务、协作和成果；不再按用户维护长期执行环境。
 2. 首版引入 **DBOS Python 持久执行 + PostgreSQL**，负责受理、等待和重启接管。DSH 负责模型循环、Session、inbox、工具与检查点。重启恢复是发布门槛，不是第二阶段功能。
 3. 已发布智能体之间统一走 **官方 A2A Python SDK**；不自己实现协议、SQL TaskStore 或协议事件流。平台只补发现、授权、版本和任务映射。
-4. 普通 Agent 使用明确裁剪的 DSH composition；需要代码时分配任务级 Docker，优先用官方 SSH 文件/进程/沙盒提供方连接。会话与模型凭据留在可信服务侧。
+4. 普通 Agent 使用明确裁剪的 DSH composition；绑定 Skill 时先准备任务级 Docker 文件服务，需要执行代码时再授予官方 SSH 文件/进程/沙盒工具。会话与模型凭据留在可信服务侧。
 5. 保留 UI 组件和安全文件响应，替换用户 Host 池、物理目录导航和内存中的任务控制。旧账号、聊天、原文件引用保留；不把旧项目伪装成新智能体。
 
 DBOS 的 workflow 是内部可靠执行机制，不提供用户预编排功能。暂不引入 Redis、Celery、Temporal Service、Kubernetes 或完整向量数据库。首版单执行实例；多机高可用另行设计，不把单机重启恢复称为高可用。
@@ -69,7 +69,7 @@ flowchart TB
 建议领域模块：`agents`、`tasks`、`collaboration`、`memory`、`knowledge`、`artifacts`、`runtime`，不是按每张表创建一个服务。
 
 - **Agent / Draft / PublishedVersion**：可编辑草稿与不可变发布版本分离。创建助手也使用 DSH，通过平台可信工具访谈、更新草稿、试跑；只有用户确认动作能发布。作者或管理员编辑，不通过任意模型工具自动发布。
-- **Conversation / TaskRun**：聊天是用户交互上下文；每次工作有独立 task ID。每项任务绑定使用者、原目标、Agent 版本、模型选择、DSH Session 与恢复输入。同一公开 Agent 的不同使用者不共用 Session。
+- **Conversation / TaskRun**：一个主对话绑定一个持久 DSH Session，追问在原生历史中追加输入；每次受理仍创建独立 Task/DBOS workflow，冻结原目标、版本和模型。Task 保存其 Session 的 `[start_seq,end_seq)`，不再把 SQL 展示消息当成模型历史。平台委派的子 Task 使用独立 Session。同一公开 Agent 的不同使用者、不同对话不共用 Session。
 - **Delegation**：记录 root/parent、目标版本、工作目的、输入、状态、结果引用以及 A2A 标识。公开 Agent 的定义无用户私有状态，运行实例有状态。
 - **Artifact / RecoveryMaterial**：成果与恢复必需文件有稳定 ID、owner、来源 task、内容摘要和存储位置；scratch 可以删除，恢复材料在关联任务完成前不可回收。
 - **Memory / KnowledgeRevision**：用户全局偏好、用户与 Agent 的专属记忆、作者明确共享知识分开。知识修订和发布版本绑定，任务输入固定所用修订，不能恢复时悄悄换资料。
@@ -138,13 +138,23 @@ DBOS workflow 只包任务推进与持久等待；模型调用在 step 中，DSH
 
 不直接使用默认 `sdk` 或 `sdk-minimal` 在宿主运行，因为它们仍包含本地代码执行。普通任务 composition 只注册审查过的模型工具；用户发布的是结构化能力定义，不是任意插件代码/YAML。宿主的 DSH 进程不是沙盒，不允许模型通过工具访问宿主文件或启动进程。
 
+绑定 Skill 的任务在首次模型请求前提供官方 `fs-ssh`，满足 `workingDirectory → ToolSkill` 的依赖，使官方 `skill-catalog` 和 `skill` 工具正常注册。该阶段只挂载 SSH 文件服务与文件策略，不挂载 subprocess、Shell、ToolBash 或 ToolFs；`Task.sandbox` 仍表示已获准的执行能力。无 Skill 且未申请执行的聊天仍不启动容器。目录与 Skill 正文分别由官方插件生成和加载，不由平台拼装进伪造的消息。
+
 按需启用远端工具不是官方已验证的懒加载特性：先持久化“需要执行”的能力请求，准备容器与匹配 helper，再通过官方支持的 Session/preset 生命周期进入执行阶段；第一阶段已验证销毁执行 composition 后以公开 agents.resume 重建原 Session 并注册官方远端服务；不依赖私有字段热换服务。helper 不是可直接 npm 安装的公共 CLI；须构建/部署匹配官方制品并核验摘要。
 
 SSH 方案比完整 DSH 放容器多出连接与 helper 装配，但可让模型凭据和 Session 始终在可信服务侧，也不强迫同一任务变成额外代码 Agent。第一阶段已验证远端 rg/PTC、官方 write/bash/read/grep 与断线未知结果；rg 制品必须以一致绝对路径部署。其他插件入口仍需逐项验证，禁止失败后退回宿主 Shell。
 
 若该接入门槛无法通过，再比较“独立代码任务中运行完整 DSH 容器”的备选方案；它可复用现有镜像但改变任务语义，而且要解决代码读取模型凭据/Session 的边界。不能静默降级为每用户常驻容器，也不同时维护两条执行链路。
 
-任务结束先提交成果再回收；无活跃代码操作且恢复材料已保存才可空闲回收。任务可能在沙盒回收后继续等待用户或协作者。持久存储建议区分 `sessions/<task>`、`recovery/<task>`、`artifacts/<owner>/<artifact>` 与可删除的 `scratch/<lease>`；外部只暴露逻辑 ID。现有文件不为配合新目录结构而批量搬迁。
+任务结束先提交成果再回收；无活跃代码操作且恢复材料已保存才可空闲回收。任务可能在沙盒回收后继续等待用户或协作者。新原生 Session 统一保存在可信侧 `dsh/sessions`，任务目录保留工作文件、恢复材料及成果；Session 不挂载进执行容器。旧 `tasks/<task>/sessions` 保留原址和 NULL 映射，只读查询仍按旧规则定位。外部只暴露逻辑 ID，不批量搬迁旧文件。
+
+### 原生会话接线（2026-11-02）
+
+Node worker 在原生 create/resume/fork 和 flush 后报告 Task 起始 seq，FastAPI 提交这一边界并确认后才允许投递输入。原始输入使用稳定 Task 身份，通过官方 inbox 与 `user/message` 对账；已入历史的输入不重投。问题、执行环境切换和依赖等待继续归同一个 Task，可能包含多个 DSH Turn，不能机械地认为一个 Task 恰好等于一个 Turn 或 Step。
+
+worker 实际退出后，平台读取物理日志并封存终点；停止/失败保留已提交历史。停止期间仍有 worker 或未封存日志时，不允许下一轮抢写；重启后在 Conversation 行锁内完成封存对账再受理。观察接口、成果捕获和协议回复只投影本 Task 区间；游标保持原生绝对 seq，不把 cold reader 合成的修复记录算进持久位置。
+
+分支通过官方 `buildForkSeed` 复制一个冻结的原生前缀，源日志不打开写句柄。旧版多个独立 Task Session 没有官方无损合并方法，因此旧对话保留只读；默认从最近根任务的原生日志建分支，并在界面说明继承边界。仅有 SQL 历史时保留参考显示，明确提示新分支从空白上下文开始；它不会被偷偷包装进系统提示词。上传文件和已交付成果按 owner 冻结引用，执行时复制到当前 Task 的输入目录。
 
 ## 8. 新增代码的合理范围
 
