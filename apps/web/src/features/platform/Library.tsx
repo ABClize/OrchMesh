@@ -4,8 +4,9 @@ import { useQuery } from "@tanstack/react-query";
 import { platformRequest } from "@/lib/platform";
 import { Button } from "@/components/ui/button";
 import { Plus, Search } from "lucide-react";
-import { EntityIcon } from "@/components/entity-icon";
 import { PageHeader } from "@/components/page-header";
+import { ResourceEmpty } from "@/components/resource-empty";
+import { PageBack } from "@/components/page-back";
 import { Input } from "@/components/ui/input";
 import { LoadingNotice } from "@/components/loading-notice";
 import { AgentCard } from "./AgentCard";
@@ -23,15 +24,25 @@ import { AgentComments } from "./AgentComments";
 import { useCatalogAction, type Agent } from "./catalog";
 export function Library({
   onStart,
+  initialDraftId,
 }: {
-  onStart: (agent: string | null, creator?: boolean) => Promise<void>;
+  onStart: (agent: string) => Promise<void>;
+  initialDraftId?: string | null;
 }) {
+  const [opening, setOpening] = useState(initialDraftId ?? null);
+  const detail = useQuery({
+    queryKey: ["agents", "draft", opening],
+    enabled: !!opening,
+    queryFn: ({ signal }) =>
+      platformRequest<Agent>(`/agents/${opening}`, "GET", undefined, signal),
+  });
   const [deleting, setDeleting] = useState<Agent | null>(null);
   const [search, setSearch] = useState("");
-  const [tab, setTab] = useState("market");
+  const [tab, setTab] = useState(initialDraftId ? "mine" : "market");
   const [notice, setNotice] = useState("");
   const [comments, setComments] = useState<Agent | null>(null);
   const [editing, setEditing] = useState<Agent | null>(null);
+  const editor = editing ?? (opening ? detail.data : null);
   const [publishing, setPublishing] = useState<Agent | null>(null);
   const { busy, error, action } = useCatalogAction();
   const mine = useQuery({
@@ -50,6 +61,9 @@ export function Library({
       .includes(search.trim().toLowerCase());
   return (
     <section className="platform-page">
+      {opening && !editor && (
+        <PageBack onClick={() => setOpening(null)}>返回智能体库</PageBack>
+      )}
       {deleting && (
         <DeleteAgentDialog
           agent={deleting}
@@ -58,15 +72,27 @@ export function Library({
         />
       )}
       <div className="platform-page-inner agent-library">
-        {editing ? (
+        {opening && detail.isPending ? (
+          <LoadingNotice label="正在读取智能体…" />
+        ) : opening && detail.error ? (
+          <Alert variant="destructive">
+            <AlertDescription>{detail.error.message}</AlertDescription>
+            <Button variant="outline" onClick={() => void detail.refetch()}>
+              重新读取
+            </Button>
+          </Alert>
+        ) : editor ? (
           <AgentEditor
-            key={editing.id}
-            agent={editing}
-            onClose={() => setEditing(null)}
+            key={editor.id}
+            agent={editor}
+            onClose={() => {
+              setEditing(null);
+              setOpening(null);
+            }}
             onSaved={() => setNotice("草稿已保存，可试运行确认后再发布。")}
           />
         ) : (
-          <div className="flex flex-col gap-5">
+          <div className="flex flex-col gap-6">
             <PageHeader
               kind="agent"
               title="智能体库"
@@ -74,7 +100,9 @@ export function Library({
               actions={
                 <Button
                   disabled={busy}
-                  onClick={() => void action(() => onStart(null, true))}
+                  onClick={() =>
+                    window.dispatchEvent(new Event("orchmesh:agent-creator"))
+                  }
                 >
                   <Plus data-icon="inline-start" />
                   创建智能体
@@ -169,29 +197,42 @@ export function Library({
                         ))}
                       </div>
                       {!request.data.some(matchesSearch) && (
-                        <div className="agent-library-empty">
-                          <EntityIcon kind="agent" />
-                          <p>
-                            {search.trim()
+                        <ResourceEmpty
+                          kind="agent"
+                          title={
+                            search.trim()
                               ? "没有找到匹配的智能体"
                               : kind === "mine"
                                 ? "还没有自己的智能体"
-                                : "暂无已发布的智能体"}
-                          </p>
-                          <p className="text-sm text-muted-foreground">
-                            {search.trim()
-                              ? "换个关键词，或清空搜索查看全部。"
-                              : "描述你希望智能体做什么，即可开始创建。"}
-                          </p>
-                          {search.trim() && (
-                            <Button
-                              variant="outline"
-                              onClick={() => setSearch("")}
-                            >
-                              清空搜索
-                            </Button>
-                          )}
-                        </div>
+                                : "暂无已发布的智能体"
+                          }
+                          description={
+                            search.trim()
+                              ? "换个关键词，或清空搜索查看全部"
+                              : "描述它负责的工作，开始创建你的智能体"
+                          }
+                          action={
+                            search.trim() ? (
+                              <Button
+                                variant="outline"
+                                onClick={() => setSearch("")}
+                              >
+                                清空搜索
+                              </Button>
+                            ) : (
+                              <Button
+                                variant="outline"
+                                onClick={() =>
+                                  window.dispatchEvent(
+                                    new Event("orchmesh:agent-creator"),
+                                  )
+                                }
+                              >
+                                开始创建
+                              </Button>
+                            )
+                          }
+                        />
                       )}
                     </>
                   )}

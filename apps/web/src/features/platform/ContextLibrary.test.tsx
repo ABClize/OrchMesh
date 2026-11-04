@@ -82,6 +82,27 @@ test("creation is on demand and submits through the existing context API", async
   });
 });
 
+test("the toolbar opens the file input and imports its content through the existing API", async () => {
+  setup();
+  const input = screen.getByLabelText("导入文件（.txt / .md）");
+  const chooseFile = vi.spyOn(input, "click");
+  fireEvent.click(screen.getByRole("button", { name: "导入文件" }));
+  expect(chooseFile).toHaveBeenCalledOnce();
+  const file = new File(["只能查询公开资料"], "业务规则.md", {
+    type: "text/markdown",
+  });
+  Object.defineProperty(file, "text", {
+    value: async () => "只能查询公开资料",
+  });
+  fireEvent.change(input, { target: { files: [file] } });
+  await waitFor(() =>
+    expect(platformRequest).toHaveBeenCalledWith("/context/knowledge", "POST", {
+      title: "业务规则.md",
+      content: "只能查询公开资料",
+    }),
+  );
+});
+
 test("memory switch preserves the saved state on failure and updates after retry", async () => {
   let enabled = true;
   let fail = true;

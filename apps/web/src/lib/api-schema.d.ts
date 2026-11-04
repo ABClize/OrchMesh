@@ -1596,6 +1596,8 @@ export interface components {
       request_id?: string;
       /** Text */
       text: string;
+      /** Quote */
+      quote?: string | null;
       /**
        * Review Tools
        * @default false
@@ -1623,8 +1625,6 @@ export interface components {
       continuation: string;
       /** Assistant */
       assistant: string;
-      /** Builder */
-      builder: string;
       /** Platform */
       platform: string;
     };

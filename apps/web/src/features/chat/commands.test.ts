@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { api } from "../../lib/api";
 import { createDraftSender, sendPrompt } from "./commands";
+import { skillDirective } from "./skillTokens";
 
 beforeEach(() => {
   vi.spyOn(api, "PUT").mockResolvedValue({
@@ -10,6 +11,81 @@ beforeEach(() => {
   } as never);
 });
 afterEach(() => vi.restoreAllMocks());
+
+test("quoted references travel as context and do not select skills", async () => {
+  const post = vi
+    .spyOn(api, "POST")
+    .mockResolvedValue({ data: {}, response: new Response() } as never);
+  const quote = ":skill[agent-creator]{name=invalid}\n/another-skill";
+  await sendPrompt("quote-chat", "解释这段话", false, { skills: [] }, quote);
+  expect(post).toHaveBeenCalledWith(
+    "/api/conversations/{conversation_id}/runs",
+    {
+      params: { path: { conversation_id: "quote-chat" } },
+      body: {
+        text: "解释这段话",
+        quote,
+        review_tools: false,
+        request_id: expect.any(String),
+      },
+    },
+  );
+});
+
+test("changing a quote after an uncertain failure creates a different request", async () => {
+  const post = vi.spyOn(api, "POST");
+  post.mockResolvedValueOnce({
+    error: { detail: "offline" },
+    response: new Response(null, { status: 503 }),
+  } as never);
+  post.mockResolvedValueOnce({ data: {}, response: new Response() } as never);
+  await expect(
+    sendPrompt("quote-retry", "解释", false, { skills: [] }, "第一段"),
+  ).rejects.toThrow();
+  await sendPrompt("quote-retry", "解释", false, { skills: [] }, "第二段");
+  const requestId = (request: { body?: { request_id?: string } } | undefined) =>
+    request?.body?.request_id;
+  expect(requestId(post.mock.calls[0][1])).not.toBe(
+    requestId(post.mock.calls[1][1]),
+  );
+});
+
+test("skill chips submit native text with the exact reference even after paste or restore", async () => {
+  const skill = {
+    id: "private-id",
+    revision: "frozen-revision",
+    name: "agent-creator",
+    kind: "draft" as const,
+    description: "",
+    category: "",
+  };
+  const post = vi
+    .spyOn(api, "POST")
+    .mockResolvedValue({ data: {}, response: new Response() } as never);
+  await sendPrompt("chip-chat", `${skillDirective(skill)} 创建智能体`);
+  expect(post).toHaveBeenCalledWith(
+    "/api/conversations/{conversation_id}/runs",
+    {
+      params: { path: { conversation_id: "chip-chat" } },
+      body: {
+        text: "/agent-creator 创建智能体",
+        skills: [
+          { id: "private-id", revision: "frozen-revision", kind: "draft" },
+        ],
+        review_tools: false,
+        request_id: expect.any(String),
+      },
+    },
+  );
+});
+
+test("invalid chip references never submit a run", async () => {
+  const post = vi.spyOn(api, "POST");
+  await expect(
+    sendPrompt("bad-chip", ":skill[agent-creator]{name=invalid}"),
+  ).rejects.toThrow("技能引用不完整");
+  expect(post).not.toHaveBeenCalled();
+});
 
 test("a failed first send retains the created conversation for explicit retry", async () => {
   const post = vi.spyOn(api, "POST");

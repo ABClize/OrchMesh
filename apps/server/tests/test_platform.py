@@ -17,6 +17,26 @@ DEFINITION = {
 }
 
 
+@pytest.mark.parametrize(
+    ("tools", "expected"),
+    [(None, ["execution", "web"]), ([], []), (["collaboration"], ["collaboration"])],
+)
+async def test_new_agents_default_to_code_and_web_and_keep_explicit_choices(
+    app, tools, expected
+):
+    client = await authenticated(app)
+    async with aclosing(client):
+        definition = {key: value for key, value in DEFINITION.items() if key != "tools"}
+        if tools is not None:
+            definition["tools"] = tools
+        response = await client.post("/api/agents", json=definition)
+        assert response.status_code == 201
+        agent = response.json()
+        assert agent["draft"]["tools"] == expected
+        saved = (await client.get(f"/api/agents/{agent['id']}")).json()
+        assert saved["draft"]["tools"] == expected
+
+
 async def test_drafts_private_publish_requires_confirmation_and_matching_trial(app):
     one, two = await authenticated(app), await authenticated(app, "two@example.com")
     async with aclosing(one), aclosing(two):

@@ -151,6 +151,31 @@ it("uses display labels while selecting the original span", () => {
   expect(onSelectSpan.mock.calls[0][0]).toBe(spans[1]);
   expect(spans[1].name).toBe("bash");
 });
+it("selects a record from its whole row exactly once while disclosure stays independent", () => {
+  const onSelectSpan = vi.fn();
+  render(
+    <TraceWaterfall
+      spans={spans}
+      live={false}
+      running={false}
+      onSelectSpan={onSelectSpan}
+    />,
+  );
+  const tool = screen.getByRole("button", { name: "查看记录：bash" });
+  fireEvent.click(tool.closest(".trace-row")!);
+  expect(onSelectSpan).toHaveBeenCalledExactlyOnceWith(spans[1]);
+  expect(document.activeElement).toBe(tool);
+  onSelectSpan.mockClear();
+  fireEvent.click(tool);
+  expect(onSelectSpan).toHaveBeenCalledExactlyOnceWith(spans[1]);
+  onSelectSpan.mockClear();
+  fireEvent.click(screen.getByRole("button", { name: /^bash ·/ }));
+  expect(onSelectSpan).toHaveBeenCalledExactlyOnceWith(spans[1]);
+  onSelectSpan.mockClear();
+  fireEvent.click(screen.getByRole("button", { name: "折叠轮次 1" }));
+  expect(onSelectSpan).not.toHaveBeenCalled();
+  expect(screen.queryByRole("button", { name: "查看记录：bash" })).toBeNull();
+});
 
 it("shows task waiting even when question tool has already returned", () => {
   render(

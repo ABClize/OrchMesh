@@ -245,11 +245,11 @@ test("the JSON tree refreshes and switches Task without retaining previous input
 
 test("server authorization errors stay visible without rendering any model input", async () => {
   vi.mocked(platformRequest).mockRejectedValue(
-    new Error("仅管理员可查看提示词"),
+    new Error("无法访问此记录，可能不存在或没有权限。"),
   );
   page();
   expect(await screen.findByRole("alert")).toHaveTextContent(
-    "仅管理员可查看提示词",
+    "无法访问此记录，可能不存在或没有权限。",
   );
   expect(screen.queryByRole("tree")).toBeNull();
 });

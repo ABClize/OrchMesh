@@ -889,3 +889,47 @@
 .conversation-details .session-record-preview {
   max-width: 100%;
 }
+
+/* Execution records share a single track; expanding a tool reveals its detail. */
+@media (min-width: 768px) {
+  .conversation-details .session-turn-card {
+    gap: 8px;
+    overflow: visible;
+    border-radius: 0;
+    background: transparent;
+    box-shadow: none;
+    padding-block: 8px;
+  }
+  .conversation-details .session-turn-card > [data-slot="card-header"] {
+    padding-inline: 0;
+  }
+  .conversation-details
+    .session-turn-card
+    [data-slot="card-title"]
+    [data-slot="trace-title"] {
+    font-weight: 500;
+  }
+  .conversation-details .session-turn-content {
+    margin-left: 8px;
+    padding: 4px 0 4px 16px;
+    border-left: 1px solid var(--border);
+  }
+  .conversation-details .session-step-content {
+    padding: 4px 0 8px;
+  }
+  .conversation-details
+    .session-execution-step
+    > [data-slot="trace-collapsible-trigger"] {
+    padding-block: 4px;
+  }
+  .conversation-details .session-tool:not([data-selected="true"]) {
+    border-color: transparent;
+    background: transparent;
+  }
+  .conversation-details .session-record-leaf {
+    padding: 8px;
+  }
+  .conversation-details .session-tool-detail {
+    padding: 12px;
+  }
+}

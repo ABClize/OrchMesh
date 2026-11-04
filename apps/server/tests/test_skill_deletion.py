@@ -150,8 +150,8 @@ async def test_draft_deletion_migration_preserves_existing_rows(tmp_path):
                 text("ALTER TABLE skill_draft DROP COLUMN deleted_at")
             )
         await alembic(settings, "stamp", "k20261104_skill_installs")
-        await alembic(settings, "upgrade", "head")
-        await alembic(settings, "upgrade", "head")
+        await alembic(settings, "upgrade", "l20261104_skill_draft_delete")
+        await alembic(settings, "upgrade", "l20261104_skill_draft_delete")
         async with db.sessions() as session:
             saved = await session.get(SkillDraft, "retained")
             assert saved.version == 3 and saved.revision == "frozen"

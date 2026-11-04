@@ -43,7 +43,7 @@ async def test_prompt_permissions_persistence_conflicts_validation_and_restore(a
         assert restored.json()["prompts"] == DEFAULTS.model_dump()
 
 
-async def test_prompt_admission_snapshot_and_builder(app):
+async def test_prompt_admission_snapshot_and_legacy_creator(app):
     manager = app.state.manager
     manager.settings.models = profiles()
     manager.client = Mock()
@@ -56,7 +56,6 @@ async def test_prompt_admission_snapshot_and_builder(app):
         modified = {
             "continuation": "Resume with saved rules",
             "assistant": "New assistant",
-            "builder": "New builder",
             "platform": "New common rules",
         }
         assert (
@@ -87,17 +86,18 @@ async def test_prompt_admission_snapshot_and_builder(app):
             ).platform_prompt == "New common rules"
             assert (await session.get(Task, builder)).definition[
                 "instructions"
-            ] == "New builder"
+            ] == "New assistant"
             assert (
                 await session.get(Task, before)
             ).platform_prompt == DEFAULTS.platform
 
 
-async def test_effective_prompt_requires_admin(app):
+async def test_effective_prompt_is_readable_by_owner_and_admin_only(app):
     import json
     import uuid
 
-    client, owner = await admin(app)
+    client = await authenticated(app)
+    owner = uuid.UUID((await client.get("/api/me")).json()["id"])
     other = await authenticated(app, "two@example.com")
     task_id = str(uuid.uuid4())
     async with app.state.db.sessions.begin() as session:
@@ -115,7 +115,16 @@ async def test_effective_prompt_requires_admin(app):
         )
     url = f"/api/tasks/{task_id}/effective-prompt"
     async with aclosing(client), aclosing(other):
-        assert (await other.get(url)).status_code == 403
+        import httpx
+
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as anonymous:
+            assert (await anonymous.get(url)).status_code == 401
+        assert (await other.get(url)).status_code == 404
+        assert (
+            await client.get(f"/api/tasks/{uuid.uuid4()}/effective-prompt")
+        ).status_code == 404
         assert (await client.get(url)).json() == {"available": False, "snapshot": None}
         root = app.state.manager.sandboxes.root(task_id)
         root.mkdir(parents=True, exist_ok=True)
@@ -150,7 +159,7 @@ async def test_effective_prompt_requires_admin(app):
         }
         (root / "effective-prompt.json").write_text(json.dumps(snapshot))
         assert (await client.get(url)).json()["snapshot"] == snapshot
-        assert (await other.get(url)).status_code == 403
+        assert (await other.get(url)).status_code == 404
         from orchmesh.storage import User
 
         other_id = uuid.UUID((await other.get("/api/me")).json()["id"])

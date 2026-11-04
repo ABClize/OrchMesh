@@ -9,7 +9,6 @@ import {
   type ToolCallMessagePartComponent,
 } from "@assistant-ui/react";
 import { MessageCircleQuestion } from "lucide-react";
-import { ThinkingLoader } from "@/components/ui/thinking-loader";
 import {
   parseQuestions,
   QuestionBatch,
@@ -219,6 +218,12 @@ export function ChatRunIndicator() {
   )
     return null;
   return (
-    <ThinkingLoader phases={["正在处理"]} phase={0} size="sm" variant="plain" />
+    <span
+      data-slot="aui_assistant-message-indicator"
+      className="animate-pulse font-sans"
+      aria-label="助手正在回复"
+    >
+      {"●"}
+    </span>
   );
 }

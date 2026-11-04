@@ -1,4 +1,4 @@
-"""Builder-only skill management; normal tasks cannot acquire these privileges."""
+"""Configuration reads for authoring; public writes require a legacy admin task."""
 
 import tempfile
 from pathlib import Path
@@ -10,22 +10,27 @@ from ..storage import (
     Conversation,
     Skill,
     SkillRevision,
+    Task,
     ToolReceipt,
     User,
 )
+from .authoring import agent_author, legacy_builder
 from .skills import SourceImport, export, import_source, safe_path, store, unpack
 
 
 async def manage(engine, task, name, args, key):
     async with engine.db.sessions.begin() as session:
-        conversation = await session.get(Conversation, task.conversation_id)
+        saved = await session.get(Task, task.id)
+        conversation = (
+            await session.get(Conversation, saved.conversation_id) if saved else None
+        )
         owner = await session.get(User, task.owner_id)
         if (
-            not conversation
-            or not conversation.creator
-            or conversation.user_id != task.owner_id
+            not saved
+            or saved.owner_id != task.owner_id
+            or not agent_author(saved, conversation)
         ):
-            raise ValueError("Skill management is only available to Builder")
+            raise ValueError("Agent configuration authoring unavailable")
         if name == "list_skills":
             rows = (
                 await session.scalars(select(Skill).where(Skill.enabled.is_(True)))
@@ -51,7 +56,11 @@ async def manage(engine, task, name, args, key):
                 "definition": revision.definition,
                 "files": list(revision.files),
             }
-        if not owner or not owner.is_superuser:
+        if (
+            not owner
+            or not owner.is_superuser
+            or not legacy_builder(saved, conversation)
+        ):
             raise ValueError("Administrator permission required")
         if name == "import_skill":
             result = await import_source(

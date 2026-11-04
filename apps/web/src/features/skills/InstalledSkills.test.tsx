@@ -17,6 +17,30 @@ afterEach(() => {
   cleanup();
   vi.clearAllMocks();
 });
+test("built-in creator skills are visible without removal controls", async () => {
+  vi.mocked(platformRequest).mockResolvedValue(
+    ["agent-creator", "skill-creator"].map((name) => ({
+      id: name,
+      name,
+      builtin: true,
+      enabled: true,
+      deleted: false,
+      description: "Built in",
+      revision: "v1",
+      installed_at: "today",
+      used_by: [],
+    })),
+  );
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <InstalledSkills onView={vi.fn()} />
+    </QueryClientProvider>,
+  );
+  expect(await screen.findByText("agent-creator")).toBeVisible();
+  expect(screen.getAllByText("系统内置")).toHaveLength(2);
+  expect(screen.queryByRole("button", { name: "移除" })).toBeNull();
+  expect(screen.getAllByRole("button", { name: "查看" })).toHaveLength(2);
+});
 test("referenced installations explain preserved bindings and retain failed removals for retry", async () => {
   let attempts = 0;
   const skill = {

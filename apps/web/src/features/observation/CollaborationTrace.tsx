@@ -20,7 +20,10 @@ export function CollaborationTrace({
     history?: TraceHistory,
   ) => ReactNode;
 }) {
-  const [expanded, setExpanded] = useState<Set<string>>(new Set());
+  const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
+  const expanded = new Set(
+    calls.filter((call) => !collapsed.has(call.id)).map((call) => call.id),
+  );
   const { histories, retry } = useTraceHistory(calls, expanded);
   const spans = collaborationSpans(calls, histories, expanded);
   const selection = spans.find((span) => span.id === selectedId);
@@ -31,14 +34,7 @@ export function CollaborationTrace({
           <Button
             variant="ghost"
             size="sm"
-            onClick={() => {
-              const selected = spans.find((span) => span.id === selectedId);
-              if (selected?.kind !== "agent" && selected) {
-                const agent = spans.find((span) => span.id === selected.taskId);
-                if (agent) onSelect(agent);
-              }
-              setExpanded(new Set());
-            }}
+            onClick={() => setCollapsed(new Set(calls.map((call) => call.id)))}
           >
             收起详情
           </Button>
@@ -70,13 +66,7 @@ export function CollaborationTrace({
         expandedIds={expanded}
         selectedId={selectedId}
         onToggle={(id) => {
-          if (expanded.has(id)) {
-            const selected = spans.find((span) => span.id === selectedId);
-            const agent = spans.find((span) => span.id === id);
-            if (selected?.taskId === id && selected.kind !== "agent" && agent)
-              onSelect(agent);
-          }
-          setExpanded((old) => {
+          setCollapsed((old) => {
             const next = new Set(old);
             if (next.has(id)) next.delete(id);
             else next.add(id);

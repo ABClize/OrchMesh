@@ -21,27 +21,26 @@ class Prompts(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     continuation: str = Field(min_length=1, max_length=32000)
     assistant: str = Field(min_length=1, max_length=32000)
-    builder: str = Field(min_length=1, max_length=32000)
     platform: str = Field(min_length=1, max_length=32000)
 
 
 DEFAULTS = Prompts(
     **{
         key: (PROMPT_ROOT / f"{key}.md").read_text().strip()
-        for key in ("assistant", "builder", "platform", "continuation")
+        for key in ("assistant", "platform", "continuation")
     }
 )
 
 
 def read_prompts(settings: Settings) -> Prompts:
     path = settings.data_dir / "platform-prompts.json"
-    return (
-        Prompts.model_validate(
-            {"continuation": DEFAULT_CONTINUATION, **json.loads(path.read_text())}
-        )
-        if path.exists()
-        else DEFAULTS.model_copy()
-    )
+    if not path.exists():
+        return DEFAULTS.model_copy()
+    values = json.loads(path.read_text())
+    # Creation instructions now live in agent-creator. Keep the legacy file
+    # intact and preserve every other administrator customization.
+    values.pop("builder", None)
+    return Prompts.model_validate({"continuation": DEFAULT_CONTINUATION, **values})
 
 
 def revision(prompts: Prompts) -> str:

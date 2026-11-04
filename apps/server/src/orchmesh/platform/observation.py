@@ -577,8 +577,6 @@ def router(auth, manager) -> APIRouter:
     async def effective_prompt(
         task_id: str, user: Annotated[User, Depends(auth.current_user)]
     ) -> dict:
-        if not user.is_superuser:
-            raise HTTPException(403, "仅管理员可以查看实际提示词。")
         await observation.owned_task(task_id, user)
         path = observation.manager.sandboxes.root(task_id) / "effective-prompt.json"
         if not path.exists():

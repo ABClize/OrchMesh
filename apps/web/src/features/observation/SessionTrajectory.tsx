@@ -147,7 +147,9 @@ export function SessionTrajectory({
                     </CardTitle>
                   </CardHeader>
                   <TraceCollapsibleContent variant="plain">
-                    <CardContent>{rows(children)}</CardContent>
+                    <CardContent className="session-turn-content">
+                      {rows(children)}
+                    </CardContent>
                   </TraceCollapsibleContent>
                 </Card>
               ) : (

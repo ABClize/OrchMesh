@@ -5,6 +5,7 @@ import {
   fireEvent,
   render,
   screen,
+  waitFor,
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { ComposerPrimitive } from "@assistant-ui/react";
@@ -22,12 +23,76 @@ vi.mock("@/components/assistant-ui/elements/thread.aui", () => ({
   ),
 }));
 import { DraftChat } from "./DraftChat";
+import { skillDirective } from "./skillTokens";
 
 afterEach(() => {
   cleanup();
   localStorage.clear();
   vi.restoreAllMocks();
+  vi.clearAllMocks();
 });
+
+test.each(["agent-creator", "skill-creator"] as const)(
+  "%s preselects the skill without sending and preserves the ordinary draft",
+  async (name) => {
+    const query = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+    });
+    const skill = {
+      id: "creator-id",
+      revision: "creator-version",
+      name,
+      kind: "published" as const,
+      description: "Create",
+      category: "",
+    };
+    query.setQueryData(["capabilities", "new"], { skills: [skill] });
+    const busy = vi.fn();
+    const started = vi.fn();
+    function view(agentCreation: boolean) {
+      return (
+        <QueryClientProvider client={query}>
+          <DraftChat
+            key={String(agentCreation)}
+            ownerId="alice"
+            creatorSkill={agentCreation ? name : null}
+            onBusyChange={busy}
+            onStarted={started}
+          />
+        </QueryClientProvider>
+      );
+    }
+    const rendered = render(view(false));
+    fireEvent.change(screen.getByLabelText("草稿"), {
+      target: { value: "未发送的普通任务" },
+    });
+    rendered.rerender(view(true));
+    await waitFor(() =>
+      expect(screen.getByLabelText("草稿")).toHaveProperty(
+        "value",
+        `${skillDirective(skill)} `,
+      ),
+    );
+    expect(send).not.toHaveBeenCalled();
+    fireEvent.change(screen.getByLabelText("草稿"), {
+      target: { value: `${skillDirective(skill)} 创建周报智能体` },
+    });
+    rendered.rerender(view(false));
+    expect(screen.getByLabelText("草稿")).toHaveProperty(
+      "value",
+      "未发送的普通任务",
+    );
+    rendered.rerender(view(true));
+    await waitFor(() =>
+      expect(screen.getByLabelText("草稿")).toHaveProperty(
+        "value",
+        `${skillDirective(skill)} 创建周报智能体`,
+      ),
+    );
+    expect(send).not.toHaveBeenCalled();
+    query.clear();
+  },
+);
 
 test("leaving during first submission releases busy state and still refreshes its owner's list on success", async () => {
   let accept!: (id: string) => void;

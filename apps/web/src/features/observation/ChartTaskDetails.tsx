@@ -12,7 +12,7 @@ import {
 import { ObservationStatus } from "./ObservationStatus";
 import { formatTime, type Call } from "./model";
 
-/** Historical chart selection stays read-only and never replaces the latest request. */
+/** Chart selection stays read-only and never replaces the current request. */
 export function ChartTaskDetails({
   call,
   label,

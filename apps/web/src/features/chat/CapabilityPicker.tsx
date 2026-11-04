@@ -2,15 +2,11 @@ import {
   ComposerPrimitive,
   type TriggerAdapter,
   type TriggerItem,
-  type DirectiveFormatter,
 } from "@assistant-ui/react";
 import { useMemo } from "react";
 import { useCapabilities, type SkillChoice } from "./capabilities";
+import { skillKey } from "./skillTokens";
 
-const formatter: DirectiveFormatter = {
-  serialize: (item) => `/${item.label}`,
-  parse: (text) => [{ kind: "text", text }],
-};
 function adapter(items: TriggerItem[]): TriggerAdapter {
   return {
     categories: () => [],
@@ -29,7 +25,7 @@ export function CapabilityTriggers() {
     () =>
       adapter(
         (context?.choices?.skills ?? []).map((item) => ({
-          id: `${item.kind}:${item.id}:${item.revision}`,
+          id: skillKey(item),
           type: "skill",
           label: item.name,
           description: item.description,
@@ -41,7 +37,7 @@ export function CapabilityTriggers() {
   function selected(item: TriggerItem) {
     if (item.type === "skill") {
       const skill = context?.choices?.skills.find(
-        (s) => `${s.kind}:${s.id}:${s.revision}` === item.id,
+        (s) => skillKey(s) === item.id,
       );
       if (skill) context?.selectSkill(skill);
     }
@@ -82,10 +78,7 @@ function Picker({
       aria-label={title}
       className="absolute inset-x-0 bottom-full mb-2 max-h-72 overflow-y-auto rounded-lg border bg-popover p-2 text-popover-foreground shadow-md"
     >
-      <ComposerPrimitive.TriggerPopover.Directive
-        formatter={formatter}
-        onInserted={onSelected}
-      />
+      <ComposerPrimitive.TriggerPopover.Directive onInserted={onSelected} />
       <ComposerPrimitive.TriggerPopoverItems>
         {(items) => (
           <>

@@ -31,7 +31,7 @@ class Definition(BaseModel):
     description: str = Field(default="", max_length=2000)
     instructions: str = Field(min_length=1, max_length=32000)
     tools: list[Literal["collaboration", "execution", "web"]] = Field(
-        default_factory=lambda: ["collaboration", "execution"]
+        default_factory=lambda: ["execution", "web"]
     )
     knowledge_ids: list[str] = Field(default_factory=list)
     skills: list[SkillBinding] = Field(default_factory=list, max_length=50)

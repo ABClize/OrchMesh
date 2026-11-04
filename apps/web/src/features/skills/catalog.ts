@@ -8,6 +8,7 @@ export type Skill = {
   revision: string;
   enabled: boolean;
   installed?: boolean;
+  builtin?: boolean;
 };
 export type Detail = Skill & {
   files: Record<string, string>;

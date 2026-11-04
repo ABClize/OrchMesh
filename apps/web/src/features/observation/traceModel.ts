@@ -1,6 +1,7 @@
 import { record, type ObservedEvent } from "./model";
 import type { TraceSpan } from "@/components/trace-waterfall/TraceWaterfall";
 export type ExecutionSpan = TraceSpan & { events: ObservedEvent[] };
+
 /** Native Turn closure is not synonymous with successful completion. */
 function turnOutcome(
   data: Record<string, unknown>,

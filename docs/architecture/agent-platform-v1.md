@@ -68,7 +68,7 @@ flowchart TB
 
 建议领域模块：`agents`、`tasks`、`collaboration`、`memory`、`knowledge`、`artifacts`、`runtime`，不是按每张表创建一个服务。
 
-- **Agent / Draft / PublishedVersion**：可编辑草稿与不可变发布版本分离。创建助手也使用 DSH，通过平台可信工具访谈、更新草稿、试跑；只有用户确认动作能发布。作者或管理员编辑，不通过任意模型工具自动发布。
+- **Agent / Draft / PublishedVersion**：可编辑草稿与不可变发布版本分离。默认 OrchMesh 通过 agent-creator Skill 按需创建或修改智能体，通过平台可信工具保存本人草稿；用户在界面发起试运行和确认发布。作者或管理员编辑，不通过任意模型工具自动发布。
 - **Conversation / TaskRun**：一个主对话绑定一个持久 DSH Session，追问在原生历史中追加输入；每次受理仍创建独立 Task/DBOS workflow，冻结原目标、版本和模型。Task 保存其 Session 的 `[start_seq,end_seq)`，不再把 SQL 展示消息当成模型历史。平台委派的子 Task 使用独立 Session。同一公开 Agent 的不同使用者、不同对话不共用 Session。
 - **Delegation**：记录 root/parent、目标版本、工作目的、输入、状态、结果引用以及 A2A 标识。公开 Agent 的定义无用户私有状态，运行实例有状态。
 - **Artifact / RecoveryMaterial**：成果与恢复必需文件有稳定 ID、owner、来源 task、内容摘要和存储位置；scratch 可以删除，恢复材料在关联任务完成前不可回收。

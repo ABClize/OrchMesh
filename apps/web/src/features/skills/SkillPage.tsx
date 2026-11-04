@@ -18,8 +18,8 @@ export function SkillPage({
   children: ReactNode;
 }) {
   return (
-    <section className="h-full overflow-y-auto p-6">
-      <div className="mx-auto flex max-w-5xl flex-col gap-5">
+    <section className="platform-page h-full">
+      <div className="platform-page-inner flex flex-col gap-6">
         <PageHeader
           kind="skill"
           title={title}

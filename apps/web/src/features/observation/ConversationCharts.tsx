@@ -6,7 +6,8 @@ import { ChartTaskDetails } from "./ChartTaskDetails";
 import { CollaborationTrace } from "./CollaborationTrace";
 import { AgentRelations } from "./AgentRelations";
 import { SessionRecordDetail } from "./SessionRecordDetail";
-import { nativeRecordId, requestLabel, requestPreview } from "./detailsModel";
+import { durationLabel } from "@/components/trace-waterfall/TraceWaterfall";
+import { requestLabel, requestPreview } from "./detailsModel";
 import { scopeGraph, type Call } from "./model";
 import type { CollaborationSpan } from "./fullTraceModel";
 
@@ -16,7 +17,7 @@ export function ConversationGantt({
   conversationId: string;
 }) {
   const details = useConversationDetailsContext(conversationId);
-  const { graph, latestRoot, call, metadata, chartScopes } = details;
+  const { graph, latestRoot, metadata, chartScopes } = details;
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const roots =
     chartScopes.waterfall === "conversation"
@@ -27,17 +28,7 @@ export function ConversationGantt({
   const select = (span: CollaborationSpan) => {
     const target = graph.data.calls.find((item) => item.id === span.taskId);
     if (!target) return;
-    if (target.root_id !== latestRoot?.id || span.kind === "model")
-      setSelectedId(span.id);
-    else {
-      setSelectedId(null);
-      if (span.record)
-        details.jumpToRecord(
-          target.id,
-          nativeRecordId(target, span.record.events[0].seq),
-        );
-      else details.chooseTask(target.id);
-    }
+    setSelectedId(span.id);
   };
   return (
     <section className="flex min-w-0 flex-col gap-4" aria-label="会话甘特图">
@@ -73,17 +64,13 @@ export function ConversationGantt({
             <CollaborationTrace
               calls={scoped.calls}
               live={graph.connection === "live"}
-              selectedId={selectedId ?? call?.id}
+              selectedId={selectedId}
               onSelect={select}
               renderSelection={(span, history) => {
                 const target = scoped.calls.find(
                   (item) => item.id === span.taskId,
                 );
-                if (
-                  !target ||
-                  (target.root_id === latestRoot?.id && span.kind !== "model")
-                )
-                  return null;
+                if (!target) return null;
                 return (
                   <ChartTaskDetails
                     call={target}
@@ -92,6 +79,25 @@ export function ConversationGantt({
                     historical={target.root_id !== latestRoot?.id}
                     onClose={() => setSelectedId(null)}
                   >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h4 className="text-sm font-medium">{span.name}</h4>
+                      {span.kind !== "model" && (
+                        <span className="text-xs text-muted-foreground">
+                          {span.kind === "input" && span.start !== null
+                            ? `记录时间 ${new Date(span.start).toLocaleTimeString()}`
+                            : span.start !== null &&
+                                span.end !== null &&
+                                span.end >= span.start
+                              ? `用时 ${durationLabel(span.end - span.start)}`
+                              : "时间未完整记录"}
+                        </span>
+                      )}
+                    </div>
+                    {span.description && span.kind !== "model" && (
+                      <p className="text-xs text-muted-foreground">
+                        {span.description}
+                      </p>
+                    )}
                     {span.record && (
                       <SessionRecordDetail
                         item={span.record}

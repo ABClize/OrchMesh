@@ -251,7 +251,6 @@ async def save_from_task(engine, task, args, key):
             or saved.owner_id != task.owner_id
             or not conversation
             or conversation.user_id != saved.owner_id
-            or conversation.creator
             or not saved.definition.get("skill_authoring")
             or saved.version_id != "assistant-v1"
             or saved.parent_id
@@ -651,6 +650,7 @@ def router(settings, auth, db):
                     if value.public_skill_id:
                         if (
                             not public
+                            or public.builtin
                             or public.author_id != value.owner_id
                             or public.revision != value.base_revision
                             or public.name != name

@@ -2,7 +2,6 @@ from contextlib import aclosing
 from unittest.mock import Mock
 
 from conftest import PASSWORD, authenticated
-from sqlalchemy import select
 from test_model_settings import admin
 from test_models import profiles
 from test_skills import bundle
@@ -13,7 +12,6 @@ from orchmesh.storage import (
     AgentDefinition,
     AgentVersion,
     Skill,
-    SkillInstallation,
     SkillRevision,
     Task,
 )
@@ -147,30 +145,25 @@ async def test_disabled_detail_and_deleted_installation_removal(
         assert (await one.delete(path)).status_code == 200
 
 
-async def test_new_accounts_get_creator_once_and_removal_also_stops_default_loading(
-    app,
-):
+async def test_new_accounts_have_mandatory_creators_and_cannot_remove_them(app):
+    from orchmesh.platform.builtin_skills import ensure_builtins
     from orchmesh.platform.skills import default_assistant_skills
 
-    client, _ = await admin(app)
+    async with app.state.db.sessions.begin() as session:
+        await ensure_builtins(session)
+    async with app.state.db.sessions() as session:
+        user = await create_account(
+            session, UserCreate(email="new@example.com", password=PASSWORD)
+        )
+        owner = user.id
+        skills = await default_assistant_skills(session, owner)
+        assert {item["name"] for item in skills} == {"skill-creator", "agent-creator"}
+    client = await authenticated(app, "new@example.com")
     async with aclosing(client):
-        creator = await public_skill(client, "skill-creator")
+        listing = (await client.get("/api/skill-installations")).json()
+        assert len(listing) == 2 and all(item["builtin"] for item in listing)
+        for item in listing:
+            result = await client.delete(f"/api/skill-installations/{item['id']}")
+            assert result.status_code == 409 and "内置" in result.json()["detail"]
         async with app.state.db.sessions() as session:
-            user = await create_account(
-                session, UserCreate(email="new@example.com", password=PASSWORD)
-            )
-            owner = user.id
-            assert len(await default_assistant_skills(session, owner)) == 1
-        new = await authenticated(app, "new@example.com")
-        async with aclosing(new):
-            await new.delete(f"/api/skill-installations/{creator['id']}")
-            async with app.state.db.sessions() as session:
-                assert await default_assistant_skills(session, owner) == []
-                assert await session.get(Skill, creator["id"])
-                assert not list(
-                    await session.scalars(
-                        select(SkillInstallation).where(
-                            SkillInstallation.owner_id == owner
-                        )
-                    )
-                )
+            assert len(await default_assistant_skills(session, owner)) == 2

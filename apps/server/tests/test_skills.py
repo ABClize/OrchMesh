@@ -125,7 +125,7 @@ async def test_skill_permissions_binding_and_immutable_tasks(app, tmp_path):
             t["name"] for t in definitions(False, True)
         }
         assert "import_skill" not in {t["name"] for t in definitions(True, False)}
-        with pytest.raises(ValueError, match="Builder"):
+        with pytest.raises(ValueError, match="authoring unavailable"):
             await invoke(app.state.manager, task, "list_skills", {}, "forged")
 
 

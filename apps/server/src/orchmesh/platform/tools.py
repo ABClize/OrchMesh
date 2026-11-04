@@ -8,7 +8,10 @@ from ..storage import AgentDefinition, Memory, Preference, Task, ToolReceipt
 
 
 def definitions(
-    creator: bool, skill_admin: bool = False, skill_author: bool = False
+    creator: bool,
+    skill_admin: bool = False,
+    skill_author: bool = False,
+    agent_author: bool = False,
 ) -> list[dict]:
     tools = [
         {
@@ -113,7 +116,7 @@ def definitions(
                 },
             }
         )
-    if creator:
+    if creator or agent_author:
         tools.extend(
             [
                 {
@@ -138,7 +141,7 @@ def definitions(
                 "parameters": {},
             }
         )
-        if skill_admin:
+        if creator and skill_admin:
             tools.append(
                 {
                     "name": "import_skill",
@@ -182,7 +185,9 @@ def definitions(
                         "items": {"type": "string"},
                         "description": (
                             "Allowed capabilities: collaboration, execution, web; "
-                            "use [] for none."
+                            "new agents default to execution and web. "
+                            "Enable collaboration when needed; use [] for none. "
+                            "Omitting tools on an edit preserves the existing choice."
                         ),
                     },
                     "skills": {
@@ -211,7 +216,7 @@ def definitions(
 
 
 async def invoke(engine, task: Task, name: str, args: dict, call_id: str):
-    if name not in {tool["name"] for tool in definitions(True, True, True)}:
+    if name not in {tool["name"] for tool in definitions(True, True, True, True)}:
         raise ValueError("Unknown platform tool")
     key = f"{task.id}:{call_id}"
     async with engine.db.sessions() as session:
@@ -317,28 +322,42 @@ async def invoke(engine, task: Task, name: str, args: dict, call_id: str):
                     ]
                 }
             elif name == "save_agent_draft":
-                # Caller capability is fixed by the creator
-                # conversation, never by a model flag.
                 from ..storage import Conversation
+                from .authoring import agent_author
 
-                conversation = await session.get(Conversation, task.conversation_id)
-                if not conversation.creator:
+                saved = await session.get(Task, task.id, with_for_update=True)
+                conversation = (
+                    await session.get(Conversation, saved.conversation_id)
+                    if saved
+                    else None
+                )
+                if (
+                    not saved
+                    or saved.owner_id != task.owner_id
+                    or not agent_author(saved, conversation)
+                ):
                     raise ValueError("Draft authoring unavailable")
+                receipt = await session.get(ToolReceipt, key)
+                if receipt:
+                    return receipt.result
                 identifier = args.get("id") or str(uuid.uuid5(uuid.NAMESPACE_URL, key))
                 agent = await session.get(AgentDefinition, identifier)
-                if agent and agent.owner_id != task.owner_id:
+                if agent and (agent.owner_id != task.owner_id or agent.archived):
                     raise ValueError("Draft ownership mismatch")
                 definition = {
                     "name": args["name"],
                     "description": args["description"],
                     "instructions": args["instructions"],
                 }
+                if "tools" in args:
+                    definition["tools"] = args["tools"]
+                elif agent and "tools" in agent.draft:
+                    definition["tools"] = agent.draft["tools"]
                 from .catalog import Definition
 
                 definition = Definition.model_validate(
                     {
                         **definition,
-                        "tools": args.get("tools", []),
                         "knowledge_ids": args.get("knowledge_ids", []),
                         "skills": args.get("skills", []),
                     }
@@ -346,6 +365,12 @@ async def invoke(engine, task: Task, name: str, args: dict, call_id: str):
                 from .skills import freeze_skills
 
                 await freeze_skills(session, definition["skills"])
+                from ..storage import Knowledge
+
+                for knowledge_id in definition["knowledge_ids"]:
+                    knowledge = await session.get(Knowledge, knowledge_id)
+                    if not knowledge or knowledge.owner_id != task.owner_id:
+                        raise ValueError("Knowledge must belong to the author")
                 if agent is None:
                     agent = AgentDefinition(
                         id=identifier, owner_id=task.owner_id, name=args["name"]
@@ -357,6 +382,7 @@ async def invoke(engine, task: Task, name: str, args: dict, call_id: str):
                     definition,
                 )
                 result = {
+                    "kind": "orchmesh.agent-draft",
                     "draft_id": identifier,
                     "status": "draft",
                     "definition": definition,

@@ -16,12 +16,45 @@ import {
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { Thread } from "@/components/assistant-ui/elements/thread.aui";
 import { useDetails } from "@/features/observation/detailsStore";
-import { AffectTool } from "./AffectTool";
-import type { PropsWithChildren } from "react";
+import { ChatTool, ChatToolUIs } from "./AffectTool";
+import { ChatRunIndicator } from "./ChatQuestions";
+import { ChatToolGroup } from "./ChatToolGroup";
+import { RequestTiming, RequestTimingProvider } from "./RequestTiming";
+import type { Call } from "@/features/observation/model";
+import { useSessionTrace } from "@/features/observation/useSessionTrace";
+import { useAgentGraph } from "@/features/observation/hooks";
+
+const trace = vi.hoisted((): { calls: Call[] } => ({ calls: [] }));
+vi.mock("@/features/observation/hooks", () => ({
+  useAgentGraph: vi.fn(() => ({
+    data: { nodes: [], edges: [], calls: trace.calls },
+    connection: "live",
+    retry: vi.fn(),
+  })),
+}));
+vi.mock("@/features/observation/useSessionTrace", () => ({
+  useSessionTrace: vi.fn((taskId: string) => ({ taskId })),
+}));
+vi.mock("@/features/observation/RequestProcess", () => ({
+  RequestProcess: ({
+    call,
+    onSelectTask,
+  }: {
+    call: Call;
+    onSelectTask: (id: string) => void;
+  }) => (
+    <section aria-label="展开的请求记录">
+      <p>{call.id}</p>
+      <button onClick={() => onSelectTask("child-old")}>查看协作结果</button>
+    </section>
+  ),
+}));
 
 const components = {
-  ToolFallback: AffectTool,
-  ToolGroup: ({ children }: PropsWithChildren) => <div>{children}</div>,
+  ToolFallback: ChatTool,
+  ToolGroup: ChatToolGroup,
+  AssistantMessageFooter: RequestTiming,
+  AssistantMessageIndicator: ChatRunIndicator,
 };
 function message(id: string, taskId?: string, running = false): ThreadMessage {
   return {
@@ -51,6 +84,146 @@ function message(id: string, taskId?: string, running = false): ThreadMessage {
     },
   };
 }
+
+function groupedMessage(names: string[], failed = false): ThreadMessage {
+  const base = message("grouped");
+  if (base.role !== "assistant") throw new Error("Expected assistant fixture");
+  return {
+    ...base,
+    content: names.map((toolName, index) => ({
+      type: "tool-call",
+      toolName,
+      toolCallId: `call-${index}`,
+      args: {},
+      argsText: "{}",
+      result: "result",
+      isError: failed && index === 0,
+    })),
+  };
+}
+
+test("plain and tool replies use the same icon-free timing component", () => {
+  trace.calls = [timedCall("plain", 9), timedCall("tools", 12)];
+  const plain = message("plain-message", "plain");
+  const view = render(
+    <Harness
+      messages={[
+        { ...plain, content: [{ type: "text", text: "普通回答" }] },
+        message("tool-message", "tools"),
+      ]}
+    />,
+  );
+  const timings = view.container.querySelectorAll(
+    '[data-slot="message-timing"]',
+  );
+  expect(timings).toHaveLength(2);
+  expect(timings[0].className).toBe(timings[1].className);
+  timings.forEach((timing) => expect(timing.querySelector("svg")).toBeNull());
+});
+
+test("starting a reply uses the upstream pulse without an extra processing label", () => {
+  const waiting = message("waiting", "new-task", true);
+  if (waiting.role !== "assistant")
+    throw new Error("Expected assistant fixture");
+  const view = render(<Harness messages={[{ ...waiting, content: [] }]} />);
+  expect(screen.queryByText("正在处理")).toBeNull();
+  expect(
+    view.container.querySelector(
+      '[data-slot="aui_assistant-message-indicator"]',
+    ),
+  ).toHaveTextContent("●");
+});
+
+test("ordinary consecutive operations use the existing expandable tool group", () => {
+  render(<Harness messages={[groupedMessage(["bash", "web_fetch"])]} />);
+  const group = screen.getByRole("button", {
+    name: "2 项操作",
+  });
+  expect(group).toHaveAttribute("aria-expanded", "false");
+  fireEvent.click(group);
+  expect(group).toHaveAttribute("aria-expanded", "true");
+  expect(screen.getAllByRole("button", { name: /执行结束/ })).toHaveLength(2);
+});
+
+test("collapsed tool details do no result serialization until opened", () => {
+  const toJSON = vi.fn(() => ({ output: "large-result ".repeat(10000) }));
+  const base = groupedMessage(["bash"]);
+  if (base.role !== "assistant") throw new Error("Expected assistant fixture");
+  const withResult = {
+    ...base,
+    content: base.content.map((part) =>
+      part.type === "tool-call" ? { ...part, result: { toJSON } } : part,
+    ),
+  };
+  render(<Harness messages={[withResult]} />);
+  expect(toJSON).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "1 项操作" }));
+  expect(toJSON).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: /运行命令/ }));
+  expect(toJSON).toHaveBeenCalled();
+});
+
+test("draft results and errors remain visible instead of being hidden in a tool group", () => {
+  const view = render(
+    <Harness
+      messages={[
+        groupedMessage([
+          "bash",
+          "web_fetch",
+          "search_skills",
+          "save_agent_draft",
+        ]),
+      ]}
+    />,
+  );
+  expect(screen.getByRole("button", { name: "3 项操作" })).toHaveAttribute(
+    "aria-expanded",
+    "false",
+  );
+  expect(screen.getAllByRole("button", { name: /执行结束/ })).toHaveLength(1);
+  view.rerender(
+    <Harness messages={[groupedMessage(["bash", "web_fetch"], true)]} />,
+  );
+  expect(screen.getByRole("button", { name: "2 项操作" })).toHaveAttribute(
+    "aria-expanded",
+    "true",
+  );
+  expect(screen.getByText("执行失败")).toBeVisible();
+});
+
+test("a persisted quote is readable and copying a user message retains its full context", async () => {
+  const copy = vi.fn().mockResolvedValue(undefined);
+  const clipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+  Object.defineProperty(navigator, "clipboard", {
+    configurable: true,
+    value: { writeText: copy },
+  });
+  const text = "解释这句话\n\n引用内容：\n> 先核对日期\n> 再检查金额";
+  const base = message("base");
+  try {
+    render(
+      <Harness
+        messages={[
+          {
+            id: "question",
+            role: "user",
+            createdAt: base.createdAt,
+            attachments: [],
+            metadata: { custom: {} },
+            content: [{ type: "text", text }],
+          },
+        ]}
+      />,
+    );
+    expect(screen.getByText("解释这句话")).toBeVisible();
+    expect(screen.getByText(/先核对日期/)).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "复制消息" }));
+    await waitFor(() => expect(copy).toHaveBeenCalledWith(text));
+  } finally {
+    if (clipboard) Object.defineProperty(navigator, "clipboard", clipboard);
+    else Reflect.deleteProperty(navigator, "clipboard");
+  }
+});
 function Harness({
   messages,
   latestTaskId,
@@ -73,15 +246,20 @@ function Harness({
   });
   return (
     <AssistantRuntimeProvider runtime={runtime}>
-      <TooltipProvider>
-        <div data-latest-task={latest}>
-          <Thread components={components} readOnly />
-        </div>
-      </TooltipProvider>
+      <ChatToolUIs />
+      <RequestTimingProvider conversationId="conversation">
+        <TooltipProvider>
+          <div data-latest-task={latest}>
+            <Thread components={components} readOnly />
+          </div>
+        </TooltipProvider>
+      </RequestTimingProvider>
     </AssistantRuntimeProvider>
   );
 }
 beforeEach(() => {
+  trace.calls = [];
+  vi.clearAllMocks();
   vi.stubGlobal(
     "ResizeObserver",
     class {
@@ -104,6 +282,131 @@ beforeEach(() => {
     removeEventListener: vi.fn(),
   }));
   HTMLElement.prototype.scrollTo = vi.fn();
+});
+
+function timedCall(
+  id: string,
+  seconds: number,
+  changes: Partial<Call> = {},
+): Call {
+  const start = new Date("2026-11-05T00:00:00Z");
+  return {
+    id,
+    conversation_id: "conversation",
+    root_id: id,
+    parent_id: null,
+    session_id: "native-session",
+    session_legacy: false,
+    agent_id: null,
+    version_id: null,
+    name: "OrchMesh",
+    prompt: "同样的请求",
+    status: "completed",
+    activity: "completed",
+    worker_attached: false,
+    created_at: start.toISOString(),
+    finished_at: new Date(start.getTime() + seconds * 1000).toISOString(),
+    error: null,
+    sandbox_requested: false,
+    revision: 1,
+    ...changes,
+  };
+}
+
+test("each response shows its own trace duration without loading execution records", () => {
+  trace.calls = [timedCall("task-old", 341), timedCall("task-current", 3723)];
+  render(
+    <Harness
+      messages={[
+        message("legacy"),
+        message("older", "task-old"),
+        message("current", "task-current"),
+      ]}
+    />,
+  );
+  expect(screen.getByText("用时 5分钟41秒")).toBeVisible();
+  expect(screen.getByText("用时 1小时2分钟3秒")).toBeVisible();
+  expect(screen.getAllByText(/^用时/)).toHaveLength(2);
+  expect(useSessionTrace).not.toHaveBeenCalled();
+});
+
+test("long conversations index timing through one shared graph reader", () => {
+  trace.calls = Array.from({ length: 40 }, (_, i) =>
+    timedCall(`task-${i}`, i + 1),
+  );
+  render(
+    <Harness messages={trace.calls.map((call) => message(call.id, call.id))} />,
+  );
+  expect(screen.getAllByText(/^用时/)).toHaveLength(40);
+  expect(vi.mocked(useAgentGraph).mock.calls.length).toBeLessThan(3);
+  expect(useSessionTrace).not.toHaveBeenCalled();
+});
+
+test("text-only replies show duration without an empty process disclosure", () => {
+  trace.calls = [timedCall("plain-task", 9)];
+  const base = message("plain", "plain-task");
+  render(
+    <Harness
+      messages={[{ ...base, content: [{ type: "text", text: "回答" }] }]}
+    />,
+  );
+  expect(screen.getByText("用时 9秒")).toBeVisible();
+  expect(screen.queryByRole("button", { name: /^用时/ })).toBeNull();
+});
+
+test("timing stays independent of the native tool group without another history reader", () => {
+  trace.calls = [timedCall("task-old", 341), timedCall("task-current", 7)];
+  render(
+    <Harness
+      messages={[
+        message("older", "task-old"),
+        message("current", "task-current"),
+      ]}
+    />,
+  );
+  const timing = screen.getByText("用时 5分钟41秒");
+  expect(timing).not.toHaveAttribute("aria-expanded");
+  const earlier = screen.getAllByRole("button", { name: "1 项操作" })[0];
+  fireEvent.click(earlier);
+  expect(earlier).toHaveAttribute("aria-expanded", "true");
+  expect(
+    screen.getByRole("button", { name: /执行结束.*运行命令/ }),
+  ).toBeVisible();
+  expect(useSessionTrace).not.toHaveBeenCalled();
+  expect(screen.queryByRole("region", { name: "展开的请求记录" })).toBeNull();
+  fireEvent.click(earlier);
+  expect(
+    screen.queryByRole("button", { name: /执行结束.*运行命令/ }),
+  ).toBeNull();
+  expect(useDetails.getState().open).toBe(false);
+});
+
+test("missing, invalid, unfinished and foreign trace times are never replaced with guessed durations", () => {
+  trace.calls = [
+    timedCall("no-end", 2, { finished_at: null }),
+    timedCall("invalid", 2, { created_at: "unknown" }),
+    timedCall("reversed", -1),
+    timedCall("running", 2, { status: "running" }),
+    timedCall("foreign", 2, { conversation_id: "another-conversation" }),
+  ];
+  render(
+    <Harness messages={trace.calls.map((call) => message(call.id, call.id))} />,
+  );
+  expect(screen.queryByText(/^用时/)).toBeNull();
+  expect(useSessionTrace).not.toHaveBeenCalled();
+});
+
+test("a request split across several assistant bubbles gets one duration on its last response", () => {
+  trace.calls = [timedCall("same-task", 0.4)];
+  render(
+    <Harness
+      messages={[
+        message("intermediate", "same-task"),
+        message("last", "same-task"),
+      ]}
+    />,
+  );
+  expect(screen.getAllByText("用时 不到1秒")).toHaveLength(1);
 });
 afterEach(() => {
   cleanup();
@@ -134,9 +437,7 @@ test("admitting a new request hides prior detail actions before its first reply 
   view.rerender(<Harness messages={messages} latestTaskId="task-new" />);
   expect(screen.queryByRole("button", { name: "查看本次详情" })).toBeNull();
   expect(screen.queryByRole("button", { name: "查看详情" })).toBeNull();
-  expect(
-    screen.getByRole("button", { name: /运行命令.*执行完成/ }),
-  ).toBeTruthy();
+  expect(screen.getByRole("button", { name: "1 项操作" })).toBeTruthy();
 });
 
 test("legacy tools retain expansion and copying without offering a guessed Task jump", async () => {
@@ -150,7 +451,8 @@ test("legacy tools retain expansion and copying without offering a guessed Task 
     render(<Harness messages={[message("legacy-task-looking-id")]} />);
     expect(screen.queryByRole("button", { name: "查看本次详情" })).toBeNull();
     expect(screen.queryByRole("button", { name: "查看详情" })).toBeNull();
-    const header = screen.getByRole("button", { name: /运行命令.*执行完成/ });
+    fireEvent.click(screen.getByRole("button", { name: "1 项操作" }));
+    const header = screen.getByRole("button", { name: /执行结束.*运行命令/ });
     expect(header).toHaveAttribute("aria-expanded", "false");
     fireEvent.click(header);
     expect(header).toHaveAttribute("aria-expanded", "true");

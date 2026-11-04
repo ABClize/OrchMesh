@@ -62,7 +62,7 @@ export function Workbench({
       previous.desktop &&
       previous.expanded !== state.expanded
     )
-      panel.current?.resize(state.expanded ? "70%" : "42%");
+      panel.current?.resize(state.expanded ? "70%" : 420);
   }, [desktop, open, state.expanded, panel]);
   useEffect(() => () => useDetails.getState().reset(), []);
   const details = open ? (
@@ -73,14 +73,14 @@ export function Workbench({
     />
   ) : null;
   return (
-    <ConversationGraphProvider conversationId={conversationId} active={open}>
+    <ConversationGraphProvider conversationId={conversationId} active={active}>
       <ConversationDetailsProvider
         conversationId={conversationId ?? ""}
         enabled={open}
       >
         <div className="workbench min-w-0 flex-1">
           <ResizablePanelGroup orientation="horizontal">
-            <ResizablePanel id="chat" minSize="20%" defaultSize="58%">
+            <ResizablePanel id="chat" minSize="20%">
               {children}
             </ResizablePanel>
             {desktop && open && (
@@ -91,7 +91,12 @@ export function Workbench({
                   panelRef={panel}
                   minSize="340px"
                   maxSize="75%"
-                  defaultSize={state.expanded ? "70%" : "42%"}
+                  defaultSize={state.expanded ? "70%" : 420}
+                  groupResizeBehavior={
+                    state.expanded
+                      ? "preserve-relative-size"
+                      : "preserve-pixel-size"
+                  }
                 >
                   {details}
                 </ResizablePanel>

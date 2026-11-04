@@ -179,8 +179,6 @@ def extract_upload(data: bytes, filename: str, root: Path) -> Path:
 
 
 async def store(session, settings, directory, source, replace_id=None, expected=None):
-    revision = await snapshot(session, settings, directory)
-    definition, digest = revision.definition, revision.id
     existing = (
         await session.get(
             Skill, replace_id, with_for_update=True, populate_existing=True
@@ -190,6 +188,12 @@ async def store(session, settings, directory, source, replace_id=None, expected=
     )
     if replace_id and not existing:
         raise ValueError("Skill 不存在")
+    if existing and existing.builtin:
+        from .builtin_skills import PROTECTED
+
+        raise ValueError(PROTECTED)
+    revision = await snapshot(session, settings, directory)
+    definition, digest = revision.definition, revision.id
     if existing and expected != existing.revision:
         raise ValueError("Skill 已更新，请重新读取后再编辑")
     conflict = await session.scalar(
@@ -213,7 +217,15 @@ async def store(session, settings, directory, source, replace_id=None, expected=
 def export(item):
     return {
         key: getattr(item, key)
-        for key in ("id", "name", "description", "source", "revision", "enabled")
+        for key in (
+            "id",
+            "name",
+            "description",
+            "source",
+            "revision",
+            "enabled",
+            "builtin",
+        )
     }
 
 
@@ -231,6 +243,12 @@ async def draft_users(session: AsyncSession, identifier: str) -> list[AgentDefin
 
 
 async def import_source(session, settings, body: SourceImport):
+    if body.replace_id:
+        target = await session.get(Skill, body.replace_id)
+        if target and target.builtin:
+            from .builtin_skills import PROTECTED
+
+            raise ValueError(PROTECTED)
     # Deliberately reject local paths / arbitrary CLI flags from remote callers.
     if not (
         body.source.startswith("https://")
@@ -300,19 +318,18 @@ async def freeze_skills(session, bindings: list[dict]) -> list[dict]:
 
 
 async def default_assistant_skills(session: AsyncSession, owner) -> list[dict]:
-    item = await session.scalar(
+    items = await session.scalars(
         select(Skill)
-        .join(SkillInstallation, SkillInstallation.skill_id == Skill.id)
         .where(
-            Skill.name == "skill-creator",
+            Skill.builtin.is_(True),
             Skill.enabled.is_(True),
-            SkillInstallation.owner_id == owner,
         )
+        .order_by(Skill.name)
         .with_for_update(read=True)
     )
-    if item is None:
-        return []
-    return await freeze_skills(session, [{"id": item.id, "revision": item.revision}])
+    return await freeze_skills(
+        session, [{"id": item.id, "revision": item.revision} for item in items]
+    )
 
 
 async def task_skills(session, bindings, root: Path) -> list[dict]:
@@ -357,7 +374,10 @@ def router(settings, auth, db):
                     )
                 )
             )
-            return [{**export(row), "installed": row.id in installed} for row in rows]
+            return [
+                {**export(row), "installed": row.builtin or row.id in installed}
+                for row in rows
+            ]
 
     @api.get("/{identifier}")
     async def detail(
@@ -380,8 +400,8 @@ def router(settings, auth, db):
             agents = await draft_users(session, identifier)
             return {
                 **export(item),
-                "installed": await session.get(SkillInstallation, (user.id, item.id))
-                is not None,
+                "installed": item.builtin
+                or await session.get(SkillInstallation, (user.id, item.id)) is not None,
                 "author_id": str(item.author_id) if item.author_id else None,
                 "definition": rev.definition,
                 "revision": rev.id,
@@ -460,6 +480,10 @@ def router(settings, auth, db):
             item = await session.get(Skill, identifier, with_for_update=True)
             if not item:
                 raise HTTPException(404)
+            if item.builtin:
+                from .builtin_skills import PROTECTED
+
+                raise HTTPException(409, PROTECTED)
             if item.revision != body.revision:
                 raise HTTPException(409, "Skill 已更新")
             item.enabled = body.enabled
@@ -476,6 +500,10 @@ def router(settings, auth, db):
             item = await session.get(Skill, identifier, with_for_update=True)
             if not item:
                 raise HTTPException(404, "技能不存在或已删除。")
+            if item.builtin:
+                from .builtin_skills import PROTECTED
+
+                raise HTTPException(409, PROTECTED)
             if item.revision != revision:
                 raise HTTPException(409, "技能内容已更新，请关闭弹窗后重新打开再删除。")
             agents = await draft_users(session, identifier)

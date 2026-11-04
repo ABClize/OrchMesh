@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Plus, Trash2 } from "lucide-react";
 import { PageHeader } from "@/components/page-header";
+import { ResourceEmpty } from "@/components/resource-empty";
 import { platformRequest } from "@/lib/platform";
 import { requestNavigation, useUnsavedChanges } from "@/lib/unsavedChanges";
 import { Button } from "@/components/ui/button";
@@ -120,8 +121,8 @@ export function McpLibrary() {
     );
   }
   return (
-    <section className="h-full overflow-y-auto p-6">
-      <div className="mx-auto flex max-w-5xl flex-col gap-5">
+    <section className="platform-page h-full">
+      <div className="platform-page-inner flex flex-col gap-6">
         <PageHeader
           kind="mcp"
           title="MCP"
@@ -145,9 +146,16 @@ export function McpLibrary() {
             重新读取
           </Button>
         ) : !list.data?.length ? (
-          <p className="text-sm text-muted-foreground">
-            还没有 MCP 连接。添加服务地址即可使用。
-          </p>
+          <ResourceEmpty
+            kind="mcp"
+            title="还没有 MCP 连接"
+            description="添加工具服务地址，启用后即可在对话中自动加载"
+            action={
+              <Button variant="outline" onClick={() => edit()}>
+                添加连接
+              </Button>
+            }
+          />
         ) : (
           <div className="grid gap-4 sm:grid-cols-2">
             {list.data.map((item) => (

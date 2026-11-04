@@ -440,8 +440,9 @@ async def test_review_migration_preserves_old_catalog_and_public_history(tmp_pat
         data_dir=tmp_path,
         ORCHMESH_DATABASE_URL=f"sqlite+aiosqlite:///{path}",
     )
-    await alembic(settings, "upgrade", "head")
-    await alembic(settings, "upgrade", "head")
+    # Pin the migration under test; later catalog seeds have separate coverage.
+    await alembic(settings, "upgrade", "i20261104_skill_review")
+    await alembic(settings, "upgrade", "i20261104_skill_review")
     with sqlite3.connect(path) as c:
         assert c.execute(
             "SELECT id,name,revision,enabled,author_id FROM skill"

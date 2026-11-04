@@ -78,6 +78,7 @@ function Workspace() {
   }
   function navigate(value: typeof page, changeSelection?: () => void) {
     requestNavigation(() => {
+      if (value === "agents") setAgentDraftId(null);
       activatePage(value);
       changeSelection?.();
     });
@@ -91,6 +92,11 @@ function Workspace() {
     });
   }
   const [skillDraftId, setSkillDraftId] = useState<string | null>(null);
+  const [agentDraftId, setAgentDraftId] = useState<string | null>(null);
+  const [creatorSkill, setCreatorSkill] = useState<
+    "agent-creator" | "skill-creator" | null
+  >(null);
+  const [creatorInvocation, setCreatorInvocation] = useState(0);
   const [projectId, setProjectId] = useState<string | null>(null);
   const [error, setError] = useState("");
   const [showConversations, setShowConversations] = useState(false);
@@ -128,8 +134,23 @@ function Workspace() {
         useDetails.getState().close();
       });
     }
-    function creator() {
+    function agentDraft(event: Event) {
       requestNavigation(() => {
+        setAgentDraftId((event as CustomEvent<string>).detail);
+        setPageTrail(["chat"]);
+        setPage("agents");
+        setShowConversations(false);
+        useDetails.getState().close();
+      });
+    }
+    function creator(event: Event) {
+      requestNavigation(() => {
+        setCreatorInvocation((value) => value + 1);
+        setCreatorSkill(
+          event.type === "orchmesh:agent-creator"
+            ? "agent-creator"
+            : "skill-creator",
+        );
         setError("");
         setId(null);
         setProjectId(null);
@@ -141,9 +162,13 @@ function Workspace() {
       });
     }
     window.addEventListener("orchmesh:skill-creator", creator);
+    window.addEventListener("orchmesh:agent-creator", creator);
+    window.addEventListener("orchmesh:agent-draft", agentDraft);
     window.addEventListener("orchmesh:skill-draft", draft);
     return () => {
       window.removeEventListener("orchmesh:skill-creator", creator);
+      window.removeEventListener("orchmesh:agent-creator", creator);
+      window.removeEventListener("orchmesh:agent-draft", agentDraft);
       window.removeEventListener("orchmesh:skill-draft", draft);
     };
   }, [setId]);
@@ -159,6 +184,8 @@ function Workspace() {
       watchSession(() => {
         setProjectId(null);
         setSkillDraftId(null);
+        setAgentDraftId(null);
+        setCreatorSkill(null);
         setStarting(false);
         useChat.getState().reset();
         useDetails.getState().reset();
@@ -177,6 +204,7 @@ function Workspace() {
   const busy = signIn.isPending || starting;
   const newChat = () => {
     requestNavigation(() => {
+      setCreatorSkill(null);
       setError("");
       activatePage("chat");
       setId(null);
@@ -386,7 +414,13 @@ function Workspace() {
           readOnly={historyReadOnly || !!currentConversation?.archived}
         >
           <main className="workspace-main">
-            <header className="chat-header">
+            <header
+              className="chat-header"
+              data-resource-page={
+                ["agents", "skills", "mcp", "context"].includes(page) ||
+                undefined
+              }
+            >
               {page !== "chat" ? (
                 <PageBackButton onFallback={backPage} />
               ) : currentConversation?.archived ? (
@@ -410,23 +444,15 @@ function Workspace() {
               >
                 <PanelLeft />
               </Button>
-              <span className="min-w-0 flex-1 truncate">
-                {page === "skills"
-                  ? "技能库"
-                  : page === "mcp"
-                    ? "MCP"
-                    : page === "admin"
-                      ? "管理后台"
-                      : page === "settings"
-                        ? "设置"
-                        : page === "agents"
-                          ? "智能体库"
-                          : page === "context"
-                            ? "知识与记忆"
-                            : id
-                              ? (conversations.data?.find((c) => c.id === id)
-                                  ?.title ?? "新对话")
-                              : "工作空间"}
+              <span className="workspace-page-title min-w-0 flex-1 truncate">
+                {page === "admin"
+                  ? "管理后台"
+                  : page === "settings"
+                    ? "设置"
+                    : page === "chat" && id
+                      ? (conversations.data?.find((c) => c.id === id)?.title ??
+                        "新对话")
+                      : "工作空间"}
               </span>
               {page === "chat" && (
                 <Button
@@ -464,11 +490,13 @@ function Workspace() {
             )}
             {page === "agents" && (
               <Library
-                onStart={async (agent, creator = false) => {
+                key={agentDraftId ?? "catalog"}
+                initialDraftId={agentDraftId}
+                onStart={async (agent) => {
                   const value = await platformRequest<{ id: string }>(
                     "/conversations",
                     "POST",
-                    { agent_id: agent, creator },
+                    { agent_id: agent },
                   );
                   setId(value.id);
                   setProjectId(null);
@@ -538,11 +566,13 @@ function Workspace() {
               ) : (
                 <Suspense fallback={<p className="p-6">正在准备工作空间…</p>}>
                   <DraftChat
-                    key={`${me.data.id}:${projectId ?? "default"}`}
+                    key={`${me.data.id}:${projectId ?? "default"}:${creatorSkill ? `${creatorSkill}:${creatorInvocation}` : "ordinary"}`}
                     ownerId={me.data.id}
                     projectId={projectId}
+                    creatorSkill={creatorSkill}
                     onBusyChange={setStarting}
                     onStarted={(conversationId) => {
+                      setCreatorSkill(null);
                       setId(conversationId);
                       setShowConversations(false);
                       void query.invalidateQueries({

@@ -14,6 +14,12 @@ import { platformRequest } from "@/lib/platform";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { LoadingNotice } from "@/components/loading-notice";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipProvider,
+  TooltipTrigger,
+} from "@/components/ui/tooltip";
 import { Field, FieldLabel } from "@/components/ui/field";
 import {
   Dialog,
@@ -68,131 +74,144 @@ export function Navigation({
     }
   }
   return (
-    <nav
-      className="flex min-h-40 flex-1 flex-col gap-2 overflow-y-auto"
-      aria-label="对话列表"
-    >
-      <div className="conversation-search">
-        <Search aria-hidden="true" />
-        <Input
-          aria-label="搜索对话"
-          placeholder="搜索对话…"
-          value={search}
-          onChange={(event) => setSearch(event.target.value)}
-        />
-      </div>
-      {error && <p role="alert">{error}</p>}
-      <p className="sidebar-section-label">
-        最近对话{!loading && !failed ? ` · ${visible.length}` : ""}
-      </p>
-      {loading && <LoadingNotice label="正在读取对话…" className="min-h-16" />}
-      {!loading && !failed && !visible.length && (
-        <p className="px-3 py-6 text-sm text-muted-foreground">
-          {search ? "没有匹配的对话" : "开始一段新对话"}
-        </p>
-      )}
-      {visible.map((row) => (
-        <div
-          key={row.id}
-          data-selected={row.id === id}
-          className="conversation-row flex items-center gap-1"
-        >
-          <Button
-            variant="ghost"
-            aria-current={row.id === id ? "page" : undefined}
-            className="min-w-0 flex-1 justify-start truncate"
-            onClick={() => onSelect(row)}
-          >
-            {row.pinned && <Pin />}
-            {row.title}
-          </Button>
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button
-                variant="ghost"
-                size="icon"
-                aria-label={`${row.title} 的操作`}
-              >
-                <MoreHorizontal />
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent>
-              <DropdownMenuGroup>
-                <DropdownMenuItem onSelect={() => setRenaming(row)}>
-                  <Pencil />
-                  重命名
-                </DropdownMenuItem>
-                <DropdownMenuItem
-                  onSelect={() => void update(row, { pinned: !row.pinned })}
-                >
-                  {row.pinned ? <PinOff /> : <Pin />}
-                  {row.pinned ? "取消置顶" : "置顶"}
-                </DropdownMenuItem>
-                <DropdownMenuItem
-                  onSelect={() => {
-                    void update(row, { archived: true });
-                  }}
-                >
-                  <Archive />
-                  归档
-                </DropdownMenuItem>
-                <DropdownMenuItem
-                  onSelect={() => {
-                    void platformRequest<Conversation>(
-                      `/conversations/${row.id}/fork`,
-                      "POST",
-                    )
-                      .then(async (value) => {
-                        await query.invalidateQueries({
-                          queryKey: ["conversations"],
-                        });
-                        onSelect(value);
-                      })
-                      .catch((cause) => setError(cause.message));
-                  }}
-                >
-                  <GitBranch />
-                  在新对话继续
-                </DropdownMenuItem>
-              </DropdownMenuGroup>
-            </DropdownMenuContent>
-          </DropdownMenu>
-        </div>
-      ))}
-      <Dialog
-        open={!!renaming}
-        onOpenChange={(open) => {
-          if (!open) setRenaming(null);
-        }}
+    <TooltipProvider delayDuration={400}>
+      <nav
+        className="flex min-h-40 flex-1 flex-col gap-2 overflow-y-auto"
+        aria-label="对话列表"
       >
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>重命名对话</DialogTitle>
-            <DialogDescription>更改列表中的名称。</DialogDescription>
-          </DialogHeader>
-          <form
-            onSubmit={(event) => {
-              event.preventDefault();
-              if (renaming)
-                void update(renaming, {
-                  title: String(new FormData(event.currentTarget).get("title")),
-                });
-            }}
+        <div className="conversation-search">
+          <Search aria-hidden="true" />
+          <Input
+            aria-label="搜索对话"
+            placeholder="搜索对话…"
+            value={search}
+            onChange={(event) => setSearch(event.target.value)}
+          />
+        </div>
+        {error && <p role="alert">{error}</p>}
+        <p className="sidebar-section-label">
+          最近对话{!loading && !failed ? ` · ${visible.length}` : ""}
+        </p>
+        {loading && (
+          <LoadingNotice label="正在读取对话…" className="min-h-16" />
+        )}
+        {!loading && !failed && !visible.length && (
+          <p className="px-3 py-6 text-sm text-muted-foreground">
+            {search ? "没有匹配的对话" : "开始一段新对话"}
+          </p>
+        )}
+        {visible.map((row) => (
+          <div
+            key={row.id}
+            data-selected={row.id === id}
+            className="conversation-row flex items-center gap-1"
           >
-            <Field>
-              <FieldLabel htmlFor="rename">名称</FieldLabel>
-              <Input
-                id="rename"
-                name="title"
-                defaultValue={renaming?.title}
-                required
-                maxLength={120}
-              />
-              <Button type="submit">保存</Button>
-            </Field>
-          </form>
-        </DialogContent>
-      </Dialog>
-    </nav>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  variant="ghost"
+                  aria-current={row.id === id ? "page" : undefined}
+                  className="conversation-title min-w-0 flex-1 justify-start"
+                  onClick={() => onSelect(row)}
+                >
+                  {row.pinned && <Pin />}
+                  <span className="truncate">{row.title}</span>
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent side="right" className="max-w-80 break-words">
+                {row.title}
+              </TooltipContent>
+            </Tooltip>
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  aria-label={`${row.title} 的操作`}
+                >
+                  <MoreHorizontal />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent>
+                <DropdownMenuGroup>
+                  <DropdownMenuItem onSelect={() => setRenaming(row)}>
+                    <Pencil />
+                    重命名
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    onSelect={() => void update(row, { pinned: !row.pinned })}
+                  >
+                    {row.pinned ? <PinOff /> : <Pin />}
+                    {row.pinned ? "取消置顶" : "置顶"}
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    onSelect={() => {
+                      void update(row, { archived: true });
+                    }}
+                  >
+                    <Archive />
+                    归档
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    onSelect={() => {
+                      void platformRequest<Conversation>(
+                        `/conversations/${row.id}/fork`,
+                        "POST",
+                      )
+                        .then(async (value) => {
+                          await query.invalidateQueries({
+                            queryKey: ["conversations"],
+                          });
+                          onSelect(value);
+                        })
+                        .catch((cause) => setError(cause.message));
+                    }}
+                  >
+                    <GitBranch />
+                    在新对话继续
+                  </DropdownMenuItem>
+                </DropdownMenuGroup>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </div>
+        ))}
+        <Dialog
+          open={!!renaming}
+          onOpenChange={(open) => {
+            if (!open) setRenaming(null);
+          }}
+        >
+          <DialogContent>
+            <DialogHeader>
+              <DialogTitle>重命名对话</DialogTitle>
+              <DialogDescription>更改列表中的名称。</DialogDescription>
+            </DialogHeader>
+            <form
+              onSubmit={(event) => {
+                event.preventDefault();
+                if (renaming)
+                  void update(renaming, {
+                    title: String(
+                      new FormData(event.currentTarget).get("title"),
+                    ),
+                  });
+              }}
+            >
+              <Field>
+                <FieldLabel htmlFor="rename">名称</FieldLabel>
+                <Input
+                  id="rename"
+                  name="title"
+                  defaultValue={renaming?.title}
+                  required
+                  maxLength={120}
+                />
+                <Button type="submit">保存</Button>
+              </Field>
+            </form>
+          </DialogContent>
+        </Dialog>
+      </nav>
+    </TooltipProvider>
   );
 }

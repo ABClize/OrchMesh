@@ -22,6 +22,7 @@ export type InstalledSkill = {
   revision: string | null;
   enabled: boolean;
   deleted: boolean;
+  builtin?: boolean;
   installed_at: string;
   used_by: { id: string; name: string }[];
 };
@@ -48,7 +49,7 @@ export function InstalledSkills({ onView }: { onView?: (id: string) => void }) {
       <div>
         <h2 className="text-base font-medium">我安装的</h2>
         <p className="mt-2 text-sm text-muted-foreground">
-          从公共技能库添加。移除只影响个人列表，已有智能体绑定和历史任务保留。
+          系统内置技能始终可用；其他技能可从公共技能库添加或移除。
         </p>
       </div>
       {list.error && (
@@ -78,11 +79,13 @@ export function InstalledSkills({ onView }: { onView?: (id: string) => void }) {
                 <CardTitle className="flex flex-wrap items-center gap-2">
                   <span className="min-w-0 break-words">{item.name}</span>
                   <Badge variant="outline">
-                    {item.deleted
-                      ? "公共版本已删除"
-                      : item.enabled
-                        ? "已添加"
-                        : "已停用"}
+                    {item.builtin
+                      ? "系统内置"
+                      : item.deleted
+                        ? "公共版本已删除"
+                        : item.enabled
+                          ? "已添加"
+                          : "已停用"}
                   </Badge>
                 </CardTitle>
                 <CardDescription className="line-clamp-3">
@@ -105,20 +108,22 @@ export function InstalledSkills({ onView }: { onView?: (id: string) => void }) {
                       查看
                     </Button>
                   )}
-                  <Button
-                    variant="destructive"
-                    disabled={!!removing}
-                    onClick={(event) => {
-                      setNotice("");
-                      setRemoving({
-                        skill: item,
-                        returnFocus: event.currentTarget,
-                      });
-                    }}
-                  >
-                    <Trash2 data-icon="inline-start" />
-                    移除
-                  </Button>
+                  {!item.builtin && (
+                    <Button
+                      variant="destructive"
+                      disabled={!!removing}
+                      onClick={(event) => {
+                        setNotice("");
+                        setRemoving({
+                          skill: item,
+                          returnFocus: event.currentTarget,
+                        });
+                      }}
+                    >
+                      <Trash2 data-icon="inline-start" />
+                      移除
+                    </Button>
+                  )}
                 </div>
               </CardContent>
             </Card>

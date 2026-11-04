@@ -75,6 +75,7 @@ class QuestionAnswer(BaseModel):
 class Prompt(BaseModel):
     request_id: str = Field(default_factory=lambda: str(uuid.uuid4()), max_length=128)
     text: str = Field(min_length=1, max_length=32000)
+    quote: str | None = Field(default=None, min_length=1, max_length=32000)
     review_tools: bool = False
     skills: list[ExplicitSkill] = Field(default_factory=list, max_length=30)
 
@@ -122,6 +123,10 @@ def create_app(settings: Settings | None = None, containers=None) -> FastAPI:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             with application_logging(settings):
                 try:
+                    from .platform.builtin_skills import ensure_builtins
+
+                    async with db.sessions.begin() as session:
+                        await ensure_builtins(session)
                     await bootstrap(db, settings)
                     assert manager.protocol is not None
                     await manager.protocol.initialize()
@@ -535,6 +540,7 @@ def create_app(settings: Settings | None = None, containers=None) -> FastAPI:
             body.text,
             body.request_id,
             skills=[item.model_dump() for item in body.skills],
+            quote=body.quote,
         )
         return RunRead(id=uuid.UUID(identifier))
 

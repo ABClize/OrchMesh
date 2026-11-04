@@ -43,7 +43,8 @@ export function ModelTiming({ item }: { item: ModelRecord }) {
         ))}
       </dl>
       <p className="text-xs text-muted-foreground">
-        TTFT 从本次模型调用开始计算，包含此前重试；工具执行不计入 Duration。
+        TTFT 从模型步骤开始计算，包含输入整理与此前重试；后续工具执行不计入
+        Duration。
       </p>
     </section>
   );

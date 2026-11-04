@@ -221,6 +221,7 @@ class Engine:
         request_id: str,
         *,
         skills: list[dict] | None = None,
+        quote: str | None = None,
         agent_id: str | None = None,
         parent: Task | None = None,
         a2a_id: str | None = None,
@@ -229,6 +230,11 @@ class Engine:
         from .capabilities import request_identity, select_capabilities
 
         skills = skills or []
+        capability_prompt = prompt
+        if quote:
+            prompt += "\n\n引用内容：\n" + "\n".join(
+                "> " + line for line in quote.split("\n")
+            )
         async with self.settings._model_lock, self.db.sessions.begin() as session:
             # Conversation row lock also serializes identical request
             # IDs and history heads.
@@ -337,10 +343,7 @@ class Engine:
                         session, AgentVersion, agent.published_version
                     )
                     version_id, definition = version.id, version.definition
-            if conversation.creator:
-                definition = {"name": "Agent Builder", "instructions": prompts.builder}
-                version_id = "builder-v1"
-            elif not selected:
+            if not selected:
                 from .skills import default_assistant_skills
 
                 try:
@@ -370,6 +373,13 @@ class Engine:
                             session, owner
                         )
                         definition["skill_authoring"] = True
+                        definition["agent_authoring"] = True
+                        definition["agent_authoring_instructions"] = (
+                            "创建或修改可复用智能体时，按需加载 agent-creator Skill，"
+                            "用 list_agent_drafts、list_skills、inspect_skill 检查，"
+                            "通过 save_agent_draft 保存本人草稿并核对返回结果。"
+                            "普通任务不需要创建智能体。试运行与发布由用户在界面发起。"
+                        )
                         definition["skill_authoring_instructions"] = (
                             "本任务允许在 /workspace/ 创作新技能。"
                             "写好完整 SKILL.md 和所有资源后，"
@@ -385,7 +395,7 @@ class Engine:
                 await select_capabilities(
                     session,
                     owner,
-                    prompt,
+                    capability_prompt,
                     definition,
                     skills,
                     pinned=bool(selected or conversation.skill_trial),
@@ -681,15 +691,17 @@ class Engine:
                 else DEFAULTS.platform,
             }
         )
+        from .authoring import agent_author, legacy_builder
+
         specs = definitions(
-            conversation.creator,
+            legacy_builder(task, conversation),
             skill_admin,
             skill_author=bool(task.definition.get("skill_authoring"))
             and task.version_id == "assistant-v1"
             and not task.agent_id
             and not task.parent_id
-            and not conversation.creator
             and not conversation.skill_trial,
+            agent_author=agent_author(task, conversation),
         )
         if not memory_enabled:
             specs = [spec for spec in specs if spec["name"] != "remember_preference"]

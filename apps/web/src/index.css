@@ -458,7 +458,7 @@
 .workbench-nav-toggle {
   display: none;
 }
-@media (min-width: 768px) and (max-width: 1199px) {
+@media (min-width: 768px) and (max-width: 1279px) {
   .workspace-layout[data-details-open="true"] .workspace-sidebar {
     display: none;
   }
@@ -721,7 +721,7 @@
 }
 @media (min-width: 1024px) {
   .workspace-sidebar {
-    gap: 10px;
+    gap: 12px;
     background: color-mix(in srgb, var(--sidebar) 92%, var(--background));
   }
   .sidebar-brand {
@@ -733,7 +733,7 @@
     border-bottom: 1px solid var(--border);
   }
   .workspace-sidebar nav[aria-label="工作空间导航"] button {
-    height: 34px;
+    height: 36px;
     font-size: 13px;
     font-weight: 400;
     gap: 10px;
@@ -746,7 +746,21 @@
     padding-top: 12px;
   }
   .conversation-row {
-    min-height: 34px;
+    min-height: 36px;
+    position: relative;
+  }
+  .workspace-sidebar nav[aria-label="对话列表"] {
+    gap: 4px;
+  }
+  .conversation-row > .conversation-title {
+    height: 36px;
+    padding-right: 36px;
+  }
+  .conversation-row > button:last-child {
+    position: absolute;
+    right: 0;
+    width: 32px;
+    height: 32px;
   }
   .account-trigger {
     border-top: 1px solid var(--border);
@@ -766,8 +780,11 @@
       box-shadow 180ms;
   }
   .aui-composer-input {
-    min-height: 58px;
+    min-height: 40px;
     padding-top: 2px;
+  }
+  .aui-composer-input .aui-lexical-input {
+    min-height: 40px;
   }
   .aui-composer-action-wrapper {
     padding: 0;
@@ -876,18 +893,85 @@
   width: 19px;
   height: 19px;
 }
-.agent-library-empty {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 12px;
-  padding: 48px 16px;
-  text-align: center;
+.resource-empty {
+  min-height: 240px;
+  padding: 40px 24px;
+  gap: 16px;
 }
-.agent-library-empty > svg {
-  width: 28px;
-  height: 28px;
-  color: var(--muted-foreground);
+.skill-catalog-card {
+  --card-spacing: 20px;
+  min-width: 0;
+}
+.skill-catalog-card [data-slot="card-header"] {
+  gap: 8px;
+}
+.skill-catalog-card [data-slot="card-title"] > .entity-icon {
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+.skill-catalog-card [data-slot="badge"] {
+  flex-shrink: 0;
+}
+.skill-catalog-title {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: left;
+  border-radius: 4px;
+  cursor: pointer;
+}
+.skill-catalog-title:hover {
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+.skill-catalog-title:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 4px;
+}
+.skill-catalog-description {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  min-height: 60px;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  line-height: 20px;
+}
+.skill-catalog-footer {
+  margin-top: auto;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  border: 0;
+  background: transparent;
+  padding: 0 20px 20px;
+}
+@media (min-width: 1024px) {
+  .platform-page {
+    padding: 24px 32px 32px;
+  }
+  .platform-page-inner {
+    width: 100%;
+    max-width: 1120px;
+  }
+  .chat-header[data-resource-page="true"] {
+    height: 40px;
+    padding-inline: 32px;
+    border-bottom: 0;
+    color: var(--muted-foreground);
+  }
+  .chat-header[data-resource-page="true"] .workspace-page-title {
+    font-weight: 400;
+    font-size: 12px;
+  }
+  .platform-page [data-slot="button"] {
+    border-radius: 8px;
+  }
+  .aui-thread-root {
+    --composer-radius: 20px !important;
+  }
 }
 @media (prefers-reduced-motion: reduce) {
   .agent-library-card {

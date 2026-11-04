@@ -49,7 +49,7 @@ export function ContextEditor({
     <>
       <Button
         variant={row ? "outline" : "default"}
-        size="sm"
+        size={row ? "sm" : "default"}
         onClick={() => {
           setError("");
           setTitle(row?.title ?? "");

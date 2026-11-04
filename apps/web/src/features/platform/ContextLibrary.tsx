@@ -1,8 +1,9 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { LoadingNotice } from "@/components/loading-notice";
-import { Search, Trash2 } from "lucide-react";
+import { Search, Trash2, Upload } from "lucide-react";
 import { EntityIcon } from "@/components/entity-icon";
 import { PageHeader } from "@/components/page-header";
+import { ResourceEmpty } from "@/components/resource-empty";
 import {
   Dialog,
   DialogContent,
@@ -32,6 +33,7 @@ export function ContextLibrary() {
   const query = useQueryClient();
   const [search, setSearch] = useState("");
   const [tab, setTab] = useState("knowledge");
+  const upload = useRef<HTMLInputElement>(null);
   const [deleting, setDeleting] = useState<{
     kind: "memory" | "knowledge";
     row: ContextItem;
@@ -69,11 +71,64 @@ export function ContextLibrary() {
   });
   return (
     <section className="platform-page">
-      <div className="platform-page-inner flex flex-col gap-5">
+      <div className="platform-page-inner flex flex-col gap-6">
         <PageHeader
           kind="knowledge"
           title="知识与记忆"
           description="管理参考资料与个人偏好。"
+          actions={
+            <>
+              {tab === "knowledge" && (
+                <>
+                  <Button
+                    variant="outline"
+                    disabled={busy}
+                    onClick={() => upload.current?.click()}
+                  >
+                    <Upload data-icon="inline-start" />
+                    导入文件
+                  </Button>
+                  <Field className="hidden">
+                    <FieldLabel htmlFor="knowledge-file">
+                      导入文件（.txt / .md）
+                    </FieldLabel>
+                    <Input
+                      ref={upload}
+                      id="knowledge-file"
+                      type="file"
+                      accept=".txt,.md,.markdown"
+                      disabled={busy}
+                      tabIndex={-1}
+                      onChange={(event) => {
+                        const file = event.target.files?.[0];
+                        if (!file) return;
+                        const input = event.target;
+                        void action(async () => {
+                          if (file.size > 128000)
+                            throw new Error("文本文件过大，请拆分后导入");
+                          const content = await file.text();
+                          if (content.length > 32000)
+                            throw new Error(
+                              "文本超过 32000 字符，请拆分后导入",
+                            );
+                          await platformRequest("/context/knowledge", "POST", {
+                            title: file.name,
+                            content,
+                          });
+                          input.value = "";
+                        });
+                      }}
+                    />
+                  </Field>
+                </>
+              )}
+              <ContextEditor
+                key={tab}
+                kind={tab === "memory" ? "memory" : "knowledge"}
+                onSaved={() => query.invalidateQueries({ queryKey: [tab] })}
+              />
+            </>
+          }
         />
         {error && (
           <Alert variant="destructive">
@@ -123,47 +178,11 @@ export function ContextLibrary() {
               value={kind}
               className="flex flex-col gap-3"
             >
-              <div className="flex items-center justify-between gap-3">
-                <p className="text-sm text-muted-foreground">
-                  {kind === "memory"
-                    ? "保存你的偏好，例如回答语言和写作风格，供后续任务使用。"
-                    : "保存产品介绍、业务规则等资料，再到智能体编辑页添加使用。"}
-                </p>
-                <ContextEditor
-                  kind={kind}
-                  onSaved={() => query.invalidateQueries({ queryKey: [kind] })}
-                />
-              </div>
-              {kind === "knowledge" && (
-                <Field>
-                  <FieldLabel htmlFor="knowledge-file">
-                    导入文件（.txt / .md）
-                  </FieldLabel>
-                  <Input
-                    id="knowledge-file"
-                    type="file"
-                    accept=".txt,.md,.markdown"
-                    disabled={busy}
-                    onChange={(event) => {
-                      const file = event.target.files?.[0];
-                      if (!file) return;
-                      const input = event.target;
-                      void action(async () => {
-                        if (file.size > 128000)
-                          throw new Error("文本文件过大，请拆分后导入");
-                        const content = await file.text();
-                        if (content.length > 32000)
-                          throw new Error("文本超过 32000 字符，请拆分后导入");
-                        await platformRequest("/context/knowledge", "POST", {
-                          title: file.name,
-                          content,
-                        });
-                        input.value = "";
-                      });
-                    }}
-                  />
-                </Field>
-              )}
+              <p className="text-sm text-muted-foreground">
+                {kind === "memory"
+                  ? "保存你的偏好，例如回答语言和写作风格，供后续任务使用。"
+                  : "保存产品介绍、业务规则等资料，再到智能体编辑页添加使用。"}
+              </p>
               {kind === "memory" && (
                 <label className="flex items-center justify-between gap-4 rounded-xl border p-4 text-sm">
                   <span>
@@ -188,9 +207,17 @@ export function ContextLibrary() {
                 <LoadingNotice label="正在读取资料…" className="min-h-16" />
               )}
               {rows?.length === 0 && (
-                <p className="py-6 text-sm text-muted-foreground">
-                  暂无{kind === "memory" ? "记忆" : "资料"}，点击右上方添加。
-                </p>
+                <ResourceEmpty
+                  kind={kind}
+                  title={
+                    kind === "memory" ? "还没有个人记忆" : "还没有参考资料"
+                  }
+                  description={
+                    kind === "memory"
+                      ? "保存回答语言、写作风格等偏好，供后续任务使用"
+                      : "添加产品介绍或业务规则，也可以导入已有的文本文件"
+                  }
+                />
               )}
               {rows
                 ?.filter((row) =>

@@ -8,6 +8,7 @@
   --trace-knowledge: var(--entity-knowledge);
   --trace-memory: var(--entity-memory);
   --trace-input: var(--entity-message);
+  --trace-lifecycle: var(--entity-neutral);
   --trace-structure: var(--entity-turn);
   --trace-other: var(--entity-event);
   --trace-running: var(--status-running);
@@ -82,6 +83,9 @@
 .trace-waterfall [data-category="input"] {
   --trace-category-color: var(--trace-input);
 }
+.trace-waterfall [data-category="lifecycle"] {
+  --trace-category-color: var(--trace-lifecycle);
+}
 .trace-waterfall [data-category="tool"] {
   --trace-category-color: var(--trace-tool);
 }
@@ -100,6 +104,7 @@
 }
 .trace-axis,
 .trace-row {
+  cursor: pointer;
   display: grid;
   grid-template-columns: minmax(140px, 36%) minmax(220px, 1fr);
 }

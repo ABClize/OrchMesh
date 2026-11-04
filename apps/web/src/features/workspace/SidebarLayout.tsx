@@ -9,14 +9,14 @@ import { useDetails } from "@/features/observation/detailsStore";
 function subscribe(listener: () => void) {
   const queries = [
     window.matchMedia("(min-width: 768px)"),
-    window.matchMedia("(min-width: 1200px)"),
+    window.matchMedia("(min-width: 1280px)"),
   ];
   queries.forEach((query) => query.addEventListener("change", listener));
   return () =>
     queries.forEach((query) => query.removeEventListener("change", listener));
 }
 function getSize() {
-  return window.matchMedia("(min-width: 1200px)").matches
+  return window.matchMedia("(min-width: 1280px)").matches
     ? "wide"
     : window.matchMedia("(min-width: 768px)").matches
       ? "desktop"
@@ -48,11 +48,12 @@ export function SidebarLayout({
       >
         {visible && size !== "mobile" && (
           <>
+            {/* A fresh panel ID restores the pixel default after navigation remounts. */}
             <ResizablePanel
-              id="navigation"
-              defaultSize={244}
-              minSize={180}
-              maxSize="320px"
+              defaultSize={256}
+              minSize={224}
+              maxSize={288}
+              groupResizeBehavior="preserve-pixel-size"
             >
               {sidebar}
             </ResizablePanel>

@@ -35,10 +35,29 @@ vi.mock("@/features/observation/hooks", () => ({
   }),
 }));
 vi.mock("@/components/assistant-ui/elements/thread.aui", async () => {
-  const { ComposerPrimitive, ThreadPrimitive, MessagePrimitive, useAuiState } =
-    await import("@assistant-ui/react");
+  const {
+    ComposerPrimitive,
+    ThreadPrimitive,
+    MessagePrimitive,
+    useAuiState,
+    useAui,
+  } = await import("@assistant-ui/react");
   const { useEffect } = await import("react");
   type Footer = React.ComponentType | undefined;
+  function QuoteForTest() {
+    const aui = useAui();
+    return (
+      <button
+        onClick={() =>
+          aui.thread
+            .composer()
+            .setQuote({ text: "引用原文", messageId: "pi-msg:1" })
+        }
+      >
+        引用历史回复
+      </button>
+    );
+  }
   function Message({ Footer }: { Footer: Footer }) {
     const role = useAuiState((state) => state.message.role);
     const content = useAuiState((state) => state.message.content);
@@ -72,6 +91,13 @@ vi.mock("@/components/assistant-ui/elements/thread.aui", async () => {
           </ThreadPrimitive.Messages>
           {!readOnly && (
             <ComposerPrimitive.Root>
+              <QuoteForTest />
+              <ComposerPrimitive.Quote>
+                <ComposerPrimitive.QuoteText />
+                <ComposerPrimitive.QuoteDismiss>
+                  取消引用
+                </ComposerPrimitive.QuoteDismiss>
+              </ComposerPrimitive.Quote>
               <ComposerPrimitive.Input aria-label="草稿" />
               <ComposerPrimitive.Send>发送测试</ComposerPrimitive.Send>
               <ComposerPrimitive.Cancel>停止测试</ComposerPrimitive.Cancel>
@@ -236,14 +262,61 @@ test("sending another request keeps details open and the chat mounted", async ()
   });
   fireEvent.click(screen.getByRole("button", { name: "发送测试" }));
   await waitFor(() =>
-    expect(send).toHaveBeenCalledWith("conversation", "接着处理", false, {
-      skills: [],
-    }),
+    expect(send).toHaveBeenCalledWith(
+      "conversation",
+      "接着处理",
+      false,
+      { skills: [] },
+      undefined,
+    ),
   );
   expect(useDetails.getState().target?.conversationId).toBe("conversation");
   expect(useDetails.getState().open).toBe(true);
   expect(mounts.current).toBe(1);
   expect(connect).toHaveBeenCalledOnce();
+});
+
+test("the native composer quote is included when asking a follow-up", async () => {
+  snapshot = { ...snapshot, status: "completed" };
+  page();
+  await screen.findByText("历史回复");
+  fireEvent.click(screen.getByRole("button", { name: "引用历史回复" }));
+  expect(screen.getByText("引用原文")).toBeVisible();
+  fireEvent.change(screen.getByRole("textbox", { name: "草稿" }), {
+    target: { value: "解释一下" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "发送测试" }));
+  await waitFor(() =>
+    expect(send).toHaveBeenCalledWith(
+      "conversation",
+      "解释一下",
+      false,
+      { skills: [] },
+      "引用原文",
+    ),
+  );
+});
+
+test("dismissing a quote sends the question without the discarded context", async () => {
+  snapshot = { ...snapshot, status: "completed" };
+  page();
+  await screen.findByText("历史回复");
+  fireEvent.click(screen.getByRole("button", { name: "引用历史回复" }));
+  fireEvent.click(screen.getByRole("button", { name: "取消引用" }));
+  expect(screen.queryByText("引用原文")).toBeNull();
+  fireEvent.change(screen.getByRole("textbox", { name: "草稿" }), {
+    target: { value: "继续" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "发送测试" }));
+  await waitFor(() =>
+    expect(send).toHaveBeenCalledWith(
+      "conversation",
+      "继续",
+      false,
+      { skills: [] },
+      undefined,
+    ),
+  );
 });
 
 test("archived chat can inspect provenanced replies while its composer remains absent", async () => {

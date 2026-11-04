@@ -34,6 +34,7 @@ async def default_skill(app):
                 source=bundle["source"],
                 revision=bundle["revision"],
                 enabled=True,
+                builtin=True,
             )
         )
         for user in await session.scalars(select(User)):
@@ -132,7 +133,7 @@ async def test_disabled_or_deleted_default_does_not_block_chat(
             assert (await session.get(Task, task_id)).definition["skills"] == []
 
 
-async def test_explicit_agents_and_builder_keep_their_own_skill_configuration(
+async def test_only_explicit_agents_keep_their_own_skill_configuration(
     app, monkeypatch, default_skill
 ):
     import uuid
@@ -151,4 +152,5 @@ async def test_explicit_agents_and_builder_keep_their_own_skill_configuration(
             cid = (await client.post("/api/conversations", json=body)).json()["id"]
             task_id = await manager.admit(owner, cid, "Own config", "first:" + cid)
             async with app.state.db.sessions() as session:
-                assert not (await session.get(Task, task_id)).definition.get("skills")
+                skills = (await session.get(Task, task_id)).definition.get("skills")
+                assert bool(skills) == bool(body.get("creator"))

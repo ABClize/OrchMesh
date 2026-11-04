@@ -9,7 +9,6 @@ import {
   EmptyTitle,
   EmptyDescription,
 } from "@/components/ui/empty";
-import { useAuth } from "@/features/auth/useAuth";
 import { useDetails, type DetailsTab } from "./detailsStore";
 import { useConversationDetailsContext } from "./ConversationDetailsContext";
 import { requestPreview } from "./detailsModel";
@@ -30,7 +29,6 @@ export function ConversationDetails({
   readOnly?: boolean;
 }) {
   const details = useConversationDetailsContext(conversationId);
-  const { me } = useAuth();
   const close = useDetails((state) => state.close);
   const expanded = useDetails((state) => state.expanded);
   const setExpanded = useDetails((state) => state.setExpanded);
@@ -188,17 +186,11 @@ export function ConversationDetails({
                   </div>
                 </TabsContent>
                 <TabsContent value="prompt">
-                  {me.data?.is_superuser ? (
-                    <EffectivePrompt
-                      taskId={call.id}
-                      status={call.status}
-                      revision={call.revision}
-                    />
-                  ) : (
-                    <p className="text-sm text-muted-foreground">
-                      仅管理员可查看提示词。
-                    </p>
-                  )}
+                  <EffectivePrompt
+                    taskId={call.id}
+                    status={call.status}
+                    revision={call.revision}
+                  />
                 </TabsContent>
                 <TabsContent value="waterfall">
                   <ConversationGantt conversationId={conversationId} />

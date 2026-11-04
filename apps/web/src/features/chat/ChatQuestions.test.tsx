@@ -18,7 +18,22 @@ import { platformRequest } from "@/lib/platform";
 
 const source = vi.hoisted(() => ({
   snapshot: {} as Snapshot,
+  writeComposer: (text: string) => {
+    void text;
+  },
 }));
+vi.mock("./SkillInput", async (importOriginal) => {
+  const original = await importOriginal<typeof import("./SkillInput")>();
+  const { useAui } = await import("@assistant-ui/react");
+  return {
+    ...original,
+    SkillInput: (props: React.ComponentProps<typeof original.SkillInput>) => {
+      const aui = useAui();
+      source.writeComposer = (text: string) => aui.composer.setText(text);
+      return <original.SkillInput {...props} />;
+    },
+  };
+});
 vi.mock("@/lib/api", () => ({
   api: {
     GET: vi.fn(async () => ({
@@ -117,6 +132,16 @@ beforeEach(() => {
     removeEventListener: vi.fn(),
   }));
   HTMLElement.prototype.scrollTo = vi.fn();
+  // jsdom has no selection geometry; the rich composer still uses real runtime
+  // text and DOM updates. Browser acceptance covers selection and chip deletion.
+  Object.defineProperty(Range.prototype, "getBoundingClientRect", {
+    configurable: true,
+    value: () => new DOMRect(),
+  });
+  Object.defineProperty(Range.prototype, "getClientRects", {
+    configurable: true,
+    value: () => [],
+  });
 });
 afterEach(() => {
   cleanup();
@@ -235,9 +260,7 @@ test("live questions appear in chat before the tool message arrives and move the
   source.snapshot.pending_questions = [];
   page();
   await screen.findByText("请确认语言");
-  fireEvent.change(screen.getByRole("textbox", { name: "消息内容" }), {
-    target: { value: "尚未发送的草稿" },
-  });
+  act(() => source.writeComposer("尚未发送的草稿"));
   const live = {
     ...source.snapshot,
     pending_questions: [
@@ -263,8 +286,10 @@ test("live questions appear in chat before the tool message arrives and move the
   expect(screen.getByRole("textbox", { name: /补充回答/ })).toHaveValue(
     "尚未提交的答案",
   );
-  expect(screen.getByRole("textbox", { name: "消息内容" })).toHaveValue(
-    "尚未发送的草稿",
+  await waitFor(() =>
+    expect(screen.getByRole("textbox", { name: "消息内容" })).toHaveTextContent(
+      "尚未发送的草稿",
+    ),
   );
   expect(useDetails.getState().open).toBe(false);
 });
@@ -332,8 +357,6 @@ test("an expired question is not an answer and normal chat input is available", 
   expect(
     screen.queryByRole("button", { name: "停止生成" }),
   ).not.toBeInTheDocument();
-  fireEvent.change(screen.getByRole("textbox", { name: "消息内容" }), {
-    target: { value: "现在回复：中文" },
-  });
+  act(() => source.writeComposer("现在回复：中文"));
   expect(screen.getByRole("button", { name: "发送消息" })).toBeEnabled();
 });

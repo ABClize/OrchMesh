@@ -19,6 +19,7 @@ export type TraceSpan = {
   start: number | null;
   end: number | null;
   firstTokenTime?: number | null;
+  description?: string;
   label?: string;
   running?: boolean;
   expandable?: boolean;
@@ -31,6 +32,7 @@ const categoryLabels = {
   structure: "轮次 / 步骤",
   model: "模型",
   input: "Input",
+  lifecycle: "平台处理",
   tool: "工具",
   delegation: "委派",
   skill: "技能",
@@ -45,6 +47,7 @@ const categoryIcons: Record<TraceCategory, EntityKind> = {
   structure: "turn",
   model: "model",
   input: "message",
+  lifecycle: "event",
   tool: "tool",
   delegation: "delegation",
   skill: "skill",
@@ -79,11 +82,14 @@ function traceSource<T extends TraceSpan>(
 
 /** Classification uses source identities, including adapters' unrenamed records. */
 export function traceCategory<T extends TraceSpan>(span: T): TraceCategory {
+  // A platform interval can link to an input while keeping its own category.
+  if (span.kind === "lifecycle") return "lifecycle";
   const source = traceSource(span);
   if (source.kind === "agent") return "agent";
   if (source.kind === "task") return "task";
   if (source.kind === "model") return "model";
   if (source.kind === "input") return "input";
+  if (source.kind === "lifecycle") return "lifecycle";
   if (source.kind === "tool") {
     const kind = toolEntityKind(source.name);
     if (
@@ -126,12 +132,28 @@ function traceActivity(span: TraceSpan, live: boolean, running: boolean) {
   if (span.state === "open" || span.state === "incomplete") return "incomplete";
   return "complete";
 }
-export const durationLabel = (ms: number) =>
-  ms < 1000
+export const durationLabel = (
+  ms: number,
+  format: "compact" | "human" = "compact",
+) => {
+  if (format === "human") {
+    const seconds = Math.floor(ms / 1000);
+    if (seconds === 0) return "不到1秒";
+    const hours = Math.floor(seconds / 3600);
+    const minutes = Math.floor((seconds % 3600) / 60);
+    const rest = seconds % 60;
+    return [
+      hours ? `${hours}小时` : "",
+      minutes ? `${minutes}分钟` : "",
+      rest ? `${rest}秒` : "",
+    ].join("");
+  }
+  return ms < 1000
     ? `${Math.round(ms)} ms`
     : ms < 60000
       ? `${(ms / 1000).toFixed(1)} s`
       : `${(ms / 60000).toFixed(1)} min`;
+};
 /** A data-only timeline: callers own event pairing, connection state and detail content. */
 export function TraceWaterfall<T extends TraceSpan>({
   spans,
@@ -187,6 +209,10 @@ export function TraceWaterfall<T extends TraceSpan>({
     recorded.map((s) => traceActivity(s, live, running)),
   );
   const choose = (span: T) => {
+    if (span.expandable && onToggle) {
+      onToggle(span.id);
+      return;
+    }
     if (onSelectSpan) onSelectSpan(span);
     else setSelected(selected === span.id ? null : span.id);
   };
@@ -219,6 +245,7 @@ export function TraceWaterfall<T extends TraceSpan>({
       const expanded = expandedIds
         ? expandedIds.has(span.id)
         : !collapsed.has(span.id);
+      const expands = !!span.expandable && !!onToggle;
       const ongoing = span.state === "open" && live;
       const category = traceCategory(span);
       const activity = traceActivity(span, live, running);
@@ -265,6 +292,12 @@ export function TraceWaterfall<T extends TraceSpan>({
             data-state={span.state}
             data-activity={activity}
             data-running={activity === "running"}
+            onClick={(event) => {
+              event.currentTarget
+                .querySelector<HTMLButtonElement>("button[data-trace-select]")
+                ?.focus({ preventScroll: true });
+              choose(span);
+            }}
           >
             <div
               className="trace-name"
@@ -272,11 +305,12 @@ export function TraceWaterfall<T extends TraceSpan>({
             >
               {children.length || span.expandable ? (
                 <Button
-                  variant="ghost"
+                  variant="plain"
                   size="icon-xs"
                   aria-label={`${expanded ? "折叠" : "展开"}${name}`}
                   aria-expanded={expanded}
-                  onClick={() => {
+                  onClick={(event) => {
+                    event.stopPropagation();
                     if (onToggle) {
                       onToggle(span.id);
                       return;
@@ -295,11 +329,16 @@ export function TraceWaterfall<T extends TraceSpan>({
                 <span className="trace-indent" />
               )}
               <Button
-                variant="ghost"
+                variant="plain"
                 className="min-w-0 justify-start"
-                aria-label={`查看记录：${name}`}
-                aria-pressed={selection === span.id}
-                onClick={() => choose(span)}
+                data-trace-select=""
+                aria-label={
+                  expands
+                    ? `${expanded ? "收起" : "展开"}执行记录：${name}`
+                    : `查看记录：${name}`
+                }
+                aria-pressed={expands ? undefined : selection === span.id}
+                aria-expanded={expands ? expanded : undefined}
               >
                 {span.kind === "tool" ? (
                   <ToolIcon
@@ -319,9 +358,9 @@ export function TraceWaterfall<T extends TraceSpan>({
             </div>
             <button
               className="trace-track"
-              title={`${name} · ${state} · ${label}${span.start === null ? "" : `\n${new Date(span.start).toLocaleTimeString()}${span.end === null ? "" : ` — ${new Date(span.end).toLocaleTimeString()}`}`}${split && finish! > span.start! ? `\nTTFT（等待首个 token）：${durationLabel(firstToken! - span.start!)}\ndecoding（生成内容）：${durationLabel(finish! - firstToken!)}` : ""}`}
+              title={`${name} · ${state} · ${label}${span.start === null ? "" : `\n${new Date(span.start).toLocaleTimeString()}${span.end === null ? "" : ` — ${new Date(span.end).toLocaleTimeString()}`}`}${split && finish! > span.start! ? `\nTTFT（等待首个 token）：${durationLabel(firstToken! - span.start!)}\ndecoding（生成内容）：${durationLabel(finish! - firstToken!)}` : ""}${span.description ? `\n${span.description}` : ""}`}
               aria-label={`${name} · ${state} · ${label}`}
-              onClick={() => choose(span)}
+              aria-expanded={expands ? expanded : undefined}
             >
               {valid && (
                 <span
@@ -434,8 +473,9 @@ export function TraceWaterfall<T extends TraceSpan>({
         )}
       </AnimatedDisclosure>
       <p className="trace-note">
-        Model 斜纹段：等待首个
-        token（TTFT）；实色段：生成内容（decoding）。输入事件和未结束的模型仅显示时间标记。任务耗时包含等待。
+        创建任务包含任务创建至第一条输入写入会话的时间。Model
+        斜纹段：等待首个输出（TTFT）；实色段：后续输出。后续 Input
+        表示追加输入的时间点，各行耗时不相加。
       </p>
     </section>
   );

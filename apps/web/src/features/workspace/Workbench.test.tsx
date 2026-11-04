@@ -68,7 +68,7 @@ test("opening, enlarging and closing details preserves the mounted chat and its 
     </Workbench>,
   );
   const input = screen.getByRole("textbox", { name: "草稿" });
-  expect(graphFeed.active).toBe(false);
+  expect(graphFeed.active).toBe(true);
   fireEvent.change(input, { target: { value: "unsent text" } });
   expect(screen.queryByLabelText("详情 chat")).toBeNull();
   act(() =>
@@ -79,7 +79,7 @@ test("opening, enlarging and closing details preserves the mounted chat and its 
   act(() => useDetails.getState().setExpanded(true));
   fireEvent.click(screen.getByRole("button", { name: "关闭详情" }));
   expect(screen.queryByLabelText("详情 chat")).toBeNull();
-  expect(graphFeed.active).toBe(false);
+  expect(graphFeed.active).toBe(true);
   expect(screen.getByRole("textbox", { name: "草稿" })).toBe(input);
   expect((input as HTMLInputElement).value).toBe("unsent text");
 });

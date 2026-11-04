@@ -32,11 +32,6 @@ const fields = [
     description: "普通对话的默认助手：定义职责、回答风格和协作方式。",
   },
   {
-    key: "builder",
-    name: "智能体创建助手",
-    description: "创建智能体时使用：引导澄清需求并创建或修改草稿。",
-  },
-  {
     key: "platform",
     name: "通用提示词",
     description: "所有智能体共用的要求，对新任务生效。",

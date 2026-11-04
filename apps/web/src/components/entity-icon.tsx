@@ -52,7 +52,7 @@ const toolKinds: Readonly<Record<string, EntityKind>> = {
   list_agent_drafts: "agent",
   save_agent_draft: "agent",
 };
-/** Resource categories retain their color; all calls use the same ToolIcon. */
+/** Trace classification is separate from the shared tool icon color. */
 export const toolEntityKind = (name: string): EntityKind =>
   Object.hasOwn(toolKinds, name) ? toolKinds[name] : "tool";
 export const entityColor = (kind: EntityKind) =>
@@ -90,5 +90,5 @@ export function ToolIcon({
   name,
   ...props
 }: Omit<EntityIconProps, "kind" | "icon"> & { name: string }) {
-  return <EntityIcon {...props} kind={toolEntityKind(name)} icon={Wrench} />;
+  return <EntityIcon {...props} kind="tool" data-tool-name={name} />;
 }

@@ -1,14 +1,22 @@
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { MySkills, SkillReviews } from "./SkillAuthoring";
-import { AdminAgentEditor } from "@/features/admin/AdminAgentEditor";
 import { LoadingNotice } from "@/components/loading-notice";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { requestNavigation, useUnsavedChanges } from "@/lib/unsavedChanges";
 import { useIsFetching, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useAuth } from "@/features/auth/useAuth";
 import { platformRequest } from "@/lib/platform";
 import { Button } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
 import { PageBack } from "@/components/page-back";
+import { ResourceEmpty } from "@/components/resource-empty";
+import {
+  DropdownMenu,
+  DropdownMenuTrigger,
+  DropdownMenuContent,
+  DropdownMenuGroup,
+  DropdownMenuItem,
+} from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
@@ -19,13 +27,14 @@ import {
   CardDescription,
   CardContent,
   CardAction,
+  CardFooter,
 } from "@/components/ui/card";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import {
   NativeSelect,
   NativeSelectOption,
 } from "@/components/ui/native-select";
-import { RefreshCw, Trash2 } from "lucide-react";
+import { MoreHorizontal, Pencil, RefreshCw, Trash2 } from "lucide-react";
 import { EntityIcon } from "@/components/entity-icon";
 import { SkillPage } from "./SkillPage";
 import { decode, useSkills, type Detail, type Skill } from "./catalog";
@@ -143,7 +152,6 @@ function PublishedSkills({
   const admin = !!me.data?.is_superuser;
   const query = useQueryClient();
   const list = useSkills();
-  const [editing, setEditing] = useState<string | null>(null);
   const [selected, setSelected] = useState<string | null>(initialId ?? null);
   const [deleting, setDeleting] = useState<{
     skill: Skill;
@@ -177,17 +185,6 @@ function PublishedSkills({
       setBusy(false);
     }
   }
-  if (editing)
-    return (
-      <AdminAgentEditor
-        id={editing}
-        onClose={() => {
-          setEditing(null);
-          void detail.refetch();
-        }}
-        backLabel="返回技能详情"
-      />
-    );
   return (
     <>
       {selected && (
@@ -249,10 +246,9 @@ function PublishedSkills({
               <SkillDetail
                 key={detail.data.id}
                 item={detail.data}
-                admin={admin}
+                admin={admin && !detail.data.builtin}
                 busy={busy}
                 action={action}
-                onEditAgent={(id) => requestNavigation(() => setEditing(id))}
                 onDelete={(returnFocus) =>
                   setDeleting({ skill: detail.data!, returnFocus })
                 }
@@ -355,83 +351,38 @@ function PublishedSkills({
           {list.isPending ? (
             <LoadingNotice label="正在加载技能库…" className="min-h-16" />
           ) : list.isError && !list.data?.length ? null : !list.data?.length ? (
-            <Card>
-              <CardContent className="flex flex-col items-center gap-3 py-12">
-                <EntityIcon kind="skill" />
-                <p>还没有技能</p>
-                <p className="text-sm text-muted-foreground">
-                  {admin
-                    ? "先导入一份操作指南，再到智能体编辑页添加。"
-                    : "请联系管理员添加技能。"}
-                </p>
-              </CardContent>
-            </Card>
+            <ResourceEmpty
+              kind="skill"
+              title="还没有技能"
+              description={
+                admin
+                  ? "先导入一份操作指南，再添加到智能体中使用"
+                  : "请联系管理员添加技能"
+              }
+            />
           ) : (
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               {list.data.map((s) => (
-                <Card key={s.id}>
-                  <CardHeader>
-                    <CardTitle className="flex items-center gap-2">
-                      <EntityIcon kind="skill" />
-                      <span className="min-w-0 break-words">
-                        {s.name} {!s.enabled && "· 已停用"}
-                      </span>
-                    </CardTitle>
-                    <CardDescription>{s.description}</CardDescription>
-                  </CardHeader>
-                  <CardContent className="flex flex-wrap items-center justify-between gap-3">
-                    <span className="truncate text-xs text-muted-foreground">
-                      {s.source === "upload"
-                        ? "本地上传"
-                        : s.source === "reviewed"
-                          ? "审核发布"
-                          : s.source}
-                    </span>
-                    <div className="flex flex-wrap gap-2">
-                      <Button
-                        variant="outline"
-                        disabled={busy || s.installed || !s.enabled}
-                        onClick={() =>
-                          void action(
-                            () =>
-                              platformRequest(
-                                `/skill-installations/${s.id}`,
-                                "PUT",
-                              ),
-                            `已将 ${s.name} 添加到我的技能。`,
-                          )
-                        }
-                      >
-                        {s.installed ? "已添加" : "添加到我的技能"}
-                      </Button>
-                      <Button
-                        variant="outline"
-                        disabled={busy}
-                        onClick={() => {
-                          setSuccess("");
-                          setSelected(s.id);
-                        }}
-                      >
-                        {admin ? "编辑" : "查看"}
-                      </Button>
-                      {admin && (
-                        <Button
-                          variant="destructive"
-                          disabled={busy}
-                          onClick={(event) =>
-                            setDeleting({
-                              skill: s,
-                              returnFocus: event.currentTarget,
-                            })
-                          }
-                        >
-                          <Trash2 data-icon="inline-start" />
-                          删除
-                        </Button>
-                      )}
-                    </div>
-                  </CardContent>
-                </Card>
+                <SkillCatalogCard
+                  key={s.id}
+                  skill={s}
+                  admin={admin}
+                  busy={busy}
+                  onInstall={() =>
+                    void action(
+                      () =>
+                        platformRequest(`/skill-installations/${s.id}`, "PUT"),
+                      `已将 ${s.name} 添加到我的技能。`,
+                    )
+                  }
+                  onOpen={() => {
+                    setSuccess("");
+                    setSelected(s.id);
+                  }}
+                  onDelete={(returnFocus) =>
+                    setDeleting({ skill: s, returnFocus })
+                  }
+                />
               ))}
             </div>
           )}
@@ -440,16 +391,127 @@ function PublishedSkills({
     </>
   );
 }
+function SkillCatalogCard({
+  skill,
+  admin,
+  busy,
+  onInstall,
+  onOpen,
+  onDelete,
+}: {
+  skill: Skill;
+  admin: boolean;
+  busy: boolean;
+  onInstall: () => void;
+  onOpen: () => void;
+  onDelete: (returnFocus: HTMLElement) => void;
+}) {
+  const menuTrigger = useRef<HTMLButtonElement>(null);
+  const openingDialog = useRef(false);
+  const source =
+    skill.source === "upload"
+      ? "本地上传"
+      : skill.source === "reviewed"
+        ? "审核发布"
+        : skill.source;
+  return (
+    <Card className="skill-catalog-card">
+      <CardHeader>
+        <CardTitle className="flex min-w-0 items-start gap-2">
+          <EntityIcon kind="skill" />
+          <button
+            type="button"
+            className="skill-catalog-title"
+            title={skill.name}
+            onClick={onOpen}
+            disabled={busy}
+          >
+            {skill.name}
+          </button>
+          {skill.builtin && <Badge variant="outline">系统内置</Badge>}
+          {!skill.enabled && <Badge variant="secondary">已停用</Badge>}
+        </CardTitle>
+        <CardDescription className="skill-catalog-description">
+          {skill.description}
+        </CardDescription>
+      </CardHeader>
+      <CardFooter className="skill-catalog-footer">
+        <span
+          className="min-w-0 truncate text-xs text-muted-foreground"
+          title={source}
+        >
+          {source}
+        </span>
+        <div className="flex shrink-0 items-center gap-2">
+          {!skill.builtin && (
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={busy || skill.installed || !skill.enabled}
+              onClick={onInstall}
+            >
+              {skill.installed ? "已添加" : "添加到我的技能"}
+            </Button>
+          )}
+          <Button variant="ghost" size="sm" disabled={busy} onClick={onOpen}>
+            查看
+          </Button>
+          {admin && !skill.builtin && (
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button
+                  ref={menuTrigger}
+                  variant="ghost"
+                  size="icon-sm"
+                  disabled={busy}
+                  aria-label={`${skill.name} 的更多操作`}
+                >
+                  <MoreHorizontal />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent
+                align="end"
+                onCloseAutoFocus={(event) => {
+                  if (openingDialog.current) {
+                    event.preventDefault();
+                    openingDialog.current = false;
+                  }
+                }}
+              >
+                <DropdownMenuGroup>
+                  <DropdownMenuItem onSelect={onOpen}>
+                    <Pencil />
+                    编辑
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    variant="destructive"
+                    onSelect={() => {
+                      if (menuTrigger.current) {
+                        openingDialog.current = true;
+                        onDelete(menuTrigger.current);
+                      }
+                    }}
+                  >
+                    <Trash2 />
+                    删除
+                  </DropdownMenuItem>
+                </DropdownMenuGroup>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          )}
+        </div>
+      </CardFooter>
+    </Card>
+  );
+}
 function SkillDetail({
   item,
-  onEditAgent,
   admin,
   busy,
   action,
   onDelete,
 }: {
   item: Detail;
-  onEditAgent: (id: string) => void;
   admin: boolean;
   busy: boolean;
   action: (work: () => Promise<unknown>, message: string) => Promise<void>;
@@ -493,179 +555,148 @@ function SkillDetail({
             </Button>
           </CardAction>
         )}
-        <CardTitle className="min-w-0 break-words">{item.name}</CardTitle>
+        <CardTitle className="min-w-0 break-words">
+          {item.name}{" "}
+          {item.builtin && <Badge variant="outline">系统内置</Badge>}
+        </CardTitle>
         <CardDescription>{item.description}</CardDescription>
       </CardHeader>
       <CardContent className="flex flex-col gap-4">
-        <p className="text-sm">
-          {item.enabled
-            ? "已启用 · 可以添加到智能体"
-            : "已停用 · 不能添加到智能体"}
-        </p>
-        <p className="text-sm">
-          使用此技能的智能体草稿：{!item.used_by.length && "还没有"}
-          {item.used_by.map((agent) => (
-            <Button
-              key={agent.id}
-              variant="link"
-              disabled={busy}
-              onClick={() => onEditAgent(agent.id)}
+        <FieldGroup>
+          <Field>
+            <FieldLabel htmlFor="skill-file">选择文件</FieldLabel>
+            <NativeSelect
+              id="skill-file"
+              value={path}
+              disabled={busy || dirty}
+              onChange={(e) => {
+                setEditor(initial(item, e.target.value));
+              }}
             >
-              {agent.name} · {agent.id.slice(0, 8)}
-            </Button>
-          ))}
-        </p>
-        {!admin && (
-          <div className="whitespace-pre-wrap text-sm leading-relaxed">
-            {item.definition.content}
-          </div>
-        )}
-        <details open={admin || undefined}>
-          <summary className="cursor-pointer text-sm">
-            {admin ? "编辑内容" : "查看文件"}
-          </summary>
-          <div className="mt-4 flex flex-col gap-4">
-            <FieldGroup>
-              <Field>
-                <FieldLabel htmlFor="skill-file">选择文件</FieldLabel>
-                <NativeSelect
-                  id="skill-file"
-                  value={path}
+              {Object.keys(item.files).map((p) => (
+                <NativeSelectOption key={p}>{p}</NativeSelectOption>
+              ))}
+            </NativeSelect>
+          </Field>
+          <Field>
+            <FieldLabel htmlFor="skill-content">文件内容</FieldLabel>
+            {text === null ? (
+              <p>
+                这个文件不能在线编辑。需要修改时，请上传包含它的完整技能包。
+              </p>
+            ) : (
+              <Textarea
+                id="skill-content"
+                className="min-h-80 font-mono text-xs"
+                value={content}
+                readOnly={!admin}
+                disabled={busy}
+                onChange={(e) =>
+                  setEditor({ ...editor, content: e.target.value })
+                }
+              />
+            )}
+          </Field>
+        </FieldGroup>
+        {admin && (
+          <>
+            {conflict && (
+              <p role="alert" className="text-sm text-destructive">
+                此技能已在别处更新，当前编辑内容已保留。请先复制需要保留的内容，再加载新版继续编辑。
+              </p>
+            )}
+            <div className="flex gap-3">
+              <Button
+                disabled={busy || conflict || text === null || text === content}
+                onClick={() =>
+                  void action(async () => {
+                    const saved = await platformRequest<Skill>(
+                      `/skills/${item.id}/file`,
+                      "PUT",
+                      {
+                        path,
+                        content,
+                        revision: editor.revision,
+                      },
+                    );
+                    setEditor((previous) => ({
+                      ...previous,
+                      original: content,
+                      revision: saved.revision,
+                    }));
+                  }, "修改已保存。")
+                }
+              >
+                保存修改
+              </Button>
+              {dirty && (
+                <Button
+                  variant="ghost"
+                  disabled={busy}
+                  onClick={() => setEditor(initial(item, path))}
+                >
+                  {conflict ? "放弃修改，加载新版" : "取消修改"}
+                </Button>
+              )}
+              {item.source !== "upload" && item.source !== "reviewed" && (
+                <Button
+                  variant="outline"
+                  disabled={busy || dirty}
+                  onClick={() =>
+                    void action(
+                      () =>
+                        platformRequest("/skills/import", "POST", {
+                          source: item.source,
+                          name: item.name,
+                          replace_id: item.id,
+                          revision: item.revision,
+                        }),
+                      "已从原仓库更新技能。",
+                    )
+                  }
+                >
+                  从原仓库更新
+                </Button>
+              )}
+            </div>
+            {dirty && (
+              <p role="status" className="text-sm text-muted-foreground">
+                有未保存的修改。请先保存或取消修改，再切换文件、更新或删除技能。
+              </p>
+            )}
+            <details>
+              <summary className="cursor-pointer text-sm text-muted-foreground">
+                上传文件替换
+              </summary>
+              <Field className="mt-3">
+                <FieldLabel htmlFor="replace-skill">上传新版技能包</FieldLabel>
+                <Input
+                  id="replace-skill"
+                  type="file"
+                  accept=".zip"
                   disabled={busy || dirty}
                   onChange={(e) => {
-                    setEditor(initial(item, e.target.value));
+                    const file = e.target.files?.[0];
+                    if (file) {
+                      const f = new FormData();
+                      f.append("file", file);
+                      void action(
+                        () =>
+                          platformRequest(
+                            `/skills/upload?replace_id=${item.id}&revision=${item.revision}`,
+                            "POST",
+                            f,
+                          ),
+                        "技能文件已替换。",
+                      );
+                    }
+                    e.target.value = "";
                   }}
-                >
-                  {Object.keys(item.files).map((p) => (
-                    <NativeSelectOption key={p}>{p}</NativeSelectOption>
-                  ))}
-                </NativeSelect>
+                />
               </Field>
-              <Field>
-                <FieldLabel htmlFor="skill-content">文件内容</FieldLabel>
-                {text === null ? (
-                  <p>
-                    这个文件不能在线编辑。需要修改时，请上传包含它的完整技能包。
-                  </p>
-                ) : (
-                  <Textarea
-                    id="skill-content"
-                    className="min-h-80 font-mono text-xs"
-                    value={content}
-                    readOnly={!admin}
-                    disabled={busy}
-                    onChange={(e) =>
-                      setEditor({ ...editor, content: e.target.value })
-                    }
-                  />
-                )}
-              </Field>
-            </FieldGroup>
-            {admin && (
-              <>
-                {conflict && (
-                  <p role="alert" className="text-sm text-destructive">
-                    此技能已在别处更新，当前编辑内容已保留。请先复制需要保留的内容，再加载新版继续编辑。
-                  </p>
-                )}
-                <div className="flex gap-3">
-                  <Button
-                    disabled={
-                      busy || conflict || text === null || text === content
-                    }
-                    onClick={() =>
-                      void action(async () => {
-                        const saved = await platformRequest<Skill>(
-                          `/skills/${item.id}/file`,
-                          "PUT",
-                          {
-                            path,
-                            content,
-                            revision: editor.revision,
-                          },
-                        );
-                        setEditor((previous) => ({
-                          ...previous,
-                          original: content,
-                          revision: saved.revision,
-                        }));
-                      }, "修改已保存。")
-                    }
-                  >
-                    保存修改
-                  </Button>
-                  {dirty && (
-                    <Button
-                      variant="ghost"
-                      disabled={busy}
-                      onClick={() => setEditor(initial(item, path))}
-                    >
-                      {conflict ? "放弃修改，加载新版" : "取消修改"}
-                    </Button>
-                  )}
-                  {item.source !== "upload" && item.source !== "reviewed" && (
-                    <Button
-                      variant="outline"
-                      disabled={busy || dirty}
-                      onClick={() =>
-                        void action(
-                          () =>
-                            platformRequest("/skills/import", "POST", {
-                              source: item.source,
-                              name: item.name,
-                              replace_id: item.id,
-                              revision: item.revision,
-                            }),
-                          "已从原仓库更新技能。",
-                        )
-                      }
-                    >
-                      从原仓库更新
-                    </Button>
-                  )}
-                </div>
-                {dirty && (
-                  <p role="status" className="text-sm text-muted-foreground">
-                    有未保存的修改。请先保存或取消修改，再切换文件、更新或删除技能。
-                  </p>
-                )}
-                <details>
-                  <summary className="cursor-pointer text-sm text-muted-foreground">
-                    上传文件替换
-                  </summary>
-                  <Field className="mt-3">
-                    <FieldLabel htmlFor="replace-skill">
-                      上传新版技能包
-                    </FieldLabel>
-                    <Input
-                      id="replace-skill"
-                      type="file"
-                      accept=".zip"
-                      disabled={busy || dirty}
-                      onChange={(e) => {
-                        const file = e.target.files?.[0];
-                        if (file) {
-                          const f = new FormData();
-                          f.append("file", file);
-                          void action(
-                            () =>
-                              platformRequest(
-                                `/skills/upload?replace_id=${item.id}&revision=${item.revision}`,
-                                "POST",
-                                f,
-                              ),
-                            "技能文件已替换。",
-                          );
-                        }
-                        e.target.value = "";
-                      }}
-                    />
-                  </Field>
-                </details>
-              </>
-            )}
-          </div>
-        </details>
+            </details>
+          </>
+        )}
         {admin && (
           <details className="border-t pt-4">
             <summary className="cursor-pointer text-sm">启用与停用</summary>

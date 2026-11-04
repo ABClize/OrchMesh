@@ -2,6 +2,7 @@ import { draftKey, readLocal, writeLocal } from "./localDrafts";
 import { useQuery } from "@tanstack/react-query";
 import { platformRequest } from "@/lib/platform";
 import { createContext, useContext, useState } from "react";
+import { referencedSkill, skillKey, skillSegments } from "./skillTokens";
 
 export type SkillChoice = {
   id: string;
@@ -42,8 +43,22 @@ export function selectedCapabilities(
       (m) => m[1],
     ),
   );
+  const references = skillSegments(text).flatMap((segment) => {
+    const skill = referencedSkill(segment);
+    return skill ? [skill] : [];
+  });
+  const explicitNames = new Set(references.map((skill) => skill.name));
   return {
-    skills: selected.skills.filter((s) => skillNames.has(s.name)),
+    skills: [
+      ...new Map(
+        [
+          ...selected.skills.filter(
+            (s) => skillNames.has(s.name) && !explicitNames.has(s.name),
+          ),
+          ...references,
+        ].map((skill) => [skillKey(skill), skill]),
+      ).values(),
+    ],
   };
 }
 

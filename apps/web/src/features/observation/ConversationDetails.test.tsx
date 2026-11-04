@@ -390,9 +390,110 @@ function addGraphIdentities() {
   };
 }
 
+test("all current Gantt rows show inline details and closing them keeps the chart and request in place", async () => {
+  onlyFirstRoot();
+  graph = { ...graph, calls: [first] };
+  const entries: [string, NativeEvent["data"]][] = [
+    ["turn/start", { turn: 1 }],
+    ["step/start", { turn: 1, step: 1 }],
+    ["user/message", { content: [{ type: "text", text: "INLINE_INPUT" }] }],
+    [
+      "assistant/message",
+      {
+        turn: 1,
+        step: 1,
+        message: { content: [{ type: "text", text: "INLINE_REPLY" }] },
+      },
+    ],
+    [
+      "tool/call",
+      {
+        callId: "inline-tool",
+        name: "bash",
+        arguments: { command: "INLINE_COMMAND" },
+      },
+    ],
+    [
+      "tool/result",
+      {
+        message: {
+          source: { callId: "inline-tool" },
+          content: [{ type: "text", text: "INLINE_RESULT" }],
+        },
+      },
+    ],
+    ["step/end", { turn: 1, step: 1 }],
+    ["step/start", { turn: 1, step: 2 }],
+    ["user/message", { content: [{ type: "text", text: "LATER_INPUT" }] }],
+    [
+      "assistant/message",
+      {
+        turn: 1,
+        step: 2,
+        message: { content: [{ type: "text", text: "LATER_REPLY" }] },
+      },
+    ],
+    ["step/end", { turn: 1, step: 2 }],
+    ["turn/end", { turn: 1, reason: { kind: "completed" } }],
+  ];
+  pages[first.id] = {
+    ...pages[first.id],
+    events: entries.map(([type, data], index) => ({
+      ...event(100 + index, type, data),
+      time: Date.parse(first.created_at) + (index + 1) * 100,
+    })),
+  };
+  mount();
+  await screen.findByRole("group", { name: "当前请求" });
+  tab("甘特图");
+  expect(screen.queryByRole("region", { name: "执行记录详情" })).toBeNull();
+  await screen.findByRole("button", { name: "查看记录：创建任务" });
+  const chart = screen.getByRole("region", { name: "请求 4 甘特图" });
+  for (const [name, content] of [
+    ["创建任务", "INLINE_INPUT"],
+    ["Model", "Duration"],
+    ["bash", "INLINE_RESULT"],
+    ["Input", "LATER_INPUT"],
+    ["结束处理", "结束处理"],
+  ]) {
+    const button = within(chart).getAllByRole("button", {
+      name: `查看记录：${name}`,
+    })[0];
+    fireEvent.click(button.closest(".trace-row")!);
+    const detail = await screen.findByRole("region", { name: "执行记录详情" });
+    expect(detail).toHaveTextContent(content);
+    if (name === "Input")
+      expect(within(detail).getByText(/^记录时间/)).toBeTruthy();
+    expect(screen.getByRole("tab", { name: "甘特图" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    expect(screen.getByRole("group", { name: "当前请求" })).toHaveTextContent(
+      "第一项请求",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "关闭执行记录详情" }));
+    expect(screen.queryByRole("region", { name: "执行记录详情" })).toBeNull();
+    expect(button).toHaveFocus();
+  }
+  fireEvent.click(screen.getByRole("button", { name: "收起执行记录：规划者" }));
+  expect(
+    screen.queryByRole("button", { name: "查看记录：创建任务" }),
+  ).toBeNull();
+  tab("执行过程");
+  tab("甘特图");
+  expect(
+    await screen.findByRole("button", { name: "查看记录：创建任务" }),
+  ).toBeTruthy();
+});
+
 test("whole-conversation Gantt groups native requests in order, lazily reads exact historical tools and leaves the latest process in place", async () => {
   mount();
   await screen.findByText("第二项原生记录");
+  expect(
+    vi
+      .mocked(platformRequest)
+      .mock.calls.some(([path]) => path.includes("/history?")),
+  ).toBe(false);
   tab("甘特图");
   expect(screen.queryByRole("region", { name: "请求 4 甘特图" })).toBeNull();
   setChartScope("甘特图范围", "整个会话");
@@ -405,15 +506,7 @@ test("whole-conversation Gantt groups native requests in order, lazily reads exa
       )
       .map((item) => item.getAttribute("aria-label")),
   ).toEqual(["请求 4 甘特图", "请求 8 甘特图"]);
-  expect(
-    vi
-      .mocked(platformRequest)
-      .mock.calls.some(([path]) => path.includes("/history?")),
-  ).toBe(false);
   const historical = screen.getByRole("region", { name: "请求 4 甘特图" });
-  fireEvent.click(
-    within(historical).getByRole("button", { name: /^展开规划者/ }),
-  );
   await within(historical).findAllByRole("button", { name: "查看记录：bash" });
   const sourceTool = within(historical).getAllByRole("button", {
     name: "查看记录：bash",
@@ -675,7 +768,7 @@ test("seeks the exact paged tool ID, expands inputs and results, and repeated na
   const selected = screen
     .getAllByRole("button", { name: "查看记录：bash" })
     .find((item) => item.getAttribute("aria-expanded") === "true")!;
-  expect(selected).toHaveFocus();
+  await waitFor(() => expect(selected).toHaveFocus());
   expect(
     screen.getByRole("region", { name: "所选记录详情" }),
   ).toHaveTextContent("EXACT_COMMAND");
@@ -720,19 +813,12 @@ test("a child has its own Session and returns to the selected parent tool record
   ).toHaveTextContent("协作核对");
 });
 
-test("all views follow the latest request and prompt contents are never queried for a nonadmin", async () => {
+test("all views follow the latest request and nonadmins can read their prompt contents", async () => {
   onlyFirstRoot();
   const view = mount({ conversationId: "conversation", taskId: first.id });
   await screen.findByRole("tab", { name: "提示词" });
   tab("提示词");
-  expect(screen.getByText("仅管理员可查看提示词。")).toBeTruthy();
-  expect(
-    vi
-      .mocked(platformRequest)
-      .mock.calls.some(([path]) => path.includes("effective-prompt")),
-  ).toBe(false);
-  admin = true;
-  view.refresh();
+  expect(screen.queryByText("仅管理员可查看提示词。")).toBeNull();
   fireEvent.click(await screen.findByRole("button", { name: "全部展开" }));
   expect(await screen.findByText('"ADMIN_INSTRUCTION"')).toBeTruthy();
   expect(screen.getByText(/最近一次 DSH llm\/stream 输入/)).toBeTruthy();

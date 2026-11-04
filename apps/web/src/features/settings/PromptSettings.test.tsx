@@ -19,7 +19,6 @@ test("restore is staged until save and failed saves keep the edited prompt", asy
   const defaults = {
     continuation: "Default continuation",
     assistant: "Default assistant",
-    builder: "Default builder",
     platform: "Default platform",
   };
   vi.mocked(platformRequest).mockImplementation(async (_path, method) => {

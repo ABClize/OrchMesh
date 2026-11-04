@@ -11,10 +11,10 @@ from ..storage import AgentDefinition, AgentVersion, Skill, SkillInstallation, U
 
 
 async def install_defaults(session: AsyncSession, user: User) -> None:
-    skill = await session.scalar(
-        select(Skill).where(Skill.name == "skill-creator", Skill.enabled.is_(True))
+    skills = await session.scalars(
+        select(Skill).where(Skill.builtin.is_(True), Skill.enabled.is_(True))
     )
-    if skill:
+    for skill in skills:
         session.add(
             SkillInstallation(owner_id=user.id, skill_id=skill.id, name=skill.name)
         )
@@ -91,6 +91,9 @@ def router(auth, db):
                         catalog.get(entry.skill_id) and catalog[entry.skill_id].enabled
                     ),
                     "deleted": entry.skill_id not in catalog,
+                    "builtin": bool(
+                        catalog.get(entry.skill_id) and catalog[entry.skill_id].builtin
+                    ),
                     "installed_at": entry.created_at,
                     "used_by": bindings.get(entry.skill_id, []),
                 }
@@ -127,6 +130,11 @@ def router(auth, db):
         identifier: str, user: Annotated[User, Depends(auth.current_user)]
     ) -> dict:
         async with db.sessions.begin() as session:
+            skill = await session.get(Skill, identifier)
+            if skill and skill.builtin:
+                from .builtin_skills import PROTECTED
+
+                raise HTTPException(409, PROTECTED)
             entry = await session.get(
                 SkillInstallation, (user.id, identifier), with_for_update=True
             )

@@ -67,6 +67,7 @@ export function ganttRecords(events: ObservedEvent[]): ExecutionSpan[] {
     if (span.kind !== "tool") {
       span.kind = "input";
       span.name = "Input";
+      span.description = "输入写入会话的记录时间，不是用户点击发送的时间。";
     }
   const models = new Map<string, ExecutionSpan>();
   for (const event of ordered) {
@@ -125,6 +126,8 @@ export function ganttRecords(events: ObservedEvent[]): ExecutionSpan[] {
     .sort((a, b) => a.events[0].seq - b.events[0].seq)
     .map((span) => {
       if (span.kind === "model") {
+        span.description =
+          "从 DSH 步骤开始，到回复记录完成，包含输入整理与重试等待；并非模型网络请求的精确耗时，后续工具执行单独计时。";
         span.firstTokenTime = modelMetrics(span).firstTokenTime;
         span.label =
           span.state === "error"

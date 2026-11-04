@@ -16,6 +16,7 @@ import {
   type ThreadMessage,
 } from "@assistant-ui/react";
 import { CapabilityTriggers } from "./CapabilityPicker";
+import { skillDirective } from "./skillTokens";
 import {
   CapabilityContext,
   selectedCapabilities,
@@ -60,7 +61,7 @@ function Picker({ selected }: { selected: (item: SkillChoice) => void }) {
     </CapabilityContext.Provider>
   );
 }
-test("slash directly lists skills and choosing one inserts the native gesture", async () => {
+test("slash choosing a skill inserts an identity-bearing directive", async () => {
   const selected = vi.fn();
   render(<Picker selected={selected} />);
   const input = screen.getByLabelText("输入消息");
@@ -71,7 +72,7 @@ test("slash directly lists skills and choosing one inserts the native gesture", 
   fireEvent.select(input);
   const option = await screen.findByRole("option", { name: /\/proof/ });
   fireEvent.click(option);
-  expect(input).toHaveValue("/proof ");
+  expect(input).toHaveValue(`${skillDirective(skill)} `);
   expect(selected).toHaveBeenCalledWith(skill);
   expect(
     screen.queryByRole("button", { name: /选择 MCP/ }),

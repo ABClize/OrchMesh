@@ -36,6 +36,44 @@ function page(admin: boolean) {
   );
   return client;
 }
+async function openSkillMenu() {
+  const trigger = await screen.findByRole("button", { name: /的更多操作$/ });
+  fireEvent.keyDown(trigger, { key: "ArrowDown" });
+  await screen.findByRole("menu");
+  return trigger;
+}
+async function editSkill() {
+  await openSkillMenu();
+  fireEvent.click(await screen.findByRole("menuitem", { name: "编辑" }));
+}
+test("administrators can inspect built-ins but cannot edit, replace, disable or delete them", async () => {
+  const skill = {
+    id: "builtin",
+    name: "agent-creator",
+    description: "Built in",
+    source: "OrchMesh",
+    builtin: true,
+    installed: true,
+    enabled: true,
+    revision: "v1",
+    used_by: [],
+    files: { "SKILL.md": btoa("Read only instructions") },
+    definition: { content: "Read only instructions", warnings: [] },
+  };
+  vi.mocked(platformRequest).mockImplementation(async (path) =>
+    path === "/skills" ? [skill] : skill,
+  );
+  page(true);
+  fireEvent.click(await screen.findByRole("button", { name: "查看" }));
+  const content = await screen.findByLabelText("文件内容");
+  expect(content).toBeVisible();
+  expect(content).toHaveValue("Read only instructions");
+  expect(content).toHaveAttribute("readonly");
+  expect(
+    screen.queryByRole("button", { name: /删除|保存修改|停用|从原仓库更新/ }),
+  ).toBeNull();
+  expect(screen.queryByLabelText("上传替换技能包")).toBeNull();
+});
 test("a pending skill list does not briefly expand the import form", async () => {
   let resolve!: (value: unknown) => void;
   vi.mocked(platformRequest).mockImplementation(
@@ -173,16 +211,16 @@ test("skill deletion supports cancel, retains server errors, and updates the lib
     return removed ? [] : [deletable];
   });
   page(true);
-  const button = await screen.findByRole("button", {
-    name: "删除",
-  });
-  fireEvent.click(button);
+  const button = await openSkillMenu();
+  expect(screen.queryByRole("button", { name: "删除" })).toBeNull();
+  fireEvent.click(screen.getByRole("menuitem", { name: "删除" }));
   expect(screen.getByRole("alertdialog")).toHaveTextContent("Deletable Skill");
   fireEvent.click(screen.getByRole("button", { name: "取消" }));
   await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
   expect(attempts).toBe(0);
   expect(button).toHaveFocus();
-  fireEvent.click(button);
+  await openSkillMenu();
+  fireEvent.click(screen.getByRole("menuitem", { name: "删除" }));
   fireEvent.click(screen.getByRole("button", { name: "确认删除" }));
   expect(await screen.findByRole("alert")).toHaveTextContent("先解除");
   expect(screen.getByRole("alertdialog")).toBeTruthy();
@@ -215,7 +253,7 @@ test("detail deletion protects unsaved input and returns to the list without rer
     };
   });
   const client = page(true);
-  fireEvent.click(await screen.findByRole("button", { name: "编辑" }));
+  await editSkill();
   fireEvent.change(await screen.findByLabelText("文件内容"), {
     target: { value: "Unsaved" },
   });
@@ -267,7 +305,7 @@ test("unsaved skill content is protected from replacement and navigation", async
         },
   );
   page(true);
-  fireEvent.click(await screen.findByRole("button", { name: "编辑" }));
+  await editSkill();
   fireEvent.change(await screen.findByLabelText("文件内容"), {
     target: { value: "Updated" },
   });
@@ -333,7 +371,7 @@ test("background revisions preserve unsaved text; explicit reload rebases, and s
     return path === "/skills" ? [detail] : detail;
   });
   const client = page(true);
-  fireEvent.click(await screen.findByRole("button", { name: "编辑" }));
+  await editSkill();
   fireEvent.change(await screen.findByLabelText("文件内容"), {
     target: { value: "Local" },
   });

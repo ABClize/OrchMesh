@@ -5,12 +5,12 @@ export function Welcome() {
     <div className="chat-welcome">
       <TextReveal
         as="h1"
-        text="今天，想一起完成什么？"
+        text="把任务交给合适的智能体"
         by="char"
         stagger={25}
         duration={500}
       />
-      <p>梳理想法、处理文件，或把一项任务交给智能体。</p>
+      <p>直接开始对话，或从智能体库选择助手，随时查看执行过程</p>
     </div>
   );
 }

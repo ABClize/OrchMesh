@@ -5872,6 +5872,19 @@
             "minLength": 1,
             "title": "Text"
           },
+          "quote": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 32000,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Quote"
+          },
           "review_tools": {
             "type": "boolean",
             "title": "Review Tools",
@@ -5945,12 +5958,6 @@
             "minLength": 1,
             "title": "Assistant"
           },
-          "builder": {
-            "type": "string",
-            "maxLength": 32000,
-            "minLength": 1,
-            "title": "Builder"
-          },
           "platform": {
             "type": "string",
             "maxLength": 32000,
@@ -5963,7 +5970,6 @@
         "required": [
           "continuation",
           "assistant",
-          "builder",
           "platform"
         ],
         "title": "Prompts"

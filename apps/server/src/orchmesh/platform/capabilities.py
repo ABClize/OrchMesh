@@ -5,7 +5,7 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select
 
 from ..storage import (
     AgentDefinition,
@@ -61,7 +61,8 @@ async def explicit_skill(session, owner, binding):
         installation = await session.get(
             SkillInstallation, (owner, binding["id"]), with_for_update={"read": True}
         )
-        if not installation:
+        public = await session.get(Skill, binding["id"])
+        if not installation and not (public and public.builtin):
             raise HTTPException(422, "请先将此技能添加到我的技能。")
         try:
             frozen = (await freeze_skills(session, [binding]))[0]
@@ -113,11 +114,17 @@ async def select_capabilities(
     for name in sorted(skill_names - selected.keys() - bound.keys()):
         public = await session.scalar(
             select(Skill)
-            .join(SkillInstallation, SkillInstallation.skill_id == Skill.id)
+            .outerjoin(
+                SkillInstallation,
+                and_(
+                    SkillInstallation.skill_id == Skill.id,
+                    SkillInstallation.owner_id == owner,
+                ),
+            )
             .where(
                 Skill.name == name,
                 Skill.enabled.is_(True),
-                SkillInstallation.owner_id == owner,
+                or_(Skill.builtin.is_(True), SkillInstallation.owner_id == owner),
             )
         )
         if public:
@@ -232,10 +239,19 @@ def router(auth, db):
                 rows = list(
                     await session.scalars(
                         select(Skill)
-                        .join(SkillInstallation, SkillInstallation.skill_id == Skill.id)
+                        .outerjoin(
+                            SkillInstallation,
+                            and_(
+                                SkillInstallation.skill_id == Skill.id,
+                                SkillInstallation.owner_id == user.id,
+                            ),
+                        )
                         .where(
                             Skill.enabled.is_(True),
-                            SkillInstallation.owner_id == user.id,
+                            or_(
+                                Skill.builtin.is_(True),
+                                SkillInstallation.owner_id == user.id,
+                            ),
                         )
                         .order_by(Skill.name)
                     )

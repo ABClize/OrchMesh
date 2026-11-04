@@ -1,6 +1,7 @@
-import type { CapabilitySelection } from "./capabilities";
+import { selectedCapabilities, type CapabilitySelection } from "./capabilities";
 import { getToken, watchSession } from "../../lib/session";
 import { api } from "../../lib/api";
+import { nativeSkillText } from "./skillTokens";
 
 const pending = new Map<
   string,
@@ -21,15 +22,18 @@ export async function sendPrompt(
   text: string,
   reviewTools = false,
   capabilities: CapabilitySelection = { skills: [] },
+  quote?: string,
 ) {
   const selected = {
-    skills: capabilities.skills.map(({ id, revision, kind }) => ({
-      id,
-      revision,
-      kind,
-    })),
+    skills: selectedCapabilities(text, capabilities).skills.map(
+      ({ id, revision, kind }) => ({
+        id,
+        revision,
+        kind,
+      }),
+    ),
   };
-  const identity = JSON.stringify(selected);
+  const identity = JSON.stringify({ ...selected, ...(quote ? { quote } : {}) });
   const previous = pending.get(id);
   const requestId =
     previous?.text === text && previous.identity === identity
@@ -41,7 +45,8 @@ export async function sendPrompt(
     {
       params: { path: { conversation_id: id } },
       body: {
-        text,
+        text: nativeSkillText(text),
+        ...(quote ? { quote } : {}),
         ...(selected.skills.length ? selected : {}),
         review_tools: reviewTools,
         request_id: requestId,

@@ -1,6 +1,7 @@
 "use client";
 
 import { CapabilityTriggers } from "@/features/chat/CapabilityPicker";
+import { SkillInput, UserSkillText } from "@/features/chat/SkillInput";
 
 import {
   ComposerAddAttachment,
@@ -11,6 +12,10 @@ import { File, getFileHref } from "@/components/assistant-ui/elements/file";
 import { ThreadFollowupSuggestions } from "@/components/assistant-ui/elements/follow-up-suggestions.aui";
 import { Image } from "@/components/assistant-ui/elements/image";
 import { MarkdownText } from "@/components/assistant-ui/elements/markdown-text";
+import {
+  ComposerQuotePreview,
+  SelectionToolbar,
+} from "@/components/assistant-ui/elements/quote.aui";
 import {
   Reasoning,
   ReasoningContent,
@@ -236,6 +241,7 @@ const ThreadRoot: FC<{
         ["--composer-padding" as string]: "8px",
       }}
     >
+      {!readOnly && <SelectionToolbar />}
       <ThreadPrimitive.Viewport
         turnAnchor="top"
         data-slot="aui_thread-viewport"
@@ -402,7 +408,11 @@ const SpokenActionBar: FC = () => {
       className="aui-spoken-action-bar text-muted-foreground flex shrink-0 gap-1"
     >
       <ActionBarPrimitive.Copy asChild>
-        <TooltipIconButton tooltip="复制" className="size-6">
+        <TooltipIconButton
+          tooltip="复制"
+          showTooltip={false}
+          className="size-6"
+        >
           <AuiIf condition={(s) => s.message.isCopied}>
             <CheckIcon className="animate-in zoom-in-50 fade-in duration-200 ease-out" />
           </AuiIf>
@@ -546,7 +556,6 @@ const Composer: FC<{
   actions?: ReactNode;
   header?: ReactNode;
 }> = ({ autoFocus, actions, header }) => {
-  const inputRef = useRef<HTMLTextAreaElement>(null);
   return (
     <ComposerPrimitive.TriggerPopoverRoot>
       <ComposerPrimitive.Root className="aui-composer-root relative flex w-full flex-col">
@@ -557,14 +566,12 @@ const Composer: FC<{
             className="border-foreground/10 focus-within:border-foreground/25 data-[dragging=true]:border-ring flex w-full cursor-text flex-col gap-2 rounded-(--composer-radius) border bg-(--composer-bg) p-(--composer-padding) transition-[border-color] data-[dragging=true]:border-dashed data-[dragging=true]:bg-[color-mix(in_oklab,var(--color-accent)_50%,var(--color-background))]"
           >
             {header}
+            <ComposerQuotePreview />
             <ComposerAttachments />
-            <ComposerPrimitive.Input
-              ref={inputRef}
+            <SkillInput
               placeholder="描述任务，让助手开始工作…"
-              className="aui-composer-input caret-primary placeholder:text-muted-foreground max-h-48 min-h-16 w-full resize-none bg-transparent px-2.5 py-1 text-base leading-6 outline-none"
-              rows={1}
+              className="aui-composer-input relative max-h-48 w-full bg-transparent px-2.5 py-1 text-base leading-6 [&_.aui-lexical-input]:min-h-16 [&_.aui-lexical-input]:caret-primary [&_.aui-lexical-input]:outline-none [&_.aui-lexical-placeholder]:pointer-events-none [&_.aui-lexical-placeholder]:absolute [&_.aui-lexical-placeholder]:top-1 [&_.aui-lexical-placeholder]:text-muted-foreground"
               autoFocus={autoFocus}
-              enterKeyHint="send"
               aria-label="消息内容"
             />
             <ComposerAction actions={actions} />
@@ -824,7 +831,7 @@ const AssistantActionBar: FC = () => {
       className="aui-assistant-action-bar-root text-muted-foreground animate-in fade-in col-start-3 row-start-2 -ms-1 flex gap-1 duration-200"
     >
       <ActionBarPrimitive.Copy asChild>
-        <TooltipIconButton tooltip="复制">
+        <TooltipIconButton tooltip="复制" showTooltip={false}>
           <AuiIf condition={(s) => s.message.isCopied}>
             <CheckIcon className="animate-in zoom-in-50 fade-in duration-200 ease-out" />
           </AuiIf>
@@ -862,6 +869,7 @@ const AssistantActionBar: FC = () => {
         <ActionBarMorePrimitive.Trigger asChild>
           <TooltipIconButton
             tooltip="更多操作"
+            showTooltip={false}
             className="data-[state=open]:bg-accent"
           >
             <MoreHorizontalIcon />
@@ -924,7 +932,11 @@ const UserMessage: FC = () => {
       <div className="aui-user-message-content-wrapper relative col-start-2 min-w-0">
         <div className="aui-user-message-content peer bg-muted text-foreground rounded-(--composer-radius) px-4 py-2 wrap-break-word empty:hidden">
           <MessagePrimitive.Parts
-            components={{ File: UserFilePart, Image: UserImagePart }}
+            components={{
+              Text: UserSkillText,
+              File: UserFilePart,
+              Image: UserImagePart,
+            }}
           />
         </div>
         <div className="aui-user-action-bar-wrapper absolute start-0 top-1/2 -translate-x-full -translate-y-1/2 pe-2 peer-empty:hidden rtl:translate-x-full">
@@ -947,6 +959,15 @@ const UserActionBar: FC = () => {
       autohide="not-last"
       className="aui-user-action-bar-root flex flex-col items-end"
     >
+      <ActionBarPrimitive.Copy asChild>
+        <TooltipIconButton
+          tooltip="复制消息"
+          showTooltip={false}
+          className="aui-user-action-copy"
+        >
+          <CopyIcon />
+        </TooltipIconButton>
+      </ActionBarPrimitive.Copy>
       <AuiIf condition={(s) => s.thread.capabilities.edit}>
         <ActionBarPrimitive.Edit asChild>
           <TooltipIconButton tooltip="编辑" className="aui-user-action-edit">

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
-import { afterEach, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import {
   act,
   cleanup,
@@ -14,9 +14,13 @@ import { platformRequest } from "@/lib/platform";
 import type { Call, EventPage, ObservedEvent } from "./model";
 
 vi.mock("@/lib/platform", () => ({ platformRequest: vi.fn() }));
+beforeEach(() => {
+  vi.stubGlobal("matchMedia", () => ({ matches: true }));
+});
 afterEach(() => {
   cleanup();
   vi.resetAllMocks();
+  vi.unstubAllGlobals();
 });
 
 const call: Call = {
@@ -73,17 +77,120 @@ const messages = [
     content: [{ type: "text", text: "GANTT_EMPTY_OK" }],
   }),
 ];
-function mount() {
+function mount(onSelect = vi.fn()) {
   render(
     <CollaborationTrace
       calls={[call]}
       live={false}
-      onSelect={vi.fn()}
+      onSelect={onSelect}
       selectedId={call.id}
     />,
   );
-  fireEvent.click(screen.getByRole("button", { name: /^展开展开验收/ }));
 }
+
+test("clicking the agent row expands and collapses its execution records without selecting task details", async () => {
+  vi.mocked(platformRequest).mockResolvedValue(page(messages));
+  const onSelect = vi.fn();
+  render(
+    <CollaborationTrace
+      calls={[call]}
+      live={false}
+      onSelect={onSelect}
+      selectedId={null}
+    />,
+  );
+  const row = screen
+    .getByRole("button", { name: "收起执行记录：展开验收" })
+    .closest(".trace-row")!;
+  await screen.findByRole("button", { name: "查看记录：Model" });
+  expect(
+    screen.getByRole("button", { name: "收起执行记录：展开验收" }),
+  ).toHaveAttribute("aria-expanded", "true");
+  expect(onSelect).not.toHaveBeenCalled();
+  fireEvent.click(row);
+  expect(screen.queryByRole("button", { name: "查看记录：Model" })).toBeNull();
+  fireEvent.click(
+    screen.getByRole("button", { name: "展开执行记录：展开验收" }),
+  );
+  fireEvent.click(
+    await screen.findByRole("button", { name: "查看记录：Model" }),
+  );
+  expect(onSelect).toHaveBeenCalledWith(
+    expect.objectContaining({ kind: "model" }),
+  );
+  expect(platformRequest).toHaveBeenCalledTimes(1);
+});
+
+test("new tasks expand automatically while manually collapsed tasks stay collapsed on updates", async () => {
+  vi.mocked(platformRequest).mockResolvedValue(page(messages));
+  const onSelect = vi.fn();
+  const view = render(
+    <CollaborationTrace calls={[call]} live={false} onSelect={onSelect} />,
+  );
+  await screen.findByRole("button", { name: "查看记录：Model" });
+  fireEvent.click(
+    screen.getByRole("button", { name: "收起执行记录：展开验收" }),
+  );
+  view.rerender(
+    <CollaborationTrace
+      calls={[
+        { ...call },
+        { ...call, id: "child", parent_id: call.id, name: "协作者" },
+      ]}
+      live={false}
+      onSelect={onSelect}
+    />,
+  );
+  expect(
+    screen.getByRole("button", { name: "展开执行记录：展开验收" }),
+  ).toHaveAttribute("aria-expanded", "false");
+  expect(
+    screen.getByRole("button", { name: "收起执行记录：协作者" }),
+  ).toHaveAttribute("aria-expanded", "true");
+});
+
+test("the chart combines preparation and the first input into one selectable task creation bar", async () => {
+  vi.mocked(platformRequest).mockResolvedValue(
+    page([
+      event(3, "turn/start", { turn: 1 }),
+      event(4, "step/start", { turn: 1, step: 1 }),
+      event(5, "user/message", { content: [{ type: "text", text: "input" }] }),
+      event(6, "assistant/message", {
+        turn: 1,
+        step: 1,
+        timing: { firstTokenTime: Date.parse(call.created_at) + 550 },
+      }),
+      event(7, "turn/end", { turn: 1, reason: { kind: "completed" } }),
+    ]),
+  );
+  const onSelect = vi.fn();
+  mount(onSelect);
+  await screen.findByRole("button", { name: "查看记录：结束处理" });
+  const names = screen
+    .getAllByRole("button", { name: /^查看记录：/ })
+    .map((button) => button.textContent);
+  expect(names).toEqual(["创建任务", "Model", "结束处理"]);
+  expect(
+    screen.getByRole("button", { name: /创建任务 · 已记录 · 500 ms/ }),
+  ).toBeTruthy();
+  const creation = screen.getByRole("button", { name: "查看记录：创建任务" });
+  expect(creation.closest("[data-category]")).toHaveAttribute(
+    "data-category",
+    "lifecycle",
+  );
+  fireEvent.click(creation);
+  expect(onSelect).toHaveBeenCalledWith(
+    expect.objectContaining({
+      name: "创建任务",
+      record: expect.objectContaining({
+        events: [expect.objectContaining({ seq: 5, type: "user/message" })],
+      }),
+    }),
+  );
+  expect(
+    screen.getByRole("button", { name: /结束处理 · 已记录 · 1.3 s/ }),
+  ).toBeTruthy();
+});
 
 test("message-only history displays Model without inventing a missing start", async () => {
   const pending = pendingPage();

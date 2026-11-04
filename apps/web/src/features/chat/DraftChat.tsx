@@ -5,6 +5,7 @@ import {
   useSkillSelection,
 } from "./capabilities";
 import { addSkill } from "./CapabilityPicker";
+import { skillDirective, skillSegments } from "./skillTokens";
 import { ReasoningSettings } from "./ReasoningSettings";
 import { useComposerDraft } from "./useComposerDraft";
 import { useEffect, useRef, useState } from "react";
@@ -25,22 +26,24 @@ const components = { Welcome };
 export function DraftChat({
   ownerId,
   projectId,
+  creatorSkill = null,
   onStarted,
   onBusyChange,
 }: {
   ownerId: string;
   projectId?: string | null;
+  creatorSkill?: "agent-creator" | "skill-creator" | null;
   onStarted: (id: string) => void;
   onBusyChange: (busy: boolean) => void;
 }) {
+  const scope = creatorSkill
+    ? `new:${creatorSkill}`
+    : `new:${projectId ?? "default"}`;
   const capabilities = useCapabilityChoices();
-  const [skillSelection, setSkillSelection] = useSkillSelection(
-    ownerId,
-    `new:${projectId ?? "default"}`,
-  );
+  const [skillSelection, setSkillSelection] = useSkillSelection(ownerId, scope);
   const { draft, storageError, setStorageError } = useComposerDraft(
     ownerId,
-    `new:${projectId ?? "default"}`,
+    scope,
   );
   // Retain the newly created conversation if sending fails: retry must not
   // create another empty conversation. Sending is only triggered by the user.
@@ -58,10 +61,14 @@ export function DraftChat({
   const [reasoning, setReasoning] = useState("default");
   const [sending, setSending] = useState(false);
   const [error, setError] = useState("");
+  const [creatorReady, setCreatorReady] = useState(!creatorSkill);
+  const creator = capabilities.data?.skills.find(
+    (skill) => skill.name === creatorSkill && skill.kind === "published",
+  );
   const runtime = useExternalStoreRuntime({
     messages,
     suggestions,
-    isDisabled: sending,
+    isDisabled: sending || !creatorReady,
     onNew: async (message) => {
       const text = message.content
         .filter((p) => p.type === "text")
@@ -101,6 +108,29 @@ export function DraftChat({
     () => draft.attach(composer, setStorageError),
     [draft, composer, setStorageError],
   );
+  useEffect(() => {
+    if (!creator || creatorReady) return;
+    const text = composer.getState().text;
+    const existing = skillSegments(text).some(
+      (segment) =>
+        segment.kind === "mention" &&
+        segment.type === "skill" &&
+        segment.label === creator.name,
+    );
+    if (!existing) {
+      setSkillSelection((previous) => addSkill(previous, creator));
+      const gesture = new RegExp(`(^|\\s)/${creator.name}(?=\\s|$)`);
+      composer.setText(
+        gesture.test(text)
+          ? text.replace(
+              gesture,
+              (_, space: string) => `${space}${skillDirective(creator)}`,
+            )
+          : `${skillDirective(creator)} ${text}`,
+      );
+    }
+    setCreatorReady(true);
+  }, [creator, creatorReady, composer, setSkillSelection]);
   return (
     <CapabilityContext.Provider
       value={{
@@ -122,6 +152,15 @@ export function DraftChat({
         {error && (
           <Alert variant="destructive">
             <AlertDescription>{error}</AlertDescription>
+          </Alert>
+        )}
+        {creatorSkill && !creatorReady && !capabilities.isPending && (
+          <Alert variant="destructive">
+            <AlertDescription>
+              {capabilities.isError
+                ? "读取技能失败，请刷新页面重试。"
+                : `请先在技能库添加并启用 ${creatorSkill}，然后重新打开创建入口。`}
+            </AlertDescription>
           </Alert>
         )}
         <Thread
