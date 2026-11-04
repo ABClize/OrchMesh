@@ -345,6 +345,8 @@ class Engine:
 
                 try:
                     if conversation.skill_trial:
+                        # Retain the frozen binding for conversations created
+                        # before private skill trials were removed.
                         from ..storage import SkillDraft, SkillRevision
 
                         trial_binding = conversation.skill_trial
@@ -364,7 +366,9 @@ class Engine:
                         ]
                         definition["skill_trial"] = trial_binding
                     else:
-                        definition["skills"] = await default_assistant_skills(session)
+                        definition["skills"] = await default_assistant_skills(
+                            session, owner
+                        )
                         definition["skill_authoring"] = True
                         definition["skill_authoring_instructions"] = (
                             "本任务允许在 /workspace/ 创作新技能。"

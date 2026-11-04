@@ -62,7 +62,6 @@ test("review failures preserve the reason and frozen snapshot for retry", async 
     status: "pending",
     files,
     base_files: {},
-    trials: [],
   };
   vi.mocked(platformRequest).mockImplementation(async (path, method, body) => {
     if (method === "POST") {
@@ -99,7 +98,6 @@ test("unsaved draft edits block submitting; stale save errors retain the edited 
     status: "draft",
     pending_id: null,
     submissions: [],
-    trials: [],
   };
   vi.mocked(platformRequest).mockImplementation(async (_path, method) => {
     if (method === "PUT") throw new Error("草稿已更新，请重新读取");
@@ -110,10 +108,62 @@ test("unsaved draft edits block submitting; stale save errors retain the edited 
   const editor = screen.getByLabelText("文件内容");
   fireEvent.change(editor, { target: { value: "unsaved content" } });
   expect(screen.getByRole("button", { name: "提交审核" })).toBeDisabled();
-  expect(screen.getByRole("button", { name: "试用" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "删除技能" })).toBeDisabled();
+  expect(
+    screen.queryByRole("button", { name: "试用" }),
+  ).not.toBeInTheDocument();
+  expect(screen.queryByText(/试用记录/)).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "保存修改" }));
   await screen.findByText("草稿已更新，请重新读取");
   expect(editor).toHaveValue("unsaved content");
+});
+
+test("deleting an authored skill confirms pending withdrawal and retains failures for retry", async () => {
+  let attempts = 0;
+  const draft = {
+    id: "own-draft",
+    name: "Own deletion proof",
+    description: "Private creation",
+    revision: "frozen",
+    version: 3,
+    status: "pending",
+    pending_id: "submission",
+    public_skill_id: "published-remains",
+    submissions: [],
+    files,
+  };
+  vi.mocked(platformRequest).mockImplementation(async (path, method) => {
+    if (method === "DELETE") {
+      attempts++;
+      if (attempts === 1) throw new Error("草稿已更新，请重新读取后再删除");
+      return { status: "deleted" };
+    }
+    if (path === "/skill-installations") return [];
+    return attempts > 1 ? [] : [draft];
+  });
+  page(<MySkills />);
+  const button = await screen.findByRole("button", { name: "删除" });
+  fireEvent.click(button);
+  expect(screen.getByRole("alertdialog")).toHaveTextContent(
+    "待审核提交会一并撤回",
+  );
+  expect(screen.getByRole("alertdialog")).toHaveTextContent(
+    "已经发布的公共版本",
+  );
+  fireEvent.click(screen.getByRole("button", { name: "取消" }));
+  expect(attempts).toBe(0);
+  fireEvent.click(button);
+  fireEvent.click(screen.getByRole("button", { name: "确认删除" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("草稿已更新");
+  expect(screen.getByRole("alertdialog")).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "确认删除" }));
+  expect(await screen.findByText("已删除 Own deletion proof。")).toBeVisible();
+  expect(screen.queryByRole("alertdialog")).toBeNull();
+  expect(screen.queryByRole("button", { name: "删除" })).toBeNull();
+  expect(platformRequest).toHaveBeenCalledWith(
+    "/skill-authoring/drafts/own-draft?version=3",
+    "DELETE",
+  );
 });
 
 test("my skills uses a ZIP picker and exposes submit without opening the editor", async () => {
@@ -126,10 +176,10 @@ test("my skills uses a ZIP picker and exposes submit without opening the editor"
     version: 1,
     pending_id: null,
     submissions: [],
-    trials: [],
     files,
   };
   vi.mocked(platformRequest).mockImplementation(async (path, method) => {
+    if (path === "/skill-installations") return [];
     if (method === "POST") return draft;
     return path.endsWith("/drafts") ? [draft] : draft;
   });
@@ -144,6 +194,9 @@ test("my skills uses a ZIP picker and exposes submit without opening the editor"
   expect(upload).toHaveAttribute("accept", ".zip");
   expect(upload).not.toBeVisible();
   expect(await screen.findByRole("button", { name: "提交审核" })).toBeVisible();
+  expect(
+    screen.queryByRole("button", { name: "试用" }),
+  ).not.toBeInTheDocument();
   expect(
     screen.queryByText(/private-content-hash|generated-draft-id/),
   ).not.toBeInTheDocument();
@@ -169,6 +222,9 @@ test("my skills uses a ZIP picker and exposes submit without opening the editor"
   expect(screen.getByLabelText("文件内容")).not.toBeVisible();
   expect(screen.getByRole("button", { name: "提交审核" })).toBeVisible();
   expect(screen.getByRole("button", { name: "更新 ZIP" })).toBeVisible();
+  expect(
+    screen.queryByRole("button", { name: "试用" }),
+  ).not.toBeInTheDocument();
   const call = vi
     .mocked(platformRequest)
     .mock.calls.find(

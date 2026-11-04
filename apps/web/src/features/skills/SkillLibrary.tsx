@@ -1,13 +1,14 @@
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { MySkills, SkillReviews } from "./SkillAuthoring";
 import { AdminAgentEditor } from "@/features/admin/AdminAgentEditor";
 import { LoadingNotice } from "@/components/loading-notice";
 import { useState } from "react";
 import { requestNavigation, useUnsavedChanges } from "@/lib/unsavedChanges";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useIsFetching, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useAuth } from "@/features/auth/useAuth";
 import { platformRequest } from "@/lib/platform";
 import { Button } from "@/components/ui/button";
+import { PageBack } from "@/components/page-back";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
@@ -24,8 +25,9 @@ import {
   NativeSelect,
   NativeSelectOption,
 } from "@/components/ui/native-select";
-import { ArrowLeft, RefreshCw } from "lucide-react";
+import { RefreshCw, Trash2 } from "lucide-react";
 import { EntityIcon } from "@/components/entity-icon";
+import { SkillPage } from "./SkillPage";
 import { decode, useSkills, type Detail, type Skill } from "./catalog";
 import { DeleteSkillDialog } from "./DeleteSkillDialog";
 export { useSkills } from "./catalog";
@@ -35,41 +37,114 @@ export function SkillLibrary({
   initialDraftId?: string | null;
 }) {
   const { me } = useAuth();
+  const query = useQueryClient();
   const [tab, setTab] = useState(initialDraftId ? "mine" : "published");
+  const [viewPublic, setViewPublic] = useState<string | null>(null);
+  const view =
+    tab === "mine"
+      ? {
+          title: "我的技能",
+          description: "管理本人创建的技能，以及从公共技能库添加的技能。",
+          keys: ["skill-drafts", "skill-draft", "skill-installations"],
+        }
+      : tab === "review"
+        ? {
+            title: "待审核技能",
+            description: undefined,
+            keys: ["skill-submissions", "skill-submission"],
+          }
+        : {
+            title: "技能库",
+            description: "浏览公共技能，添加到我的技能后可在对话中使用。",
+            keys: ["skills", "skill"],
+          };
+  const filters = {
+    predicate: (item: { queryKey: readonly unknown[] }) =>
+      view.keys.includes(String(item.queryKey[0])),
+  };
+  const fetching = useIsFetching(filters) > 0;
+  const navigation = (
+    <TabsList aria-label="技能库分类">
+      <TabsTrigger value="published">公共技能</TabsTrigger>
+      <TabsTrigger value="mine">我的技能</TabsTrigger>
+      {me.data?.is_superuser && (
+        <TabsTrigger value="review">待审核</TabsTrigger>
+      )}
+    </TabsList>
+  );
   return (
     <Tabs
       value={tab}
-      onValueChange={(value) => requestNavigation(() => setTab(value))}
+      onValueChange={(value) =>
+        requestNavigation(() => {
+          setViewPublic(null);
+          setTab(value);
+        })
+      }
       className="h-full min-h-0 flex-col"
     >
-      <div className="px-6 pt-4">
-        <TabsList aria-label="技能库分类">
-          <TabsTrigger value="published">已发布</TabsTrigger>
-          <TabsTrigger value="mine">我的技能</TabsTrigger>
-          {me.data?.is_superuser && (
-            <TabsTrigger value="review">待审核</TabsTrigger>
-          )}
-        </TabsList>
-      </div>
-      <TabsContent value={tab} className="min-h-0 flex-1">
+      <SkillPage
+        title={view.title}
+        description={view.description}
+        navigation={navigation}
+        tab={
+          tab === "mine" ? "mine" : tab === "review" ? "review" : "published"
+        }
+        actions={
+          <Button
+            variant="outline"
+            disabled={fetching}
+            onClick={() =>
+              void query.refetchQueries({ ...filters, type: "active" })
+            }
+          >
+            <RefreshCw data-icon="inline-start" />
+            刷新
+          </Button>
+        }
+      >
         {tab === "mine" ? (
-          <MySkills initialId={initialDraftId} />
+          <MySkills
+            embedded
+            initialId={initialDraftId}
+            onViewPublic={(id) => {
+              setViewPublic(id);
+              setTab("published");
+            }}
+          />
         ) : tab === "review" && me.data?.is_superuser ? (
-          <SkillReviews />
+          <SkillReviews embedded />
         ) : (
-          <PublishedSkills />
+          <PublishedSkills
+            key={viewPublic ?? "catalog"}
+            initialId={viewPublic}
+            onBack={
+              viewPublic
+                ? () => {
+                    setViewPublic(null);
+                    setTab("mine");
+                  }
+                : undefined
+            }
+          />
         )}
-      </TabsContent>
+      </SkillPage>
     </Tabs>
   );
 }
-function PublishedSkills() {
+function PublishedSkills({
+  initialId,
+  onBack,
+}: {
+  initialId?: string | null;
+  onBack?: () => void;
+}) {
   const { me } = useAuth();
   const admin = !!me.data?.is_superuser;
   const query = useQueryClient();
   const list = useSkills();
   const [editing, setEditing] = useState<string | null>(null);
-  const [selected, setSelected] = useState<string | null>(null);
+  const [selected, setSelected] = useState<string | null>(initialId ?? null);
   const [deleting, setDeleting] = useState<{
     skill: Skill;
     returnFocus: HTMLElement;
@@ -94,6 +169,7 @@ function PublishedSkills() {
       await query.invalidateQueries({ queryKey: ["skills"] });
       await query.invalidateQueries({ queryKey: ["skill"] });
       await query.invalidateQueries({ queryKey: ["capabilities"] });
+      await query.invalidateQueries({ queryKey: ["skill-installations"] });
       setSuccess(message);
     } catch (e) {
       setError((e as Error).message);
@@ -103,276 +179,265 @@ function PublishedSkills() {
   }
   if (editing)
     return (
-      <section className="h-full overflow-y-auto p-6">
-        <AdminAgentEditor
-          id={editing}
-          onClose={() => {
-            setEditing(null);
-            void detail.refetch();
-          }}
-          backLabel="返回技能"
-        />
-      </section>
+      <AdminAgentEditor
+        id={editing}
+        onClose={() => {
+          setEditing(null);
+          void detail.refetch();
+        }}
+        backLabel="返回技能详情"
+      />
     );
   return (
-    <section className="h-full overflow-y-auto p-6">
-      <div className="mx-auto flex max-w-5xl flex-col gap-5">
-        {admin && deleting && (
-          <DeleteSkillDialog
-            key={deleting.skill.id}
-            skill={deleting.skill}
-            returnFocus={deleting.returnFocus}
-            onClose={() => setDeleting(null)}
-            onDeleted={() => {
-              setDeleting(null);
-              if (selected === deleting.skill.id) setSelected(null);
+    <>
+      {selected && (
+        <PageBack
+          disabled={busy}
+          onClick={() =>
+            requestNavigation(() => {
+              if (onBack) onBack();
+              else setSelected(null);
               setError("");
-              setSuccess("技能已删除。");
-            }}
-          />
-        )}
-        <header className="flex items-center justify-between gap-4">
-          <div>
-            <h1 className="flex items-center gap-2 text-xl font-medium">
-              <EntityIcon kind="skill" />
-              技能库
-            </h1>
-            <p className="mt-2 text-sm text-muted-foreground">
-              管理技能（Skills），为智能体提供完成特定任务的操作说明。
-            </p>
-          </div>
-          <Button
-            variant="outline"
-            disabled={busy}
-            onClick={() => void list.refetch()}
-          >
-            <RefreshCw />
-            刷新
-          </Button>
-        </header>
-        {(error || list.error || detail.error) && (
-          <Alert variant="destructive">
-            <AlertDescription>
-              {error || list.error?.message || detail.error?.message}
-            </AlertDescription>
-            {failedRead && (
-              <Button
-                variant="outline"
-                disabled={failedRead.isFetching}
-                onClick={() => void failedRead.refetch()}
-              >
-                重新读取
-              </Button>
-            )}
-          </Alert>
-        )}
-        {success && (
-          <p role="status" className="text-sm text-muted-foreground">
-            {success}
-          </p>
-        )}
-        {selected ? (
-          <>
+              setSuccess("");
+            })
+          }
+        >
+          {onBack ? "返回我的技能" : "返回技能库"}
+        </PageBack>
+      )}
+      {admin && deleting && (
+        <DeleteSkillDialog
+          key={deleting.skill.id}
+          target={{ kind: "published", skill: deleting.skill }}
+          returnFocus={deleting.returnFocus}
+          onClose={() => setDeleting(null)}
+          onDeleted={() => {
+            setDeleting(null);
+            if (selected === deleting.skill.id) setSelected(null);
+            setError("");
+            setSuccess("技能已删除。");
+          }}
+        />
+      )}
+      {(error || list.error || detail.error) && (
+        <Alert variant="destructive">
+          <AlertDescription>
+            {error || list.error?.message || detail.error?.message}
+          </AlertDescription>
+          {failedRead && (
             <Button
-              variant="ghost"
-              className="self-start"
-              disabled={busy}
-              onClick={() =>
-                requestNavigation(() => {
-                  setSelected(null);
-                  setError("");
-                  setSuccess("");
-                })
-              }
+              variant="outline"
+              disabled={failedRead.isFetching}
+              onClick={() => void failedRead.refetch()}
             >
-              <ArrowLeft />
-              返回技能库
+              重新读取
             </Button>
-            {detail.isPending ? (
-              <LoadingNotice label="正在读取技能…" className="min-h-16" />
-            ) : (
-              detail.data && (
-                <SkillDetail
-                  key={detail.data.id}
-                  item={detail.data}
-                  admin={admin}
-                  busy={busy}
-                  action={action}
-                  onEditAgent={(id) => requestNavigation(() => setEditing(id))}
-                  onDelete={(returnFocus) =>
-                    setDeleting({ skill: detail.data!, returnFocus })
-                  }
-                />
-              )
-            )}
-          </>
-        ) : (
-          <>
-            {admin && (
-              <details
-                open={(list.isSuccess && list.data.length === 0) || undefined}
-              >
-                <summary className="cursor-pointer text-sm font-medium">
-                  导入技能
-                </summary>
-                <Card className="mt-3">
-                  <CardHeader>
-                    <CardTitle>添加技能</CardTitle>
-                    <CardDescription>
-                      从代码仓库导入，或上传已有的技能文件。上传完整 ZIP
-                      技能包，最大 10 MiB。
-                    </CardDescription>
-                  </CardHeader>
-                  <CardContent>
-                    <form
-                      onSubmit={(e) => {
-                        e.preventDefault();
-                        const f = new FormData(e.currentTarget);
-                        void action(
-                          () =>
-                            platformRequest("/skills/import", "POST", {
-                              source: f.get("source"),
-                              name: f.get("name"),
-                            }),
-                          "技能已导入，可到智能体编辑页添加。",
-                        );
-                      }}
-                    >
-                      <FieldGroup>
-                        <div className="grid grid-cols-[2fr_1fr_auto] items-end gap-3">
-                          <Field>
-                            <FieldLabel htmlFor="skill-source">
-                              仓库地址
-                            </FieldLabel>
-                            <Input
-                              id="skill-source"
-                              name="source"
-                              placeholder="owner/repository"
-                              required
-                              disabled={busy}
-                            />
-                          </Field>
-                          <Field>
-                            <FieldLabel htmlFor="skill-name">
-                              仓库中的技能名称
-                            </FieldLabel>
-                            <Input
-                              id="skill-name"
-                              name="name"
-                              placeholder="例如：web-design-guidelines"
-                              required
-                              disabled={busy}
-                            />
-                          </Field>
-                          <Button disabled={busy}>
-                            {busy ? "正在处理…" : "在线导入"}
-                          </Button>
-                        </div>
+          )}
+        </Alert>
+      )}
+      {success && (
+        <p role="status" className="text-sm text-muted-foreground">
+          {success}
+        </p>
+      )}
+      {selected ? (
+        <>
+          {detail.isPending ? (
+            <LoadingNotice label="正在读取技能…" className="min-h-16" />
+          ) : (
+            detail.data && (
+              <SkillDetail
+                key={detail.data.id}
+                item={detail.data}
+                admin={admin}
+                busy={busy}
+                action={action}
+                onEditAgent={(id) => requestNavigation(() => setEditing(id))}
+                onDelete={(returnFocus) =>
+                  setDeleting({ skill: detail.data!, returnFocus })
+                }
+              />
+            )
+          )}
+        </>
+      ) : (
+        <>
+          {admin && (
+            <details
+              open={(list.isSuccess && list.data.length === 0) || undefined}
+            >
+              <summary className="cursor-pointer text-sm font-medium">
+                导入技能
+              </summary>
+              <Card className="mt-3">
+                <CardHeader>
+                  <CardTitle>添加技能</CardTitle>
+                  <CardDescription>
+                    从代码仓库导入，或上传已有的技能文件。上传完整 ZIP
+                    技能包，最大 10 MiB。
+                  </CardDescription>
+                </CardHeader>
+                <CardContent>
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      const f = new FormData(e.currentTarget);
+                      void action(
+                        () =>
+                          platformRequest("/skills/import", "POST", {
+                            source: f.get("source"),
+                            name: f.get("name"),
+                          }),
+                        "技能已导入，可到智能体编辑页添加。",
+                      );
+                    }}
+                  >
+                    <FieldGroup>
+                      <div className="grid grid-cols-[2fr_1fr_auto] items-end gap-3">
                         <Field>
-                          <FieldLabel htmlFor="skill-upload">
-                            上传技能包
+                          <FieldLabel htmlFor="skill-source">
+                            仓库地址
                           </FieldLabel>
                           <Input
-                            id="skill-upload"
-                            type="file"
-                            accept=".zip"
+                            id="skill-source"
+                            name="source"
+                            placeholder="owner/repository"
+                            required
                             disabled={busy}
-                            onChange={(e) => {
-                              const file = e.target.files?.[0];
-                              if (file) {
-                                const f = new FormData();
-                                f.append("file", file);
-                                void action(
-                                  () =>
-                                    platformRequest(
-                                      "/skills/upload",
-                                      "POST",
-                                      f,
-                                    ),
-                                  "技能已上传，可到智能体编辑页添加。",
-                                );
-                              }
-                              e.target.value = "";
-                            }}
                           />
                         </Field>
-                      </FieldGroup>
-                    </form>
-                  </CardContent>
-                </Card>
-              </details>
-            )}
-            {list.isPending ? (
-              <LoadingNotice label="正在加载技能库…" className="min-h-16" />
-            ) : list.isError && !list.data?.length ? null : !list.data
-                ?.length ? (
-              <Card>
-                <CardContent className="flex flex-col items-center gap-3 py-12">
-                  <EntityIcon kind="skill" />
-                  <p>还没有技能</p>
-                  <p className="text-sm text-muted-foreground">
-                    {admin
-                      ? "先导入一份操作指南，再到智能体编辑页添加。"
-                      : "请联系管理员添加技能。"}
-                  </p>
+                        <Field>
+                          <FieldLabel htmlFor="skill-name">
+                            仓库中的技能名称
+                          </FieldLabel>
+                          <Input
+                            id="skill-name"
+                            name="name"
+                            placeholder="例如：web-design-guidelines"
+                            required
+                            disabled={busy}
+                          />
+                        </Field>
+                        <Button disabled={busy}>
+                          {busy ? "正在处理…" : "在线导入"}
+                        </Button>
+                      </div>
+                      <Field>
+                        <FieldLabel htmlFor="skill-upload">
+                          上传技能包
+                        </FieldLabel>
+                        <Input
+                          id="skill-upload"
+                          type="file"
+                          accept=".zip"
+                          disabled={busy}
+                          onChange={(e) => {
+                            const file = e.target.files?.[0];
+                            if (file) {
+                              const f = new FormData();
+                              f.append("file", file);
+                              void action(
+                                () =>
+                                  platformRequest("/skills/upload", "POST", f),
+                                "技能已上传，可到智能体编辑页添加。",
+                              );
+                            }
+                            e.target.value = "";
+                          }}
+                        />
+                      </Field>
+                    </FieldGroup>
+                  </form>
                 </CardContent>
               </Card>
-            ) : (
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                {list.data.map((s) => (
-                  <Card key={s.id}>
-                    <CardHeader>
-                      <CardTitle className="flex items-center gap-2">
-                        <EntityIcon kind="skill" />
-                        <span className="min-w-0 break-words">
-                          {s.name} {!s.enabled && "· 已停用"}
-                        </span>
-                      </CardTitle>
-                      <CardDescription>{s.description}</CardDescription>
-                    </CardHeader>
-                    <CardContent className="flex items-center justify-between gap-3">
-                      <span className="truncate text-xs text-muted-foreground">
-                        {s.source === "upload"
-                          ? "本地上传"
-                          : s.source === "reviewed"
-                            ? "审核发布"
-                            : s.source}
+            </details>
+          )}
+          {list.isPending ? (
+            <LoadingNotice label="正在加载技能库…" className="min-h-16" />
+          ) : list.isError && !list.data?.length ? null : !list.data?.length ? (
+            <Card>
+              <CardContent className="flex flex-col items-center gap-3 py-12">
+                <EntityIcon kind="skill" />
+                <p>还没有技能</p>
+                <p className="text-sm text-muted-foreground">
+                  {admin
+                    ? "先导入一份操作指南，再到智能体编辑页添加。"
+                    : "请联系管理员添加技能。"}
+                </p>
+              </CardContent>
+            </Card>
+          ) : (
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              {list.data.map((s) => (
+                <Card key={s.id}>
+                  <CardHeader>
+                    <CardTitle className="flex items-center gap-2">
+                      <EntityIcon kind="skill" />
+                      <span className="min-w-0 break-words">
+                        {s.name} {!s.enabled && "· 已停用"}
                       </span>
-                      <div className="flex gap-2">
+                    </CardTitle>
+                    <CardDescription>{s.description}</CardDescription>
+                  </CardHeader>
+                  <CardContent className="flex flex-wrap items-center justify-between gap-3">
+                    <span className="truncate text-xs text-muted-foreground">
+                      {s.source === "upload"
+                        ? "本地上传"
+                        : s.source === "reviewed"
+                          ? "审核发布"
+                          : s.source}
+                    </span>
+                    <div className="flex flex-wrap gap-2">
+                      <Button
+                        variant="outline"
+                        disabled={busy || s.installed || !s.enabled}
+                        onClick={() =>
+                          void action(
+                            () =>
+                              platformRequest(
+                                `/skill-installations/${s.id}`,
+                                "PUT",
+                              ),
+                            `已将 ${s.name} 添加到我的技能。`,
+                          )
+                        }
+                      >
+                        {s.installed ? "已添加" : "添加到我的技能"}
+                      </Button>
+                      <Button
+                        variant="outline"
+                        disabled={busy}
+                        onClick={() => {
+                          setSuccess("");
+                          setSelected(s.id);
+                        }}
+                      >
+                        {admin ? "编辑" : "查看"}
+                      </Button>
+                      {admin && (
                         <Button
-                          variant="outline"
+                          variant="destructive"
                           disabled={busy}
-                          onClick={() => {
-                            setSuccess("");
-                            setSelected(s.id);
-                          }}
+                          onClick={(event) =>
+                            setDeleting({
+                              skill: s,
+                              returnFocus: event.currentTarget,
+                            })
+                          }
                         >
-                          {admin ? "编辑" : "查看"}
+                          <Trash2 data-icon="inline-start" />
+                          删除
                         </Button>
-                        {admin && (
-                          <Button
-                            variant="outline"
-                            disabled={busy}
-                            onClick={(event) =>
-                              setDeleting({
-                                skill: s,
-                                returnFocus: event.currentTarget,
-                              })
-                            }
-                          >
-                            删除
-                          </Button>
-                        )}
-                      </div>
-                    </CardContent>
-                  </Card>
-                ))}
-              </div>
-            )}
-          </>
-        )}
-      </div>
-    </section>
+                      )}
+                    </div>
+                  </CardContent>
+                </Card>
+              ))}
+            </div>
+          )}
+        </>
+      )}
+    </>
   );
 }
 function SkillDetail({
@@ -419,10 +484,11 @@ function SkillDetail({
         {admin && (
           <CardAction>
             <Button
-              variant="outline"
+              variant="destructive"
               disabled={busy || dirty}
               onClick={(event) => onDelete(event.currentTarget)}
             >
+              <Trash2 data-icon="inline-start" />
               删除技能
             </Button>
           </CardAction>

@@ -25,11 +25,13 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import { PanelRight, PanelLeft, SquarePen, Plug } from "lucide-react";
+import { PanelRight, PanelLeft, SquarePen } from "lucide-react";
 import { EntityIcon } from "@/components/entity-icon";
 import { api } from "@/lib/api";
 import { setToken, watchSession } from "@/lib/session";
 import { Button } from "@/components/ui/button";
+import { BackButton } from "@/components/back-button";
+import { PageBackButton, PageBackProvider } from "@/components/page-back";
 import { Button as AffectButton } from "@/components/ui/button-clean";
 import { ThinkingLoader } from "@/components/ui/thinking-loader";
 import { Input } from "@/components/ui/input";
@@ -66,7 +68,10 @@ function Workspace() {
   const [page, setPage] = useState<
     "chat" | "agents" | "context" | "settings" | "admin" | "skills" | "mcp"
   >("chat");
+  const [pageTrail, setPageTrail] = useState<(typeof page)[]>([]);
   function activatePage(value: typeof page) {
+    if (value !== page)
+      setPageTrail((trail) => (value === "chat" ? [] : [...trail, page]));
     setPage(value);
     setShowConversations(false);
     useDetails.getState().close();
@@ -75,6 +80,14 @@ function Workspace() {
     requestNavigation(() => {
       activatePage(value);
       changeSelection?.();
+    });
+  }
+  function backPage() {
+    requestNavigation(() => {
+      setPage(pageTrail.at(-1) ?? "chat");
+      setPageTrail((trail) => trail.slice(0, -1));
+      setShowConversations(false);
+      useDetails.getState().close();
     });
   }
   const [skillDraftId, setSkillDraftId] = useState<string | null>(null);
@@ -109,21 +122,10 @@ function Workspace() {
       const value = (event as CustomEvent<string>).detail;
       requestNavigation(() => {
         setSkillDraftId(value);
+        setPageTrail(["chat"]);
         setPage("skills");
         setShowConversations(false);
         useDetails.getState().close();
-      });
-    }
-    function trial(event: Event) {
-      const value = (event as CustomEvent<string>).detail;
-      requestNavigation(() => {
-        setId(value);
-        setProjectId(null);
-        setPage("chat");
-        setShowConversations(false);
-        useChat.getState().reset();
-        useDetails.getState().close();
-        void query.invalidateQueries({ queryKey: ["conversations"] });
       });
     }
     function creator() {
@@ -131,6 +133,7 @@ function Workspace() {
         setError("");
         setId(null);
         setProjectId(null);
+        setPageTrail([]);
         setPage("chat");
         setShowConversations(false);
         useChat.getState().reset();
@@ -139,13 +142,11 @@ function Workspace() {
     }
     window.addEventListener("orchmesh:skill-creator", creator);
     window.addEventListener("orchmesh:skill-draft", draft);
-    window.addEventListener("orchmesh:skill-trial", trial);
     return () => {
       window.removeEventListener("orchmesh:skill-creator", creator);
       window.removeEventListener("orchmesh:skill-draft", draft);
-      window.removeEventListener("orchmesh:skill-trial", trial);
     };
-  }, [setId, query]);
+  }, [setId]);
   const currentConversation = conversations.data?.find((c) => c.id === id);
   const workspaceId = id
     ? (currentConversation?.directory_id ?? null)
@@ -335,7 +336,7 @@ function Workspace() {
                 className="justify-start"
                 onClick={() => navigate("mcp")}
               >
-                <EntityIcon kind="tool" icon={Plug} />
+                <EntityIcon kind="mcp" />
                 MCP
               </Button>
               <Button
@@ -386,16 +387,18 @@ function Workspace() {
         >
           <main className="workspace-main">
             <header className="chat-header">
-              {page === "admin" && (
-                <Button
-                  variant="ghost"
+              {page !== "chat" ? (
+                <PageBackButton onFallback={backPage} />
+              ) : currentConversation?.archived ? (
+                <BackButton
                   size="sm"
-                  onClick={() => navigate("chat")}
+                  onClick={() =>
+                    navigate("settings", () => setSettingsSection("archived"))
+                  }
                 >
-                  <PanelLeft />
-                  返回工作空间
-                </Button>
-              )}
+                  返回归档列表
+                </BackButton>
+              ) : null}
               <Button
                 variant="ghost"
                 size="icon"
@@ -425,17 +428,6 @@ function Workspace() {
                                   ?.title ?? "新对话")
                               : "工作空间"}
               </span>
-              {page === "chat" && currentConversation?.archived && (
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={() =>
-                    navigate("settings", () => setSettingsSection("archived"))
-                  }
-                >
-                  返回归档列表
-                </Button>
-              )}
               {page === "chat" && (
                 <Button
                   variant="outline"
@@ -571,7 +563,9 @@ export default function App() {
   return (
     <QueryClientProvider client={queryClient}>
       <TooltipProvider>
-        <Workspace />
+        <PageBackProvider>
+          <Workspace />
+        </PageBackProvider>
       </TooltipProvider>
     </QueryClientProvider>
   );

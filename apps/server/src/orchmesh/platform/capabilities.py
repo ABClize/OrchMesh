@@ -13,6 +13,7 @@ from ..storage import (
     Conversation,
     Skill,
     SkillDraft,
+    SkillInstallation,
     SkillRevision,
     User,
 )
@@ -41,8 +42,10 @@ def user_invocable(revision):
 
 async def explicit_skill(session, owner, binding):
     if binding["kind"] == "draft":
-        item = await session.get(SkillDraft, binding["id"], with_for_update=True)
-        if not item or item.owner_id != owner:
+        item = await session.get(
+            SkillDraft, binding["id"], with_for_update=True, populate_existing=True
+        )
+        if not item or item.deleted_at or item.owner_id != owner:
             raise HTTPException(404, "私有技能不存在")
         if item.revision != binding["revision"]:
             raise HTTPException(409, "私有技能已更新，请重新选择")
@@ -55,6 +58,11 @@ async def explicit_skill(session, owner, binding):
             "kind": "draft",
         }
     else:
+        installation = await session.get(
+            SkillInstallation, (owner, binding["id"]), with_for_update={"read": True}
+        )
+        if not installation:
+            raise HTTPException(422, "请先将此技能添加到我的技能。")
         try:
             frozen = (await freeze_skills(session, [binding]))[0]
         except ValueError as error:
@@ -104,7 +112,13 @@ async def select_capabilities(
     # win ambiguous names, while immutable agent bindings keep their version.
     for name in sorted(skill_names - selected.keys() - bound.keys()):
         public = await session.scalar(
-            select(Skill).where(Skill.name == name, Skill.enabled.is_(True))
+            select(Skill)
+            .join(SkillInstallation, SkillInstallation.skill_id == Skill.id)
+            .where(
+                Skill.name == name,
+                Skill.enabled.is_(True),
+                SkillInstallation.owner_id == owner,
+            )
         )
         if public:
             revision = await session.get(SkillRevision, public.revision)
@@ -117,7 +131,9 @@ async def select_capabilities(
             continue
         drafts = list(
             await session.scalars(
-                select(SkillDraft).where(SkillDraft.owner_id == owner)
+                select(SkillDraft).where(
+                    SkillDraft.owner_id == owner, SkillDraft.deleted_at.is_(None)
+                )
             )
         )
         matches = []
@@ -134,6 +150,15 @@ async def select_capabilities(
                 owner,
                 {"kind": "draft", "id": draft.id, "revision": draft.revision},
             )
+        else:
+            public = await session.scalar(select(Skill).where(Skill.name == name))
+            if public:
+                message = (
+                    "此技能已停用，暂时无法使用。"
+                    if not public.enabled
+                    else "请先将此技能添加到我的技能。"
+                )
+                raise HTTPException(422, message)
     bound.update(selected)
     definition["skills"] = list(bound.values())
     if skills:
@@ -207,17 +232,26 @@ def router(auth, db):
                 rows = list(
                     await session.scalars(
                         select(Skill)
-                        .where(Skill.enabled.is_(True))
+                        .join(SkillInstallation, SkillInstallation.skill_id == Skill.id)
+                        .where(
+                            Skill.enabled.is_(True),
+                            SkillInstallation.owner_id == user.id,
+                        )
                         .order_by(Skill.name)
                     )
                 )
                 for item in rows:
                     if item.name not in included:
-                        await add({"id": item.id, "revision": item.revision}, "已发布")
+                        await add(
+                            {"id": item.id, "revision": item.revision}, "我安装的"
+                        )
                 public_revisions = {item.revision for item in rows}
                 drafts = await session.scalars(
                     select(SkillDraft)
-                    .where(SkillDraft.owner_id == user.id)
+                    .where(
+                        SkillDraft.owner_id == user.id,
+                        SkillDraft.deleted_at.is_(None),
+                    )
                     .order_by(SkillDraft.created_at.desc())
                 )
                 for item in drafts:

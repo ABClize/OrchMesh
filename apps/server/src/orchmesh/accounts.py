@@ -42,6 +42,10 @@ async def create_account(session: AsyncSession, values: UserCreate) -> User:
         is_superuser=values.is_superuser,
     )
     session.add(user)
+    await session.flush()
+    from .platform.skill_installations import install_defaults
+
+    await install_defaults(session, user)
     await session.commit()
     await session.refresh(user)
     return user

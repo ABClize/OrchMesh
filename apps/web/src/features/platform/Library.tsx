@@ -5,6 +5,7 @@ import { platformRequest } from "@/lib/platform";
 import { Button } from "@/components/ui/button";
 import { Plus, Search } from "lucide-react";
 import { EntityIcon } from "@/components/entity-icon";
+import { PageHeader } from "@/components/page-header";
 import { Input } from "@/components/ui/input";
 import { LoadingNotice } from "@/components/loading-notice";
 import { AgentCard } from "./AgentCard";
@@ -66,24 +67,20 @@ export function Library({
           />
         ) : (
           <div className="flex flex-col gap-5">
-            <header className="flex flex-wrap items-start justify-between gap-3">
-              <div>
-                <h1 className="flex items-center gap-2 text-xl font-medium">
-                  <EntityIcon kind="agent" />
-                  智能体库
-                </h1>
-                <p className="mt-2 text-sm text-muted-foreground">
-                  选择一个智能体开始对话，或创建自己的智能体。
-                </p>
-              </div>
-              <Button
-                disabled={busy}
-                onClick={() => void action(() => onStart(null, true))}
-              >
-                <Plus data-icon="inline-start" />
-                创建智能体
-              </Button>
-            </header>
+            <PageHeader
+              kind="agent"
+              title="智能体库"
+              description="选择一个智能体开始对话，或创建自己的智能体。"
+              actions={
+                <Button
+                  disabled={busy}
+                  onClick={() => void action(() => onStart(null, true))}
+                >
+                  <Plus data-icon="inline-start" />
+                  创建智能体
+                </Button>
+              }
+            />
             {error && (
               <Alert variant="destructive">
                 <AlertDescription>{error}</AlertDescription>

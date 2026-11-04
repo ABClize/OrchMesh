@@ -76,6 +76,76 @@ test("ordinary users can browse the public library but have no import controls",
   expect(screen.queryByRole("button", { name: "在线导入" })).toBeNull();
   expect(screen.queryByLabelText("上传技能包")).toBeNull();
 });
+
+test("adding and removing a personal skill preserves its public catalog entry", async () => {
+  let installed = false;
+  const skill = {
+    id: "personal-skill",
+    name: "Personal install proof",
+    description: "Public source remains available",
+    enabled: true,
+    source: "upload",
+    revision: "v1",
+  };
+  vi.mocked(platformRequest).mockImplementation(async (path, method) => {
+    if (path === "/skill-installations/personal-skill") {
+      installed = method === "PUT";
+      return {};
+    }
+    if (path === "/skills") return [{ ...skill, installed }];
+    if (path === "/skills/personal-skill")
+      return {
+        ...skill,
+        files: { "SKILL.md": btoa("Installed content") },
+        definition: { content: "Installed content" },
+        used_by: [],
+      };
+    if (path === "/skill-authoring/drafts") return [];
+    if (path === "/skill-installations")
+      return installed
+        ? [{ ...skill, deleted: false, installed_at: "today", used_by: [] }]
+        : [];
+    return {};
+  });
+  const client = page(false);
+  client.setQueryData(["capabilities", "new"], { skills: [] });
+  fireEvent.click(
+    await screen.findByRole("button", { name: "添加到我的技能" }),
+  );
+  expect(await screen.findByRole("button", { name: "已添加" })).toBeDisabled();
+  expect(client.getQueryState(["capabilities", "new"])?.isInvalidated).toBe(
+    true,
+  );
+  fireEvent.mouseDown(screen.getByRole("tab", { name: "我的技能" }), {
+    button: 0,
+    ctrlKey: false,
+  });
+  fireEvent.click(await screen.findByRole("button", { name: "查看" }));
+  expect(await screen.findByLabelText("文件内容")).toHaveValue(
+    "Installed content",
+  );
+  fireEvent.click(screen.getByRole("button", { name: "返回我的技能" }));
+  expect(screen.getByRole("tab", { name: "我的技能" })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+  fireEvent.click(await screen.findByRole("button", { name: "移除" }));
+  fireEvent.click(screen.getByRole("button", { name: "确认移除" }));
+  await screen.findByText(/已从我的技能移除 Personal install proof/);
+  fireEvent.mouseDown(screen.getByRole("tab", { name: "公共技能" }), {
+    button: 0,
+    ctrlKey: false,
+  });
+  expect(await screen.findByText("Personal install proof")).toBeVisible();
+  expect(
+    await screen.findByRole("button", { name: "添加到我的技能" }),
+  ).toBeEnabled();
+  expect(
+    vi
+      .mocked(platformRequest)
+      .mock.calls.filter(([, method]) => method === "DELETE"),
+  ).toEqual([["/skill-installations/personal-skill", "DELETE"]]);
+});
 test("administrators get both import entry points", async () => {
   page(true);
   expect(await screen.findByRole("button", { name: "在线导入" })).toBeTruthy();
@@ -208,6 +278,17 @@ test("unsaved skill content is protected from replacement and navigation", async
   expect(
     (screen.getByLabelText("上传新版技能包") as HTMLInputElement).disabled,
   ).toBe(true);
+  fireEvent.mouseDown(screen.getByRole("tab", { name: "我的技能" }), {
+    button: 0,
+    ctrlKey: false,
+  });
+  expect(screen.getByRole("dialog")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "继续编辑" }));
+  expect(screen.getByRole("tab", { name: "公共技能" })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+  expect(screen.getByDisplayValue("Updated")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "返回技能库" }));
   expect(screen.getByRole("dialog")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "继续编辑" }));

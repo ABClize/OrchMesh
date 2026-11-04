@@ -104,6 +104,9 @@ async def test_skill_gestures_authorize_and_freeze_public_and_private_versions(a
             )
         ).json()
         private = await create(user, "PRIVATE_GESTURE", "gesture-proof")
+        assert (
+            await user.put(f"/api/skill-installations/{public['id']}")
+        ).status_code == 200
         choices = (await user.get("/api/capabilities")).json()["skills"]
         assert {
             (c["kind"], c["revision"]) for c in choices if c["name"] == "gesture-proof"
@@ -189,6 +192,9 @@ async def test_hidden_skill_cannot_be_explicitly_selected_and_bad_paths_are_reje
                 "/api/skills/upload", files={"file": ("SKILL.md", text.encode())}
             )
         ).json()
+        assert (
+            await user.put(f"/api/skill-installations/{skill['id']}")
+        ).status_code == 200
         assert not (await user.get("/api/capabilities")).json()["skills"]
         cid = (await user.post("/api/conversations", json={})).json()["id"]
         result = await user.post(

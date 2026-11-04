@@ -11,12 +11,7 @@ import {
 } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
-import {
-  type Draft,
-  openSkillDraft,
-  openSkillTrial,
-  statusLabels,
-} from "./authoring";
+import { type Draft, openSkillDraft, statusLabels } from "./authoring";
 
 export function savedSkill(
   result: unknown,
@@ -65,13 +60,13 @@ function DraftCard({
       ),
     refetchOnWindowFocus: true,
   });
-  async function action(kind: "trial" | "submit") {
+  async function submit() {
     if (!detail.data) return;
     setBusy(true);
     setError("");
     try {
-      const result = await platformRequest<{ conversation_id?: string }>(
-        `/skill-authoring/drafts/${saved.draft_id}/${kind}`,
+      await platformRequest(
+        `/skill-authoring/drafts/${saved.draft_id}/submit`,
         "POST",
         { version: detail.data.version, request_id: crypto.randomUUID() },
       );
@@ -79,7 +74,6 @@ function DraftCard({
         queryKey: ["skill-draft", saved.draft_id],
       });
       await query.invalidateQueries({ queryKey: ["skill-drafts"] });
-      if (result.conversation_id) openSkillTrial(result.conversation_id);
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -115,17 +109,10 @@ function DraftCard({
           >
             查看技能
           </Button>
-          <Button
-            variant="outline"
-            disabled={busy || !detail.data}
-            onClick={() => void action("trial")}
-          >
-            试用
-          </Button>
           {detail.data?.status !== "approved" && (
             <Button
               disabled={busy || !detail.data || !!detail.data.pending_id}
-              onClick={() => void action("submit")}
+              onClick={() => void submit()}
             >
               提交审核
             </Button>

@@ -118,6 +118,18 @@ class SkillPublication(Base):
     revision: Mapped[str] = mapped_column(String(64), primary_key=True)
 
 
+class SkillInstallation(Base):
+    """A personal catalog entry; public bundles and agent bindings stay separate."""
+
+    __tablename__ = "skill_installation"
+    owner_id: Mapped[uuid.UUID] = mapped_column(primary_key=True)
+    skill_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    name: Mapped[str] = mapped_column(String(128))
+    created_at: Mapped[str] = mapped_column(
+        default=lambda: datetime.now(UTC).isoformat()
+    )
+
+
 class SkillDraft(Base):
     __tablename__ = "skill_draft"
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
@@ -127,6 +139,7 @@ class SkillDraft(Base):
     public_skill_id: Mapped[str | None] = mapped_column(String(64))
     pending_id: Mapped[str | None] = mapped_column(String(64))
     source_task_id: Mapped[str | None] = mapped_column(String(64))
+    deleted_at: Mapped[str | None] = mapped_column()
     created_at: Mapped[str] = mapped_column(
         default=lambda: datetime.now(UTC).isoformat()
     )

@@ -15,6 +15,7 @@ from orchmesh.platform.skill_authoring import copy_workspace_bundle
 from orchmesh.platform.skills import task_skills
 from orchmesh.platform.tools import definitions, invoke
 from orchmesh.storage import (
+    Conversation,
     Skill,
     SkillDraft,
     SkillPublication,
@@ -280,9 +281,20 @@ async def test_withdraw_resubmit_name_conflict_and_update_conflict(app):
         ).status_code == 200
 
 
-async def test_private_trial_freezes_resources_and_never_creates_public_entry(
-    app, tmp_path
-):
+async def test_removed_private_trial_endpoint_does_not_create_empty_conversation(app):
+    author = await authenticated(app)
+    async with aclosing(author):
+        draft = await create(author)
+        before = (await author.get("/api/conversations")).json()
+        result = await author.post(
+            f"/api/skill-authoring/drafts/{draft['id']}/trial",
+            json={"version": draft["version"], "request_id": "removed-trial"},
+        )
+        assert result.status_code == 404
+        assert (await author.get("/api/conversations")).json() == before
+
+
+async def test_existing_private_trial_keeps_frozen_resources_and_history(app, tmp_path):
     author = await authenticated(app)
     async with aclosing(author):
         upload = await author.post(
@@ -290,26 +302,29 @@ async def test_private_trial_freezes_resources_and_never_creates_public_entry(
         )
         assert upload.status_code == 200, upload.text
         d = upload.json()
-        trial = await author.post(
-            f"/api/skill-authoring/drafts/{d['id']}/trial",
-            json={"version": 1, "request_id": "same"},
-        )
-        assert trial.status_code == 200, trial.text
-        assert (
-            await author.post(
-                f"/api/skill-authoring/drafts/{d['id']}/trial",
-                json={"version": 1, "request_id": "same"},
+        owner_id = uuid.UUID((await author.get("/api/me")).json()["id"])
+        cid = str(uuid.uuid4())
+        async with app.state.db.sessions.begin() as session:
+            session.add(
+                Conversation(
+                    id=cid,
+                    user_id=owner_id,
+                    title="Existing private skill history",
+                    skill_trial={
+                        "draft_id": d["id"],
+                        "revision": d["revision"],
+                        "version": d["version"],
+                    },
+                )
             )
-        ).json() == trial.json()
         await author.put(
             f"/api/skill-authoring/drafts/{d['id']}/file",
             json={"version": 1, "path": "scripts/proof.py", "content": "CHANGED"},
         )
         app.state.manager.settings.models = profiles()
         app.state.manager.client = Mock()
-        owner_id = uuid.UUID((await author.get("/api/me")).json()["id"])
         tid = await app.state.manager.admit(
-            owner_id, trial.json()["conversation_id"], "Try skill", "trial"
+            owner_id, cid, "Use the frozen skill", "existing-history"
         )
         async with app.state.db.sessions() as session:
             task = await session.get(Task, tid)
@@ -320,7 +335,10 @@ async def test_private_trial_freezes_resources_and_never_creates_public_entry(
             ).read_text() == 'print("SCRIPT_V1")'
         assert (await author.get("/api/skills")).json() == []
         detail = (await author.get(f"/api/skill-authoring/drafts/{d['id']}")).json()
-        assert detail["trials"][0]["revision"] == d["revision"]
+        assert "trials" not in detail
+        assert any(
+            c["id"] == cid for c in (await author.get("/api/conversations")).json()
+        )
 
 
 async def test_tool_saves_actual_bundle_idempotently_and_survives_workspace_removal(

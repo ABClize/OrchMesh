@@ -3,6 +3,7 @@ import { AgentEditor } from "@/features/platform/AgentEditor";
 import type { Agent } from "@/features/platform/catalog";
 import { platformRequest } from "@/lib/platform";
 import { Button } from "@/components/ui/button";
+import { PageBack } from "@/components/page-back";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { cn } from "cn";
 import { useState } from "react";
@@ -41,9 +42,16 @@ export function AdminAgentEditor({
   const content = (
     <div
       className={
-        presentation === "sheet" ? "flex min-h-0 flex-1 flex-col" : "p-6"
+        presentation === "sheet"
+          ? "flex min-h-0 flex-1 flex-col"
+          : "flex flex-col gap-5 p-6"
       }
     >
+      {presentation === "page" && (query.isPending || query.error) && (
+        <PageBack onClick={() => requestNavigation(onClose)}>
+          {backLabel}
+        </PageBack>
+      )}
       {query.isPending ? (
         presentation === "sheet" ? (
           <SheetHeader>
@@ -68,9 +76,11 @@ export function AdminAgentEditor({
             <AlertDescription>{query.error.message}</AlertDescription>
           </Alert>
           <ErrorFooter className="flex flex-row justify-end gap-2">
-            <Button variant="outline" onClick={onClose}>
-              关闭
-            </Button>
+            {presentation === "sheet" && (
+              <Button variant="outline" onClick={onClose}>
+                关闭
+              </Button>
+            )}
             <Button onClick={() => void query.refetch()}>重试</Button>
           </ErrorFooter>
         </>

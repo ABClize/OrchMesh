@@ -2,6 +2,7 @@ import { useState } from "react";
 import { LoadingNotice } from "@/components/loading-notice";
 import { Search, Trash2 } from "lucide-react";
 import { EntityIcon } from "@/components/entity-icon";
+import { PageHeader } from "@/components/page-header";
 import {
   Dialog,
   DialogContent,
@@ -69,12 +70,11 @@ export function ContextLibrary() {
   return (
     <section className="platform-page">
       <div className="platform-page-inner flex flex-col gap-5">
-        <div>
-          <h1 className="text-xl font-medium">知识与记忆</h1>
-          <p className="mt-2 text-sm text-muted-foreground">
-            管理参考资料与个人偏好。
-          </p>
-        </div>
+        <PageHeader
+          kind="knowledge"
+          title="知识与记忆"
+          description="管理参考资料与个人偏好。"
+        />
         {error && (
           <Alert variant="destructive">
             <AlertDescription>{error}</AlertDescription>

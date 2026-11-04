@@ -1,11 +1,13 @@
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Plug, Plus, MoreHorizontal } from "lucide-react";
+import { Plus, Trash2 } from "lucide-react";
+import { PageHeader } from "@/components/page-header";
 import { platformRequest } from "@/lib/platform";
 import { requestNavigation, useUnsavedChanges } from "@/lib/unsavedChanges";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
+import { Switch } from "@/components/ui/switch";
 import {
   Field,
   FieldGroup,
@@ -29,13 +31,6 @@ import {
   DialogTitle,
   DialogDescription,
 } from "@/components/ui/dialog";
-import {
-  DropdownMenu,
-  DropdownMenuTrigger,
-  DropdownMenuContent,
-  DropdownMenuGroup,
-  DropdownMenuItem,
-} from "@/components/ui/dropdown-menu";
 import {
   AlertDialog,
   AlertDialogContent,
@@ -127,21 +122,17 @@ export function McpLibrary() {
   return (
     <section className="h-full overflow-y-auto p-6">
       <div className="mx-auto flex max-w-5xl flex-col gap-5">
-        <header className="flex items-center justify-between gap-3">
-          <div>
-            <h1 className="flex items-center gap-2 text-xl font-medium">
-              <Plug />
-              MCP
-            </h1>
-            <p className="mt-2 text-sm text-muted-foreground">
-              添加你的工具服务地址，启用后会在对话中自动加载。连接仅供本人使用。
-            </p>
-          </div>
-          <Button onClick={() => edit()}>
-            <Plus data-icon="inline-start" />
-            添加 MCP
-          </Button>
-        </header>
+        <PageHeader
+          kind="mcp"
+          title="MCP"
+          description="添加你的工具服务地址，启用后会在对话中自动加载。连接仅供本人使用。"
+          actions={
+            <Button onClick={() => edit()}>
+              <Plus data-icon="inline-start" />
+              添加 MCP
+            </Button>
+          }
+        />
         {!editor && failure()}
         {list.isPending ? (
           <LoadingNotice label="正在读取 MCP…" />
@@ -162,15 +153,36 @@ export function McpLibrary() {
             {list.data.map((item) => (
               <Card key={item.id}>
                 <CardHeader>
-                  <CardTitle className="flex flex-wrap items-center gap-2">
-                    {item.name}
-                    <Badge variant="outline">
-                      {item.enabled ? "已启用" : "已停用"}
-                    </Badge>
-                    <Badge variant="secondary">
-                      {item.transport === "sse" ? "SSE" : "Streamable HTTP"}
-                    </Badge>
-                  </CardTitle>
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <CardTitle className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+                      <span className="min-w-0 break-words">{item.name}</span>
+                      <Badge variant="secondary">
+                        {item.transport === "sse" ? "SSE" : "Streamable HTTP"}
+                      </Badge>
+                    </CardTitle>
+                    <Field
+                      orientation="horizontal"
+                      className="w-auto shrink-0 gap-2"
+                    >
+                      <FieldLabel htmlFor={`mcp-enabled-${item.id}`}>
+                        {item.enabled ? "已启用" : "已停用"}
+                      </FieldLabel>
+                      <Switch
+                        id={`mcp-enabled-${item.id}`}
+                        aria-label={`启用 ${item.name}`}
+                        checked={item.enabled}
+                        disabled={busy}
+                        onCheckedChange={(enabled) =>
+                          void action(() =>
+                            platformRequest(`/mcp/${item.id}/state`, "PUT", {
+                              id: item.id,
+                              enabled,
+                            }),
+                          )
+                        }
+                      />
+                    </Field>
+                  </div>
                   <CardDescription className="break-all">
                     {displayUrl(item.url)}
                   </CardDescription>
@@ -198,47 +210,20 @@ export function McpLibrary() {
                       测试连接
                     </Button>
                     <Button
-                      variant="ghost"
+                      variant="outline"
                       disabled={busy}
                       onClick={() => edit(item)}
                     >
                       编辑
                     </Button>
-                    <DropdownMenu>
-                      <DropdownMenuTrigger asChild>
-                        <Button
-                          variant="ghost"
-                          size="icon"
-                          aria-label={`${item.name} 的更多操作`}
-                          disabled={busy}
-                        >
-                          <MoreHorizontal />
-                        </Button>
-                      </DropdownMenuTrigger>
-                      <DropdownMenuContent>
-                        <DropdownMenuGroup>
-                          <DropdownMenuItem
-                            onSelect={() =>
-                              void action(() =>
-                                platformRequest(
-                                  `/mcp/${item.id}/state`,
-                                  "PUT",
-                                  { id: item.id, enabled: !item.enabled },
-                                ),
-                              )
-                            }
-                          >
-                            {item.enabled ? "停用" : "启用"}
-                          </DropdownMenuItem>
-                          <DropdownMenuItem
-                            variant="destructive"
-                            onSelect={() => setDeleting(item)}
-                          >
-                            删除连接
-                          </DropdownMenuItem>
-                        </DropdownMenuGroup>
-                      </DropdownMenuContent>
-                    </DropdownMenu>
+                    <Button
+                      variant="destructive"
+                      disabled={busy}
+                      onClick={() => setDeleting(item)}
+                    >
+                      <Trash2 data-icon="inline-start" />
+                      删除连接
+                    </Button>
                   </div>
                   {item.probe?.ok && item.probe.tools.length > 0 && (
                     <details>

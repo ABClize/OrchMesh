@@ -4,10 +4,11 @@ from importlib.resources import files
 
 import pytest
 from conftest import authenticated
+from sqlalchemy import select
 from test_session_lifecycle import configure
 
 from orchmesh.platform.skills import task_skills
-from orchmesh.storage import Skill, SkillRevision, Task
+from orchmesh.storage import Skill, SkillInstallation, SkillRevision, Task, User
 
 
 @pytest.fixture
@@ -35,6 +36,12 @@ async def default_skill(app):
                 enabled=True,
             )
         )
+        for user in await session.scalars(select(User)):
+            session.add(
+                SkillInstallation(
+                    owner_id=user.id, skill_id="creator-default", name="skill-creator"
+                )
+            )
     return bundle
 
 

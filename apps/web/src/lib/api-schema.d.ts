@@ -206,7 +206,8 @@ export interface paths {
     get: operations["detail_api_skill_authoring_drafts__identifier__get"];
     put?: never;
     post?: never;
-    delete?: never;
+    /** Delete Draft */
+    delete: operations["delete_draft_api_skill_authoring_drafts__identifier__delete"];
     options?: never;
     head?: never;
     patch?: never;
@@ -264,23 +265,6 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
-  "/api/skill-authoring/drafts/{identifier}/trial": {
-    parameters: {
-      query?: never;
-      header?: never;
-      path?: never;
-      cookie?: never;
-    };
-    get?: never;
-    put?: never;
-    /** Trial */
-    post: operations["trial_api_skill_authoring_drafts__identifier__trial_post"];
-    delete?: never;
-    options?: never;
-    head?: never;
-    patch?: never;
-    trace?: never;
-  };
   "/api/skill-authoring/submissions": {
     parameters: {
       query?: never;
@@ -327,6 +311,41 @@ export interface paths {
     /** Review */
     post: operations["review_api_skill_authoring_submissions__identifier__review_post"];
     delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/skill-installations": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** Listing */
+    get: operations["listing_api_skill_installations_get"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/skill-installations/{identifier}": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    /** Install */
+    put: operations["install_api_skill_installations__identifier__put"];
+    post?: never;
+    /** Remove */
+    delete: operations["remove_api_skill_installations__identifier__delete"];
     options?: never;
     head?: never;
     patch?: never;
@@ -2692,6 +2711,41 @@ export interface operations {
       };
     };
   };
+  delete_draft_api_skill_authoring_drafts__identifier__delete: {
+    parameters: {
+      query: {
+        version: number;
+      };
+      header?: never;
+      path: {
+        identifier: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": {
+            [key: string]: string;
+          };
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["HTTPValidationError"];
+        };
+      };
+    };
+  };
   edit_api_skill_authoring_drafts__identifier__file_put: {
     parameters: {
       query?: never;
@@ -2835,43 +2889,6 @@ export interface operations {
       };
     };
   };
-  trial_api_skill_authoring_drafts__identifier__trial_post: {
-    parameters: {
-      query?: never;
-      header?: never;
-      path: {
-        identifier: string;
-      };
-      cookie?: never;
-    };
-    requestBody: {
-      content: {
-        "application/json": components["schemas"]["SubmissionCreate"];
-      };
-    };
-    responses: {
-      /** @description Successful Response */
-      200: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/json": {
-            [key: string]: unknown;
-          };
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/json": components["schemas"]["HTTPValidationError"];
-        };
-      };
-    };
-  };
   queue_api_skill_authoring_submissions_get: {
     parameters: {
       query?: never;
@@ -2941,6 +2958,94 @@ export interface operations {
         "application/json": components["schemas"]["Review"];
       };
     };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": {
+            [key: string]: unknown;
+          };
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["HTTPValidationError"];
+        };
+      };
+    };
+  };
+  listing_api_skill_installations_get: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": {
+            [key: string]: unknown;
+          }[];
+        };
+      };
+    };
+  };
+  install_api_skill_installations__identifier__put: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        identifier: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": {
+            [key: string]: unknown;
+          };
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["HTTPValidationError"];
+        };
+      };
+    };
+  };
+  remove_api_skill_installations__identifier__delete: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        identifier: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
     responses: {
       /** @description Successful Response */
       200: {

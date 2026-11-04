@@ -16,6 +16,7 @@ import { ResourcePicker } from "./ResourcePicker";
 import { useSkills } from "@/features/skills/catalog";
 import { useQuery } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
+import { PageBack } from "@/components/page-back";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Input } from "@/components/ui/input";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -84,14 +85,9 @@ export function AgentEditor({
       )}
     >
       {!embedded && (
-        <Button
-          variant="ghost"
-          className="self-start"
-          onClick={close}
-          disabled={busy}
-        >
+        <PageBack onClick={close} disabled={busy}>
           {backLabel}
-        </Button>
+        </PageBack>
       )}
       <Header className={cn(embedded && "shrink-0 border-b px-6 py-5")}>
         <div className="flex items-start justify-between gap-3">

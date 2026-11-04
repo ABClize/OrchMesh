@@ -1,7 +1,8 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { ArrowLeft, X, Files, PackageOpen, Paperclip } from "lucide-react";
+import { X, Files, PackageOpen, Paperclip } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { BackButton } from "@/components/back-button";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import { platformRequest } from "@/lib/platform";
@@ -39,17 +40,15 @@ export function ConversationFiles({ id }: { id: string }) {
   if (legacy || path)
     return (
       <div className="flex h-full min-h-0 flex-col">
-        <Button
-          variant="ghost"
-          className="shrink-0 self-start"
+        <BackButton
+          size="sm"
           onClick={() => {
             setLegacy(false);
             useFiles.setState({ path: null });
           }}
         >
-          <ArrowLeft />
           返回材料与成果
-        </Button>
+        </BackButton>
         <div className="min-h-0 flex-1">
           <WorkspaceFiles previewOnly={!legacy} />
         </div>

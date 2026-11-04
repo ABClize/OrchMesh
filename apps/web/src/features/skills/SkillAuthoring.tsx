@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { platformRequest } from "@/lib/platform";
 import { requestNavigation, useUnsavedChanges } from "@/lib/unsavedChanges";
 import { Button } from "@/components/ui/button";
+import { PageBack } from "@/components/page-back";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
@@ -12,6 +13,7 @@ import {
   CardTitle,
   CardDescription,
   CardContent,
+  CardAction,
 } from "@/components/ui/card";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -19,16 +21,17 @@ import {
   NativeSelect,
   NativeSelectOption,
 } from "@/components/ui/native-select";
-import { MessageCircle, Upload } from "lucide-react";
+import { MessageCircle, Upload, Trash2 } from "lucide-react";
 import { LoadingNotice } from "@/components/loading-notice";
+import { InstalledSkills } from "./InstalledSkills";
+import { SkillPage } from "./SkillPage";
+import { DeleteSkillDialog } from "./DeleteSkillDialog";
 import { decode } from "./catalog";
 import {
   type Draft,
   type Submitted,
   type Submission,
-  type Trial,
   statusLabels,
-  openSkillTrial,
   openSkillCreator,
 } from "./authoring";
 
@@ -76,14 +79,6 @@ function zipForm(file: File) {
   form.append("file", file);
   return form;
 }
-async function trySkill(item: Draft) {
-  const result = await platformRequest<{ conversation_id: string }>(
-    `${root}/drafts/${item.id}/trial`,
-    "POST",
-    { version: item.version, request_id: crypto.randomUUID() },
-  );
-  openSkillTrial(result.conversation_id);
-}
 async function submitSkill(item: Draft) {
   return platformRequest(`${root}/drafts/${item.id}/submit`, "POST", {
     version: item.version,
@@ -94,11 +89,24 @@ function canSubmit(item: Draft) {
   return !item.pending_id && item.status !== "approved";
 }
 
-export function MySkills({ initialId }: { initialId?: string | null }) {
+export function MySkills({
+  initialId,
+  onViewPublic,
+  embedded = false,
+}: {
+  initialId?: string | null;
+  onViewPublic?: (id: string) => void;
+  embedded?: boolean;
+}) {
   const query = useQueryClient();
   const [selected, setSelected] = useState(initialId ?? null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState("");
+  const [deleting, setDeleting] = useState<{
+    skill: Draft;
+    returnFocus: HTMLElement;
+  } | null>(null);
   const list = useQuery({
     queryKey: ["skill-drafts"],
     queryFn: ({ signal }) =>
@@ -124,6 +132,7 @@ export function MySkills({ initialId }: { initialId?: string | null }) {
         query.invalidateQueries({ queryKey: ["skill-drafts"] }),
         query.invalidateQueries({ queryKey: ["skill-draft"] }),
         query.invalidateQueries({ queryKey: ["capabilities"] }),
+        query.invalidateQueries({ queryKey: ["skill-installations"] }),
       ]);
     } catch (e) {
       setError((e as Error).message);
@@ -131,133 +140,165 @@ export function MySkills({ initialId }: { initialId?: string | null }) {
       setBusy(false);
     }
   }
-  return (
-    <section className="h-full overflow-y-auto p-6">
-      <div className="mx-auto flex max-w-5xl flex-col gap-5">
-        <header className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h1 className="text-xl font-medium">我的技能</h1>
-            <p className="mt-2 text-sm text-muted-foreground">
-              让 OrchMesh 创建，或上传 ZIP
-              技能包。提交审核，通过后发布到技能库。
-            </p>
-          </div>
-          <Button
-            variant="outline"
-            disabled={busy}
-            onClick={() =>
-              void action(async () => {
-                await list.refetch({ throwOnError: true });
-                if (selected) await detail.refetch({ throwOnError: true });
-              })
-            }
-          >
-            刷新
-          </Button>
-        </header>
-        {(error || list.error || detail.error) && (
-          <Alert variant="destructive">
-            <AlertDescription>
-              {error || list.error?.message || detail.error?.message}
-            </AlertDescription>
-          </Alert>
-        )}
-        {selected ? (
-          <>
-            <Button
-              variant="ghost"
-              className="self-start"
-              onClick={() => requestNavigation(() => setSelected(null))}
-            >
-              返回我的技能
-            </Button>
-            {detail.isPending ? (
-              <LoadingNotice label="正在读取技能…" />
-            ) : (
-              detail.data && (
-                <DraftEditor
-                  key={detail.data.id}
-                  item={detail.data}
-                  busy={busy}
-                  action={action}
-                />
-              )
-            )}
-          </>
-        ) : (
-          <>
-            <div className="flex flex-wrap gap-3">
-              <Button disabled={busy} onClick={openSkillCreator}>
-                <MessageCircle data-icon="inline-start" />让 OrchMesh 创建
-              </Button>
-              <ZipSkillUpload
-                label="上传 ZIP"
+  const content = (
+    <>
+      {deleting && (
+        <DeleteSkillDialog
+          target={{ kind: "draft", skill: deleting.skill }}
+          returnFocus={deleting.returnFocus}
+          onClose={() => setDeleting(null)}
+          onDeleted={() => {
+            if (selected === deleting.skill.id) setSelected(null);
+            setDeleting(null);
+            setError("");
+            setNotice(`已删除 ${deleting.skill.name}。`);
+          }}
+        />
+      )}
+      {selected && (
+        <PageBack
+          disabled={busy}
+          onClick={() => requestNavigation(() => setSelected(null))}
+        >
+          返回我的技能
+        </PageBack>
+      )}
+      {(error || list.error || detail.error) && (
+        <Alert variant="destructive">
+          <AlertDescription>
+            {error || list.error?.message || detail.error?.message}
+          </AlertDescription>
+        </Alert>
+      )}
+      {notice && (
+        <p role="status" className="text-sm text-muted-foreground">
+          {notice}
+        </p>
+      )}
+      {selected ? (
+        <>
+          {detail.isPending ? (
+            <LoadingNotice label="正在读取技能…" />
+          ) : (
+            detail.data && (
+              <DraftEditor
+                key={detail.data.id}
+                item={detail.data}
                 busy={busy}
-                onUpload={(file) =>
-                  action(async () => {
-                    const item = await platformRequest<Draft>(
-                      `${root}/upload`,
-                      "POST",
-                      zipForm(file),
-                    );
-                    setSelected(item.id);
-                  })
+                action={action}
+                onDelete={(returnFocus) =>
+                  setDeleting({ skill: detail.data!, returnFocus })
                 }
               />
+            )
+          )}
+        </>
+      ) : (
+        <>
+          <div className="flex flex-wrap gap-3">
+            <Button disabled={busy} onClick={openSkillCreator}>
+              <MessageCircle data-icon="inline-start" />让 OrchMesh 创建
+            </Button>
+            <ZipSkillUpload
+              label="上传 ZIP"
+              busy={busy}
+              onUpload={(file) =>
+                action(async () => {
+                  const item = await platformRequest<Draft>(
+                    `${root}/upload`,
+                    "POST",
+                    zipForm(file),
+                  );
+                  setSelected(item.id);
+                })
+              }
+            />
+          </div>
+          <h2 className="text-base font-medium">我创建的</h2>
+          {list.isPending ? (
+            <LoadingNotice label="正在读取我的技能…" />
+          ) : !list.error && !list.data?.length ? (
+            <p className="text-sm text-muted-foreground">
+              还没有自己创建的技能。对话中生成的技能会自动保存在这里。
+            </p>
+          ) : (
+            <div className="grid gap-4 sm:grid-cols-2">
+              {list.data?.map((item) => (
+                <Card key={item.id}>
+                  <CardHeader>
+                    <CardTitle className="flex flex-wrap items-center gap-2">
+                      <span className="min-w-0 break-words">{item.name}</span>
+                      <Badge variant="outline">
+                        {statusLabels[item.status] ?? item.status}
+                      </Badge>
+                    </CardTitle>
+                    <CardDescription className="line-clamp-3">
+                      {item.description}
+                    </CardDescription>
+                  </CardHeader>
+                  <CardContent className="mt-auto flex flex-wrap gap-2">
+                    {canSubmit(item) && (
+                      <Button
+                        disabled={busy}
+                        onClick={() => void action(() => submitSkill(item))}
+                      >
+                        提交审核
+                      </Button>
+                    )}
+                    <Button
+                      variant="outline"
+                      disabled={busy}
+                      onClick={() => setSelected(item.id)}
+                    >
+                      查看
+                    </Button>
+                    <Button
+                      variant="destructive"
+                      disabled={busy}
+                      onClick={(event) =>
+                        setDeleting({
+                          skill: item,
+                          returnFocus: event.currentTarget,
+                        })
+                      }
+                    >
+                      <Trash2 data-icon="inline-start" />
+                      删除
+                    </Button>
+                  </CardContent>
+                </Card>
+              ))}
             </div>
-            {list.isPending ? (
-              <LoadingNotice label="正在读取我的技能…" />
-            ) : !list.error && !list.data?.length ? (
-              <p className="text-sm text-muted-foreground">
-                还没有技能。对话中生成的技能会自动保存在这里。
-              </p>
-            ) : (
-              <div className="grid gap-4 sm:grid-cols-2">
-                {list.data?.map((item) => (
-                  <Card key={item.id}>
-                    <CardHeader>
-                      <CardTitle className="flex flex-wrap items-center gap-2">
-                        <span className="min-w-0 break-words">{item.name}</span>
-                        <Badge variant="outline">
-                          {statusLabels[item.status] ?? item.status}
-                        </Badge>
-                      </CardTitle>
-                      <CardDescription className="line-clamp-3">
-                        {item.description}
-                      </CardDescription>
-                    </CardHeader>
-                    <CardContent className="mt-auto flex flex-wrap gap-2">
-                      {canSubmit(item) && (
-                        <Button
-                          disabled={busy}
-                          onClick={() => void action(() => submitSkill(item))}
-                        >
-                          提交审核
-                        </Button>
-                      )}
-                      <Button
-                        variant="outline"
-                        disabled={busy}
-                        onClick={() => void action(() => trySkill(item))}
-                      >
-                        试用
-                      </Button>
-                      <Button
-                        variant="ghost"
-                        disabled={busy}
-                        onClick={() => setSelected(item.id)}
-                      >
-                        查看
-                      </Button>
-                    </CardContent>
-                  </Card>
-                ))}
-              </div>
-            )}
-          </>
-        )}
-      </div>
-    </section>
+          )}
+          <InstalledSkills onView={onViewPublic} />
+        </>
+      )}
+    </>
+  );
+  return embedded ? (
+    content
+  ) : (
+    <SkillPage
+      title="我的技能"
+      description="管理本人创建的技能，以及从公共技能库添加的技能。"
+      tab="mine"
+      actions={
+        <Button
+          variant="outline"
+          disabled={busy}
+          onClick={() =>
+            void action(async () => {
+              await list.refetch({ throwOnError: true });
+              if (selected) await detail.refetch({ throwOnError: true });
+            })
+          }
+        >
+          刷新
+        </Button>
+      }
+    >
+      {content}
+    </SkillPage>
   );
 }
 
@@ -265,10 +306,12 @@ function DraftEditor({
   item,
   busy,
   action,
+  onDelete,
 }: {
   item: Draft;
   busy: boolean;
   action: (work: () => Promise<unknown>) => Promise<void>;
+  onDelete: (returnFocus: HTMLElement) => void;
 }) {
   function initial(source: Draft, path = "SKILL.md") {
     const chosen = path in source.files ? path : "SKILL.md";
@@ -313,6 +356,16 @@ function DraftEditor({
     <>
       <Card>
         <CardHeader>
+          <CardAction>
+            <Button
+              variant="destructive"
+              disabled={disabled}
+              onClick={(event) => onDelete(event.currentTarget)}
+            >
+              <Trash2 data-icon="inline-start" />
+              删除技能
+            </Button>
+          </CardAction>
           <CardTitle className="flex flex-wrap items-center gap-2">
             {item.name}
             <Badge variant="outline">{statusLabels[item.status]}</Badge>
@@ -343,13 +396,6 @@ function DraftEditor({
                 提交审核
               </Button>
             )}
-            <Button
-              variant="outline"
-              disabled={disabled}
-              onClick={() => void action(() => trySkill(item))}
-            >
-              试用
-            </Button>
             <ZipSkillUpload
               label="更新 ZIP"
               busy={disabled}
@@ -383,7 +429,7 @@ function DraftEditor({
           </div>
           {dirty && (
             <p className="text-sm text-muted-foreground">
-              先保存文件修改，再试用或提交审核。
+              先保存文件修改，再提交审核。
             </p>
           )}
           <details open={dirty || undefined}>
@@ -515,7 +561,6 @@ function DraftEditor({
           </details>
         </CardContent>
       </Card>
-      <TrialHistory trials={item.trials} />
       {!!item.submissions.length && (
         <details>
           <summary className="cursor-pointer text-sm">
@@ -562,50 +607,6 @@ function download(files: Record<string, string>, path: string) {
   anchor.download = path.split("/").at(-1) ?? "resource";
   anchor.click();
   URL.revokeObjectURL(url);
-}
-function TrialHistory({
-  trials,
-  readOnly = false,
-}: {
-  trials: Trial[];
-  readOnly?: boolean;
-}) {
-  return (
-    <details>
-      <summary className="cursor-pointer text-sm">
-        试用记录（{trials.length}）
-      </summary>
-      <div className="mt-3 flex flex-col gap-2">
-        {trials.map((t) => (
-          <details key={t.task_id}>
-            <summary className="cursor-pointer text-sm">
-              v{t.version} · {t.status}
-            </summary>
-            <div className="mt-2 flex flex-col gap-2">
-              <p className="whitespace-pre-wrap text-sm">
-                试用输入：{t.prompt}
-              </p>
-              <pre className="max-h-64 overflow-auto whitespace-pre-wrap rounded-md bg-muted p-3 text-xs">
-                {t.output || "暂无已完成的文字结果"}
-              </pre>
-              {!readOnly && (
-                <Button
-                  className="self-start"
-                  variant="link"
-                  onClick={() => openSkillTrial(t.conversation_id)}
-                >
-                  打开试用对话
-                </Button>
-              )}
-            </div>
-          </details>
-        ))}
-        {!trials.length && (
-          <p className="text-sm text-muted-foreground">尚无试用任务。</p>
-        )}
-      </div>
-    </details>
-  );
 }
 function FilePreview({
   files,
@@ -718,7 +719,7 @@ function SubmissionPreview({ id }: { id: string }) {
     )
   );
 }
-export function SkillReviews() {
+export function SkillReviews({ embedded = false }: { embedded?: boolean }) {
   const query = useQueryClient();
   const [selected, setSelected] = useState<string | null>(null);
   const [reason, setReason] = useState("");
@@ -771,139 +772,146 @@ export function SkillReviews() {
       setBusy(false);
     }
   }
-  return (
-    <section className="h-full overflow-y-auto p-6">
-      <div className="mx-auto flex max-w-5xl flex-col gap-5">
-        <header className="flex items-center justify-between gap-3">
-          <h1 className="text-xl font-medium">待审核技能</h1>
-          <Button
-            variant="outline"
-            disabled={busy}
-            onClick={() => {
-              void list.refetch();
-              if (selected) void detail.refetch();
-            }}
-          >
-            刷新
-          </Button>
-        </header>
-        {(error || list.error || detail.error) && (
-          <Alert variant="destructive">
-            <AlertDescription>
-              {error || list.error?.message || detail.error?.message}
-            </AlertDescription>
-          </Alert>
-        )}
-        {selected ? (
-          <>
-            <Button
-              variant="ghost"
-              className="self-start"
-              onClick={() =>
-                requestNavigation(() => {
-                  setSelected(null);
-                  setReason("");
-                })
-              }
-            >
-              返回待审核
-            </Button>
-            {detail.isPending ? (
-              <LoadingNotice label="读取提交快照…" />
-            ) : (
-              detail.data && (
-                <Card>
-                  <CardHeader>
-                    <CardTitle>
-                      {detail.data.name} · v{detail.data.version}
-                    </CardTitle>
-                    <CardDescription>
-                      申请人：{detail.data.author} ·{" "}
-                      {statusLabels[detail.data.status]}
-                    </CardDescription>
-                  </CardHeader>
-                  <CardContent className="flex flex-col gap-4">
-                    <p className="text-sm text-muted-foreground">
-                      审核针对以下冻结文件包。查看文件不会运行脚本。
+  const content = (
+    <>
+      {selected && (
+        <PageBack
+          disabled={busy}
+          onClick={() =>
+            requestNavigation(() => {
+              setSelected(null);
+              setReason("");
+            })
+          }
+        >
+          返回待审核
+        </PageBack>
+      )}
+      {(error || list.error || detail.error) && (
+        <Alert variant="destructive">
+          <AlertDescription>
+            {error || list.error?.message || detail.error?.message}
+          </AlertDescription>
+        </Alert>
+      )}
+      {selected ? (
+        <>
+          {detail.isPending ? (
+            <LoadingNotice label="读取提交快照…" />
+          ) : (
+            detail.data && (
+              <Card>
+                <CardHeader>
+                  <CardTitle>
+                    {detail.data.name} · v{detail.data.version}
+                  </CardTitle>
+                  <CardDescription>
+                    申请人：{detail.data.author} ·{" "}
+                    {statusLabels[detail.data.status]}
+                  </CardDescription>
+                </CardHeader>
+                <CardContent className="flex flex-col gap-4">
+                  <p className="text-sm text-muted-foreground">
+                    审核针对以下冻结文件包。查看文件不会运行脚本。
+                  </p>
+                  <FilePreview
+                    key={detail.data.id}
+                    files={detail.data.files}
+                    baseFiles={detail.data.base_files}
+                  />
+                  {detail.data.status === "pending" ? (
+                    <>
+                      <Field>
+                        <FieldLabel htmlFor="review-reason">
+                          审核说明（退回必填）
+                        </FieldLabel>
+                        <Textarea
+                          id="review-reason"
+                          value={reason}
+                          disabled={busy}
+                          onChange={(e) => setReason(e.target.value)}
+                          maxLength={8000}
+                        />
+                      </Field>
+                      <div className="flex gap-3">
+                        <Button
+                          disabled={busy}
+                          onClick={() => void review("approve")}
+                        >
+                          通过并发布 v{detail.data.version}
+                        </Button>
+                        <Button
+                          variant="outline"
+                          disabled={busy || !reason.trim()}
+                          onClick={() => void review("reject")}
+                        >
+                          退回修改
+                        </Button>
+                      </div>
+                    </>
+                  ) : (
+                    <p>
+                      处理结果：{statusLabels[detail.data.status]}{" "}
+                      {detail.data.reason}
                     </p>
-                    <FilePreview
-                      key={detail.data.id}
-                      files={detail.data.files}
-                      baseFiles={detail.data.base_files}
-                    />
-                    <TrialHistory trials={detail.data.trials} readOnly />
-                    {detail.data.status === "pending" ? (
-                      <>
-                        <Field>
-                          <FieldLabel htmlFor="review-reason">
-                            审核说明（退回必填）
-                          </FieldLabel>
-                          <Textarea
-                            id="review-reason"
-                            value={reason}
-                            disabled={busy}
-                            onChange={(e) => setReason(e.target.value)}
-                            maxLength={8000}
-                          />
-                        </Field>
-                        <div className="flex gap-3">
-                          <Button
-                            disabled={busy}
-                            onClick={() => void review("approve")}
-                          >
-                            通过并发布 v{detail.data.version}
-                          </Button>
-                          <Button
-                            variant="outline"
-                            disabled={busy || !reason.trim()}
-                            onClick={() => void review("reject")}
-                          >
-                            退回修改
-                          </Button>
-                        </div>
-                      </>
-                    ) : (
-                      <p>
-                        处理结果：{statusLabels[detail.data.status]}{" "}
-                        {detail.data.reason}
-                      </p>
-                    )}
-                  </CardContent>
-                </Card>
-              )
-            )}
-          </>
-        ) : list.isPending ? (
-          <LoadingNotice label="读取审核队列…" />
-        ) : !list.error && !list.data?.length ? (
-          <p>暂无待审核技能。</p>
-        ) : (
-          list.data?.map((s) => (
-            <Card key={s.id}>
-              <CardHeader>
-                <CardTitle>
-                  {s.name} · v{s.version}
-                </CardTitle>
-                <CardDescription>
-                  {s.author} · {s.description}
-                </CardDescription>
-              </CardHeader>
-              <CardContent>
-                <Button
-                  variant="outline"
-                  onClick={() => {
-                    setSelected(s.id);
-                    setReason("");
-                    setError("");
-                  }}
-                >
-                  查看申请
-                </Button>
-              </CardContent>
-            </Card>
-          ))
-        )}
-      </div>
-    </section>
+                  )}
+                </CardContent>
+              </Card>
+            )
+          )}
+        </>
+      ) : list.isPending ? (
+        <LoadingNotice label="读取审核队列…" />
+      ) : !list.error && !list.data?.length ? (
+        <p>暂无待审核技能。</p>
+      ) : (
+        list.data?.map((s) => (
+          <Card key={s.id}>
+            <CardHeader>
+              <CardTitle>
+                {s.name} · v{s.version}
+              </CardTitle>
+              <CardDescription>
+                {s.author} · {s.description}
+              </CardDescription>
+            </CardHeader>
+            <CardContent>
+              <Button
+                variant="outline"
+                onClick={() => {
+                  setSelected(s.id);
+                  setReason("");
+                  setError("");
+                }}
+              >
+                查看申请
+              </Button>
+            </CardContent>
+          </Card>
+        ))
+      )}
+    </>
+  );
+  return embedded ? (
+    content
+  ) : (
+    <SkillPage
+      title="待审核技能"
+      tab="review"
+      actions={
+        <Button
+          variant="outline"
+          disabled={busy}
+          onClick={() => {
+            void list.refetch();
+            if (selected) void detail.refetch();
+          }}
+        >
+          刷新
+        </Button>
+      }
+    >
+      {content}
+    </SkillPage>
   );
 }

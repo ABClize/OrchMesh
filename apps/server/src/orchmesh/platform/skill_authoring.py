@@ -10,7 +10,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile
 from pydantic import BaseModel, Field
 from sqlalchemy import select, text
 from sqlalchemy.exc import IntegrityError
@@ -59,9 +59,15 @@ class Review(BaseModel):
     reason: str = Field(default="", max_length=8000)
 
 
-async def owned(session, user, identifier, *, admin_read=False):
-    item = await session.get(SkillDraft, identifier, with_for_update=True)
-    if not item or not (item.owner_id == user.id or (admin_read and user.is_superuser)):
+async def owned(session, user, identifier, *, admin_read=False, include_deleted=False):
+    item = await session.get(
+        SkillDraft, identifier, with_for_update=True, populate_existing=True
+    )
+    if (
+        not item
+        or (item.deleted_at and not include_deleted)
+        or not (item.owner_id == user.id or (admin_read and user.is_superuser))
+    ):
         raise HTTPException(404, "技能草稿不存在")
     return item
 
@@ -121,54 +127,7 @@ async def draft_read(session, item, *, files=False):
     }
     if files:
         result.update(files=revision.files, definition=revision.definition)
-        result["trials"] = await trials(session, item.id, item.owner_id)
     return result
-
-
-async def trials(session, draft_id, owner):
-    conversations = list(
-        await session.scalars(
-            select(Conversation).where(
-                Conversation.user_id == owner,
-                Conversation.skill_trial.is_not(None),
-            )
-        )
-    )
-    bindings = {
-        c.id: c.skill_trial
-        for c in conversations
-        if c.skill_trial["draft_id"] == draft_id
-    }
-    tasks = list(
-        await session.scalars(
-            select(Task)
-            .where(
-                Task.owner_id == owner,
-                Task.conversation_id.in_(bindings),
-                Task.parent_id.is_(None),
-            )
-            .order_by(Task.created_at.desc())
-            .limit(50)
-        )
-    )
-    return [
-        {
-            "task_id": t.id,
-            "conversation_id": t.conversation_id,
-            "status": t.status,
-            "prompt": t.prompt,
-            "output": "\n".join(
-                part.get("text", "")
-                for message in t.messages
-                if message.get("role") == "assistant"
-                for part in message.get("content", [])
-                if part.get("type") == "text"
-            ),
-            "revision": bindings[t.conversation_id]["revision"],
-            "version": bindings[t.conversation_id]["version"],
-        }
-        for t in tasks
-    ]
 
 
 async def save_directory(
@@ -182,12 +141,14 @@ async def save_directory(
     source_task_id=None,
 ):
     item = (
-        await session.get(SkillDraft, identifier, with_for_update=True)
+        await session.get(
+            SkillDraft, identifier, with_for_update=True, populate_existing=True
+        )
         if identifier
         else None
     )
     if identifier:
-        if not item or item.owner_id != owner_id:
+        if not item or item.deleted_at or item.owner_id != owner_id:
             raise HTTPException(404, "技能草稿不存在")
         check_version(item, version)
     revision = await snapshot(session, settings, directory)
@@ -351,6 +312,7 @@ def router(settings, auth, db):
                 select(SkillDraft)
                 .where(
                     SkillDraft.owner_id == user.id,
+                    SkillDraft.deleted_at.is_(None),
                 )
                 .order_by(SkillDraft.created_at.desc(), SkillDraft.id)
             )
@@ -364,8 +326,12 @@ def router(settings, auth, db):
         async with db.sessions.begin() as session:
             # Same-owner create serialization also handles simultaneous request retries.
             await session.get(User, user.id, with_for_update=True)
-            existing = await session.get(SkillDraft, identifier)
+            existing = await session.get(
+                SkillDraft, identifier, with_for_update=True, populate_existing=True
+            )
             if existing:
+                if existing.deleted_at:
+                    raise HTTPException(409, "技能已删除，请使用新的创建请求标识。")
                 return await draft_read(session, existing, files=True)
             try:
                 with tempfile.TemporaryDirectory() as temporary:
@@ -414,6 +380,30 @@ def router(settings, auth, db):
                 await owned(session, user, identifier, admin_read=True),
                 files=True,
             )
+
+    @api.delete("/drafts/{identifier}")
+    async def delete_draft(
+        identifier: str,
+        version: Annotated[int, Query(ge=1)],
+        user: Annotated[User, Depends(auth.current_user)],
+    ) -> dict[str, str]:
+        async with db.sessions.begin() as session:
+            item = await owned(session, user, identifier, include_deleted=True)
+            if item.deleted_at:
+                return {"id": identifier, "status": "deleted"}
+            check_version(item, version)
+            now = datetime.now(UTC).isoformat()
+            if item.pending_id:
+                pending = await session.get(
+                    SkillSubmission, item.pending_id, with_for_update=True
+                )
+                if pending and pending.status == "pending":
+                    pending.status = "withdrawn"
+                    pending.reason = "作者删除技能"
+                    pending.reviewed_at = now
+                item.pending_id = None
+            item.deleted_at = now
+        return {"id": identifier, "status": "deleted"}
 
     @api.put("/drafts/{identifier}/file")
     async def edit(
@@ -550,38 +540,6 @@ def router(settings, auth, db):
             item.pending_id = None
             return submission_read(submission)
 
-    @api.post("/drafts/{identifier}/trial")
-    async def trial(
-        identifier: str,
-        body: SubmissionCreate,
-        user: Annotated[User, Depends(auth.current_user)],
-    ) -> dict:
-        async with db.sessions.begin() as session:
-            item = await owned(session, user, identifier)
-            cid = str(
-                uuid.uuid5(user.id, f"skill-trial:{identifier}:{body.request_id}")
-            )
-            existing = await session.get(Conversation, cid)
-            if existing:
-                if existing.skill_trial["version"] != body.version:
-                    raise HTTPException(409, "试用请求标识已用于另一版本")
-                return {"conversation_id": cid}
-            check_version(item, body.version)
-            revision = await session.get(SkillRevision, item.revision)
-            session.add(
-                Conversation(
-                    id=cid,
-                    user_id=user.id,
-                    title=f"技能试用 · {revision.definition['name']} · v{item.version}",
-                    skill_trial={
-                        "draft_id": item.id,
-                        "revision": item.revision,
-                        "version": item.version,
-                    },
-                )
-            )
-            return {"conversation_id": cid}
-
     def administrator(user):
         if not user.is_superuser:
             raise HTTPException(403, "仅管理员可以审核技能")
@@ -633,7 +591,6 @@ def router(settings, auth, db):
                 "files": revision.files,
                 "definition": revision.definition,
                 "base_files": base.files if base else {},
-                "trials": await trials(session, value.draft_id, value.owner_id),
             }
 
     @api.post("/submissions/{identifier}/review")
@@ -664,7 +621,7 @@ def router(settings, auth, db):
                     if value.status == status and value.reason == reason:
                         return submission_read(value)
                     raise HTTPException(409, "此提交已处理，请重新读取审核结果")
-                if not item or item.pending_id != value.id:
+                if not item or item.deleted_at or item.pending_id != value.id:
                     raise HTTPException(409, "待审核记录已改变")
                 if status == "approved":
                     revision = await session.get(SkillRevision, value.revision)

@@ -32,7 +32,7 @@ export function CapabilityTriggers() {
           id: `${item.kind}:${item.id}:${item.revision}`,
           type: "skill",
           label: item.name,
-          description: `${item.category} · ${item.description}`,
+          description: item.description,
         })),
       ),
     [context?.choices?.skills],

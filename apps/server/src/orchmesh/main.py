@@ -156,6 +156,9 @@ def create_app(settings: Settings | None = None, containers=None) -> FastAPI:
     from .platform.skill_authoring import router as authoring_router
 
     app.include_router(authoring_router(settings, auth, db))
+    from .platform.skill_installations import router as installations_router
+
+    app.include_router(installations_router(auth, db))
     from .platform.capabilities import router as capabilities_router
     from .platform.mcp import router as mcp_router
 

@@ -19,7 +19,14 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..storage import AgentDefinition, Skill, SkillPublication, SkillRevision, User
+from ..storage import (
+    AgentDefinition,
+    Skill,
+    SkillInstallation,
+    SkillPublication,
+    SkillRevision,
+    User,
+)
 
 MAX_BYTES = 25 * 1024 * 1024
 
@@ -292,10 +299,15 @@ async def freeze_skills(session, bindings: list[dict]) -> list[dict]:
     return result
 
 
-async def default_assistant_skills(session: AsyncSession) -> list[dict]:
+async def default_assistant_skills(session: AsyncSession, owner) -> list[dict]:
     item = await session.scalar(
         select(Skill)
-        .where(Skill.name == "skill-creator", Skill.enabled.is_(True))
+        .join(SkillInstallation, SkillInstallation.skill_id == Skill.id)
+        .where(
+            Skill.name == "skill-creator",
+            Skill.enabled.is_(True),
+            SkillInstallation.owner_id == owner,
+        )
         .with_for_update(read=True)
     )
     if item is None:
@@ -338,7 +350,14 @@ def router(settings, auth, db):
     async def listing(user=Depends(auth.current_user)) -> list[dict]:
         async with db.sessions() as session:
             rows = (await session.scalars(select(Skill).order_by(Skill.name))).all()
-            return [export(row) for row in rows]
+            installed = set(
+                await session.scalars(
+                    select(SkillInstallation.skill_id).where(
+                        SkillInstallation.owner_id == user.id
+                    )
+                )
+            )
+            return [{**export(row), "installed": row.id in installed} for row in rows]
 
     @api.get("/{identifier}")
     async def detail(
@@ -346,8 +365,8 @@ def router(settings, auth, db):
     ) -> dict:
         async with db.sessions() as session:
             item = await session.get(Skill, identifier)
-            if not item or (not item.enabled and not user.is_superuser):
-                raise HTTPException(404, "Skill 不存在")
+            if not item:
+                raise HTTPException(404, "技能不存在或已删除。")
             rev = await session.get(SkillRevision, revision or item.revision)
             if (
                 not rev
@@ -361,6 +380,8 @@ def router(settings, auth, db):
             agents = await draft_users(session, identifier)
             return {
                 **export(item),
+                "installed": await session.get(SkillInstallation, (user.id, item.id))
+                is not None,
                 "author_id": str(item.author_id) if item.author_id else None,
                 "definition": rev.definition,
                 "revision": rev.id,

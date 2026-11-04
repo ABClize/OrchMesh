@@ -1,7 +1,14 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
 import { afterEach, expect, test, vi } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { platformRequest } from "@/lib/platform";
 import { McpLibrary } from "./McpLibrary";
@@ -118,4 +125,102 @@ test("editing keeps SSE and saved credentials while malformed headers stay in th
     transport: "sse",
     clear_credentials: false,
   });
+});
+
+const connection = {
+  id: "connection",
+  name: "example-com",
+  url: "https://example.com/mcp",
+  transport: "streamable-http",
+  enabled: false,
+  has_credentials: false,
+  probe: null,
+};
+function library() {
+  render(
+    <QueryClientProvider
+      client={
+        new QueryClient({ defaultOptions: { queries: { retry: false } } })
+      }
+    >
+      <McpLibrary />
+    </QueryClientProvider>,
+  );
+}
+
+test.each([false, true])(
+  "card switch updates enabled=%s directly and blocks duplicate changes while saving",
+  async (initial) => {
+    let enabled = initial;
+    let finish = () => {};
+    vi.mocked(platformRequest).mockImplementation(
+      async (path, method, body) => {
+        if (method === "PUT") {
+          expect(path).toBe("/mcp/connection/state");
+          expect(body).toEqual({ id: "connection", enabled: !initial });
+          return new Promise((resolve) => {
+            finish = () => {
+              enabled = !initial;
+              resolve({});
+            };
+          });
+        }
+        return [{ ...connection, enabled }];
+      },
+    );
+    library();
+    const toggle = await screen.findByRole("switch", {
+      name: "启用 example-com",
+    });
+    expect(toggle).toHaveAttribute("aria-checked", String(initial));
+    fireEvent.click(toggle);
+    expect(toggle).toBeDisabled();
+    expect(
+      screen.queryByRole("button", { name: /更多操作/ }),
+    ).not.toBeInTheDocument();
+    await act(async () => finish());
+    await waitFor(() =>
+      expect(toggle).toHaveAttribute("aria-checked", String(!initial)),
+    );
+    expect(toggle).not.toBeDisabled();
+  },
+);
+
+test("failed switch updates retain the actual state and allow retry", async () => {
+  vi.mocked(platformRequest).mockImplementation(async (_path, method) => {
+    if (method === "PUT") throw new Error("连接状态更新失败");
+    return [connection];
+  });
+  library();
+  const toggle = await screen.findByRole("switch", {
+    name: "启用 example-com",
+  });
+  fireEvent.click(toggle);
+  expect(await screen.findByText("连接状态更新失败")).toBeVisible();
+  expect(toggle).not.toBeChecked();
+  expect(toggle).not.toBeDisabled();
+});
+
+test("visible delete action still requires confirmation and cancel preserves the connection", async () => {
+  vi.mocked(platformRequest).mockResolvedValue([connection]);
+  library();
+  fireEvent.click(await screen.findByRole("button", { name: "删除连接" }));
+  expect(
+    screen.getByRole("alertdialog", { name: "删除 MCP 连接？" }),
+  ).toBeVisible();
+  expect(
+    vi
+      .mocked(platformRequest)
+      .mock.calls.some(([, method]) => method === "DELETE"),
+  ).toBe(false);
+  fireEvent.click(screen.getByRole("button", { name: "取消" }));
+  await waitFor(() =>
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument(),
+  );
+  expect(screen.getByText("example-com")).toBeVisible();
+  expect(
+    vi
+      .mocked(platformRequest)
+      .mock.calls.some(([, method]) => method === "DELETE"),
+  ).toBe(false);
 });

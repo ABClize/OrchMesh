@@ -1,5 +1,6 @@
-import { ArrowLeft, Maximize2, Minimize2, X } from "lucide-react";
+import { Maximize2, Minimize2, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { BackButton } from "@/components/back-button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import {
@@ -114,14 +115,12 @@ export function ConversationDetails({
               </div>
             )}
             {call?.parent_id && (
-              <Button
-                variant="ghost"
+              <BackButton
                 size="sm"
                 onClick={() => details.chooseTask(call.parent_id!, true)}
               >
-                <ArrowLeft data-icon="inline-start" />
                 返回上级请求
-              </Button>
+              </BackButton>
             )}
           </div>
           {!call ? (

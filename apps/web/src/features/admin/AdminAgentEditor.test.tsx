@@ -136,3 +136,32 @@ test("failed save keeps values and retry saves only the draft before closing", a
   ).toBe(false);
   query.clear();
 });
+
+test("page navigation remains available while loading and after a read failure", async () => {
+  let fail!: (error: Error) => void;
+  vi.mocked(platformRequest).mockImplementation(
+    () =>
+      new Promise((_resolve, reject) => {
+        fail = reject;
+      }),
+  );
+  const onClose = vi.fn();
+  const query = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  render(
+    <QueryClientProvider client={query}>
+      <AdminAgentEditor
+        id="sample"
+        backLabel="返回技能详情"
+        onClose={onClose}
+      />
+    </QueryClientProvider>,
+  );
+  expect(screen.getByRole("button", { name: "返回技能详情" })).toBeEnabled();
+  fail(new Error("读取失败"));
+  expect(await screen.findByRole("alert")).toHaveTextContent("读取失败");
+  fireEvent.click(screen.getByRole("button", { name: "返回技能详情" }));
+  expect(onClose).toHaveBeenCalledOnce();
+  query.clear();
+});

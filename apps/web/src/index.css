@@ -86,7 +86,7 @@
   --card-foreground: var(--foreground);
   --popover: #ffffff;
   --popover-foreground: var(--foreground);
-  --primary: #0d0d0d;
+  --primary: #1d4ed8;
   --primary-foreground: #ffffff;
   --secondary: #f3f3f3;
   --secondary-foreground: var(--foreground);
@@ -95,11 +95,11 @@
   --accent: #ebebeb;
   --accent-foreground: var(--foreground);
   --destructive: #b63636;
-  --info: #1d4ed8;
+  --info: var(--primary);
   --success: #377436;
   --warning: #886500;
   --selection: #eaf2ff;
-  --selection-foreground: #1d4ed8;
+  --selection-foreground: var(--primary);
   /* Quiet dividers, distinct input surfaces, and readable checkbox outlines. */
   --border: rgb(0 0 0 / 10%);
   --input: #d1d1d1;
@@ -110,6 +110,7 @@
   --entity-agent: #087f69;
   --entity-model: #7040bc;
   --entity-tool: #2363be;
+  --entity-mcp: var(--entity-tool);
   --entity-skill: #a65120;
   --entity-knowledge: #047d91;
   --entity-memory: #ad3b71;
@@ -155,7 +156,7 @@
   --card-foreground: var(--foreground);
   --popover: #212121;
   --popover-foreground: var(--foreground);
-  --primary: #ffffff;
+  --primary: #82b1ff;
   --primary-foreground: #0d0d0d;
   --secondary: #212121;
   --secondary-foreground: var(--foreground);
@@ -164,11 +165,11 @@
   --accent: #2a2a2a;
   --accent-foreground: var(--foreground);
   --destructive: #f28482;
-  --info: #82b1ff;
+  --info: var(--primary);
   --success: #8acb88;
   --warning: #e5c25d;
   --selection: #13243e;
-  --selection-foreground: #a6c8ff;
+  --selection-foreground: var(--primary);
   --border: rgb(255 255 255 / 15%);
   --input: #424242;
   --input-surface: #212121;
@@ -355,7 +356,22 @@
   --ui-tcc-red-bg: color-mix(in srgb, var(--destructive) 8%, var(--card));
   --ui-tcc-red-line: color-mix(in srgb, var(--destructive) 30%, transparent);
 }
-.ui-btnc.ui-btnc {
+.ui-buttonc.ui-buttonc {
+  --ui-btnc-title: var(--foreground);
+  --ui-btnc-ink: var(--foreground);
+  --ui-btnc-muted: var(--muted-foreground);
+  --ui-btnc-icon: var(--muted-foreground);
+  --ui-btnc-solid: var(--primary);
+  --ui-btnc-solid-hover: color-mix(
+    in srgb,
+    var(--primary) 80%,
+    var(--background)
+  );
+  --ui-btnc-on-solid: var(--primary-foreground);
+  --ui-btnc-surface: var(--input-surface);
+  --ui-btnc-wash: var(--accent);
+  --ui-btnc-focus: color-mix(in srgb, var(--ring) 50%, transparent);
+  --ui-btnc-shine-on-solid: var(--primary-foreground);
   --ui-btnc-danger: var(--destructive);
   --ui-btnc-danger-bg: color-mix(in srgb, var(--destructive) 8%, var(--card));
   --ui-btnc-danger-bg-hover: color-mix(
