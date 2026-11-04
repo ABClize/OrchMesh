@@ -29,8 +29,13 @@ const { UserQuestionService, UserQuestionError } = await load(
   "@deepseek-ai/dsh-user-questions",
 );
 const Ask = await load("@deepseek-ai/dsh-tool-ask-user");
+let taskScopeStart;
+let taskScopeAgent;
 const { openTaskAgent, driveTaskSession, readRawSession } = await import(
   pathToFileURL(`${runtime}/task-session.mjs`)
+);
+const { mountTaskQuestions, QUESTION_TIMEOUT_SECONDS } = await import(
+  pathToFileURL(`${runtime}/task-questions.mjs`)
 );
 
 function deferred() {
@@ -63,6 +68,7 @@ class Model extends LlmAdapter {
     super();
     this.mode = mode;
     this.requests = [];
+    this.schemas = [];
     this.holding = deferred();
   }
 
@@ -72,8 +78,9 @@ class Model extends LlmAdapter {
 
   async *stream(options) {
     this.requests.push(structuredClone(options.messages));
+    this.schemas.push(structuredClone(options.tools ?? []));
     if (
-      this.mode === "question" &&
+      ["question", "question-policy"].includes(this.mode) &&
       !options.messages.some(
         (message) =>
           message.role === "tool" && message.source.callId === "question-call",
@@ -95,7 +102,7 @@ class Model extends LlmAdapter {
                 options: [{ label: "Markdown" }, { label: "HTML" }],
               },
             ],
-            timeout: 1,
+            timeout: this.mode === "question-policy" ? -1 : 1,
           }),
         },
       };
@@ -173,18 +180,39 @@ async function composition(config, model) {
     await ctx.plugin(Jsonl, { root, compression: "none" });
     await ctx.plugin(Loop, { agents: [] });
     await ctx.plugin(Checkpoint);
-    await ctx.plugin(UserQuestionService);
-    await ctx.plugin(Ask, { mode: "timed", timeout: 1 });
-    ctx.on(
-      "user-questions/request",
-      async () => {
-        throw new UserQuestionError(
-          "Deterministic foreground timeout",
-          "ASK_TIMED_OUT",
-        );
-      },
-      { global: true },
-    );
+    let policy;
+    if (config.questionPolicyTest) {
+      policy = await mountTaskQuestions(
+        ctx,
+        async (_name, _args, _id, signal) => {
+          if (scenario === "question-policy-seed") {
+            await ctx.sessions.flush(taskScopeAgent.session);
+            process.stdout.write(
+              JSON.stringify({ start: taskScopeStart }) + "\n",
+            );
+          }
+          return new Promise((_, reject) => {
+            signal.addEventListener("abort", () => reject(signal.reason), {
+              once: true,
+            });
+          });
+        },
+        { timeoutSeconds: config.questionTimeoutSeconds ?? 1 },
+      );
+    } else {
+      await ctx.plugin(UserQuestionService);
+      await ctx.plugin(Ask, { mode: "timed", timeout: 1 });
+      ctx.on(
+        "user-questions/request",
+        async () => {
+          throw new UserQuestionError(
+            "Deterministic foreground timeout",
+            "ASK_TIMED_OUT",
+          );
+        },
+        { global: true },
+      );
+    }
     ctx.llm.registerAdapter(["deterministic"], model);
     ctx.tools.register(
       defineTool({
@@ -202,8 +230,9 @@ async function composition(config, model) {
     );
     const handle = await openTaskAgent(ctx, config, {
       agentOptions: { provider: "deterministic", model: "test-model" },
+      setup: policy ? async (scope) => policy.install(scope) : undefined,
     });
-    return { ctx, agent: handle.agent };
+    return { ctx, agent: handle.agent, policy };
   } catch (error) {
     await ctx.fiber.dispose();
     throw error;
@@ -211,10 +240,17 @@ async function composition(config, model) {
 }
 
 async function run(config, model) {
-  const { ctx, agent } = await composition(config, model);
+  const { ctx, agent, policy } = await composition(config, model);
   try {
     const startSeq = config.startSeq ?? agent.session.seq;
-    const running = driveTaskSession(ctx, agent, config, startSeq);
+    taskScopeStart = startSeq;
+    taskScopeAgent = agent;
+    const running = driveTaskSession(
+      ctx,
+      agent,
+      { ...config, onQuestionTimeout: () => policy?.expire(agent) },
+      startSeq,
+    );
     if (model.mode === "first-stopped") {
       await model.holding.promise;
       agent.cancel({ kind: "user" });
@@ -489,8 +525,23 @@ async function dependencyContinuation() {
 }
 
 async function questionContract() {
-  const config = configuration("question-owner");
+  const config = {
+    ...configuration("question-owner"),
+    ...(scenario === "question-timeout" ? { questionTimeoutSeconds: 1 } : {}),
+  };
   const first = await run(config, new Model("question"));
+  if (scenario === "question-timeout") {
+    assert.equal(first.result.phase, "waiting_message");
+    assert.deepEqual(first.result.questions, []);
+    const model = new Model();
+    const next = await run(configuration("normal-reply"), model);
+    assert.equal(next.result.phase, "completed");
+    assert.equal(model.requests.length, 1);
+    assert.ok(
+      JSON.stringify(model.requests[0]).includes("USER_INPUT:normal-reply"),
+    );
+    return;
+  }
   assert.equal(first.result.phase, "question");
   assert.equal(first.result.questions.length, 1);
   const answer = {
@@ -534,6 +585,114 @@ async function questionContract() {
     await run(continued, duplicate);
     assert.equal(duplicate.requests.length, 0);
   }
+}
+
+async function questionPolicy() {
+  assert.equal(QUESTION_TIMEOUT_SECONDS, 300);
+  const config = {
+    ...configuration("bounded-question"),
+    questionPolicyTest: true,
+    questionTimeoutSeconds: 1,
+  };
+  const model = new Model("question-policy");
+  const started = Date.now();
+  const first = await run(config, model);
+  assert.ok(
+    Date.now() - started >= 900,
+    "model timeout:-1 must still wait for the platform deadline",
+  );
+  assert.equal(first.result.phase, "waiting_message");
+  assert.deepEqual(first.result.questions, []);
+  assert.equal(model.requests.length, 2);
+  assert.ok(model.schemas[0].some((tool) => tool.name === "ask_user_question"));
+  assert.ok(
+    !model.schemas[1].some((tool) => tool.name === "ask_user_question"),
+    "expired tool must be removed from the next model request",
+  );
+  assert.ok(
+    JSON.stringify(model.requests[1]).includes(
+      "Do not call ask_user_question again",
+    ),
+  );
+  const recovered = new Model();
+  const restored = await run(
+    { ...config, startSeq: first.result.startSeq },
+    recovered,
+  );
+  assert.equal(restored.result.phase, "waiting_message");
+  assert.equal(
+    recovered.requests.length,
+    0,
+    "reopening the paused Task must not spend another model call",
+  );
+  const next = new Model();
+  assert.equal(
+    (
+      await run(
+        {
+          ...configuration("normal-next-message"),
+          questionPolicyTest: true,
+          questionTimeoutSeconds: 1,
+        },
+        next,
+      )
+    ).result.phase,
+    "completed",
+  );
+  assert.ok(
+    JSON.stringify(next.requests[0]).includes("USER_INPUT:normal-next-message"),
+  );
+  assert.ok(
+    next.schemas[0].some((tool) => tool.name === "ask_user_question"),
+    "a fresh user request gets its own question capability",
+  );
+}
+
+async function questionPolicyRecovery() {
+  const child = spawn(
+    process.execPath,
+    [fileURLToPath(import.meta.url), runtime, root, "question-policy-seed"],
+    { stdio: ["ignore", "pipe", "pipe"] },
+  );
+  const output = await new Promise((resolve, reject) => {
+    child.stdout.once("data", (value) => resolve(JSON.parse(value.toString())));
+    child.once("error", reject);
+    child.once("exit", (code) =>
+      reject(new Error(`Question seed exited ${code} before flush`)),
+    );
+  });
+  child.kill("SIGKILL");
+  assert.ok(Number.isInteger(output.start));
+  await new Promise((resolve) => child.once("exit", resolve));
+  const config = {
+    ...configuration("bounded-question"),
+    questionPolicyTest: true,
+    questionTimeoutSeconds: 3,
+    startSeq: output.start,
+  };
+  const before = new Model();
+  const first = await run(config, before);
+  assert.equal(first.result.phase, "question");
+  assert.equal(before.requests.length, 0);
+  assert.ok(first.result.questionDeadline);
+  await new Promise((resolve) =>
+    setTimeout(
+      resolve,
+      Math.max(0, first.result.questionDeadline - Date.now() + 20),
+    ),
+  );
+  const after = new Model();
+  const expired = await run({ ...config, answer: { timeout: true } }, after);
+  assert.equal(expired.result.phase, "waiting_message");
+  assert.equal(after.requests.length, 1);
+  assert.ok(
+    !after.schemas[0].some((tool) => tool.name === "ask_user_question"),
+  );
+  assert.ok(
+    JSON.stringify(after.requests[0]).includes(
+      "Do not call ask_user_question again",
+    ),
+  );
 }
 
 async function childIsolation() {
@@ -591,6 +750,18 @@ else {
   else if (scenario === "native-fork") await nativeFork();
   else if (scenario === "dependency-continuation")
     await dependencyContinuation();
+  else if (scenario === "question-policy-seed")
+    await run(
+      {
+        ...configuration("bounded-question"),
+        questionPolicyTest: true,
+        questionTimeoutSeconds: 3,
+      },
+      new Model("question-policy"),
+    );
+  else if (scenario === "question-policy-recovery")
+    await questionPolicyRecovery();
+  else if (scenario === "question-policy") await questionPolicy();
   else if (scenario.startsWith("question-")) await questionContract();
   else if (scenario === "seed-api") {
     const first = await run(

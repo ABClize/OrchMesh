@@ -10,6 +10,7 @@ import {
 import type { PropsWithChildren } from "react";
 import { Workbench } from "./Workbench";
 import { useDetails } from "@/features/observation/detailsStore";
+const graphFeed = vi.hoisted(() => ({ active: false }));
 
 vi.mock("@/components/ui/resizable", () => ({
   ResizablePanelGroup: ({ children }: PropsWithChildren) => (
@@ -19,7 +20,13 @@ vi.mock("@/components/ui/resizable", () => ({
   ResizableHandle: () => <div role="separator" />,
 }));
 vi.mock("@/features/observation/ConversationGraph", () => ({
-  ConversationGraphProvider: ({ children }: PropsWithChildren) => children,
+  ConversationGraphProvider: ({
+    children,
+    active,
+  }: PropsWithChildren<{ active: boolean }>) => {
+    graphFeed.active = active;
+    return children;
+  },
 }));
 vi.mock("@/features/observation/ConversationDetailsContext", () => ({
   ConversationDetailsProvider: ({ children }: PropsWithChildren) => children,
@@ -61,15 +68,18 @@ test("opening, enlarging and closing details preserves the mounted chat and its 
     </Workbench>,
   );
   const input = screen.getByRole("textbox", { name: "草稿" });
+  expect(graphFeed.active).toBe(false);
   fireEvent.change(input, { target: { value: "unsent text" } });
   expect(screen.queryByLabelText("详情 chat")).toBeNull();
   act(() =>
     useDetails.getState().show({ conversationId: "chat", taskId: "old" }),
   );
   expect(screen.getByLabelText("详情 chat")).toBeTruthy();
+  expect(graphFeed.active).toBe(true);
   act(() => useDetails.getState().setExpanded(true));
   fireEvent.click(screen.getByRole("button", { name: "关闭详情" }));
   expect(screen.queryByLabelText("详情 chat")).toBeNull();
+  expect(graphFeed.active).toBe(false);
   expect(screen.getByRole("textbox", { name: "草稿" })).toBe(input);
   expect((input as HTMLInputElement).value).toBe("unsent text");
 });

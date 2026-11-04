@@ -1,3 +1,5 @@
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { MySkills, SkillReviews } from "./SkillAuthoring";
 import { AdminAgentEditor } from "@/features/admin/AdminAgentEditor";
 import { LoadingNotice } from "@/components/loading-notice";
 import { useState } from "react";
@@ -15,22 +17,63 @@ import {
   CardTitle,
   CardDescription,
   CardContent,
+  CardAction,
 } from "@/components/ui/card";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import {
   NativeSelect,
   NativeSelectOption,
 } from "@/components/ui/native-select";
-import { BookOpen, ArrowLeft, RefreshCw } from "lucide-react";
+import { ArrowLeft, RefreshCw } from "lucide-react";
+import { EntityIcon } from "@/components/entity-icon";
 import { decode, useSkills, type Detail, type Skill } from "./catalog";
+import { DeleteSkillDialog } from "./DeleteSkillDialog";
 export { useSkills } from "./catalog";
-export function SkillLibrary() {
+export function SkillLibrary({
+  initialDraftId,
+}: {
+  initialDraftId?: string | null;
+}) {
+  const { me } = useAuth();
+  const [tab, setTab] = useState(initialDraftId ? "mine" : "published");
+  return (
+    <Tabs
+      value={tab}
+      onValueChange={(value) => requestNavigation(() => setTab(value))}
+      className="h-full min-h-0 flex-col"
+    >
+      <div className="px-6 pt-4">
+        <TabsList aria-label="技能库分类">
+          <TabsTrigger value="published">已发布</TabsTrigger>
+          <TabsTrigger value="mine">我的技能</TabsTrigger>
+          {me.data?.is_superuser && (
+            <TabsTrigger value="review">待审核</TabsTrigger>
+          )}
+        </TabsList>
+      </div>
+      <TabsContent value={tab} className="min-h-0 flex-1">
+        {tab === "mine" ? (
+          <MySkills initialId={initialDraftId} />
+        ) : tab === "review" && me.data?.is_superuser ? (
+          <SkillReviews />
+        ) : (
+          <PublishedSkills />
+        )}
+      </TabsContent>
+    </Tabs>
+  );
+}
+function PublishedSkills() {
   const { me } = useAuth();
   const admin = !!me.data?.is_superuser;
   const query = useQueryClient();
   const list = useSkills();
   const [editing, setEditing] = useState<string | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
+  const [deleting, setDeleting] = useState<{
+    skill: Skill;
+    returnFocus: HTMLElement;
+  } | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [success, setSuccess] = useState("");
@@ -50,6 +93,7 @@ export function SkillLibrary() {
       await work();
       await query.invalidateQueries({ queryKey: ["skills"] });
       await query.invalidateQueries({ queryKey: ["skill"] });
+      await query.invalidateQueries({ queryKey: ["capabilities"] });
       setSuccess(message);
     } catch (e) {
       setError((e as Error).message);
@@ -73,9 +117,26 @@ export function SkillLibrary() {
   return (
     <section className="h-full overflow-y-auto p-6">
       <div className="mx-auto flex max-w-5xl flex-col gap-5">
+        {admin && deleting && (
+          <DeleteSkillDialog
+            key={deleting.skill.id}
+            skill={deleting.skill}
+            returnFocus={deleting.returnFocus}
+            onClose={() => setDeleting(null)}
+            onDeleted={() => {
+              setDeleting(null);
+              if (selected === deleting.skill.id) setSelected(null);
+              setError("");
+              setSuccess("技能已删除。");
+            }}
+          />
+        )}
         <header className="flex items-center justify-between gap-4">
           <div>
-            <h1 className="text-xl font-medium">技能库</h1>
+            <h1 className="flex items-center gap-2 text-xl font-medium">
+              <EntityIcon kind="skill" />
+              技能库
+            </h1>
             <p className="mt-2 text-sm text-muted-foreground">
               管理技能（Skills），为智能体提供完成特定任务的操作说明。
             </p>
@@ -138,6 +199,9 @@ export function SkillLibrary() {
                   busy={busy}
                   action={action}
                   onEditAgent={(id) => requestNavigation(() => setEditing(id))}
+                  onDelete={(returnFocus) =>
+                    setDeleting({ skill: detail.data!, returnFocus })
+                  }
                 />
               )
             )}
@@ -155,8 +219,8 @@ export function SkillLibrary() {
                   <CardHeader>
                     <CardTitle>添加技能</CardTitle>
                     <CardDescription>
-                      从代码仓库导入，或上传已有的技能文件。支持 SKILL.md 和
-                      ZIP，最大 10 MiB。
+                      从代码仓库导入，或上传已有的技能文件。上传完整 ZIP
+                      技能包，最大 10 MiB。
                     </CardDescription>
                   </CardHeader>
                   <CardContent>
@@ -211,7 +275,7 @@ export function SkillLibrary() {
                           <Input
                             id="skill-upload"
                             type="file"
-                            accept=".zip,.md"
+                            accept=".zip"
                             disabled={busy}
                             onChange={(e) => {
                               const file = e.target.files?.[0];
@@ -244,7 +308,7 @@ export function SkillLibrary() {
                 ?.length ? (
               <Card>
                 <CardContent className="flex flex-col items-center gap-3 py-12">
-                  <BookOpen />
+                  <EntityIcon kind="skill" />
                   <p>还没有技能</p>
                   <p className="text-sm text-muted-foreground">
                     {admin
@@ -254,28 +318,52 @@ export function SkillLibrary() {
                 </CardContent>
               </Card>
             ) : (
-              <div className="grid grid-cols-2 gap-4">
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                 {list.data.map((s) => (
                   <Card key={s.id}>
                     <CardHeader>
-                      <CardTitle>
-                        {s.name} {!s.enabled && "· 已停用"}
+                      <CardTitle className="flex items-center gap-2">
+                        <EntityIcon kind="skill" />
+                        <span className="min-w-0 break-words">
+                          {s.name} {!s.enabled && "· 已停用"}
+                        </span>
                       </CardTitle>
                       <CardDescription>{s.description}</CardDescription>
                     </CardHeader>
                     <CardContent className="flex items-center justify-between gap-3">
                       <span className="truncate text-xs text-muted-foreground">
-                        {s.source === "upload" ? "本地上传" : s.source}
+                        {s.source === "upload"
+                          ? "本地上传"
+                          : s.source === "reviewed"
+                            ? "审核发布"
+                            : s.source}
                       </span>
-                      <Button
-                        variant="outline"
-                        onClick={() => {
-                          setSuccess("");
-                          setSelected(s.id);
-                        }}
-                      >
-                        {admin ? "编辑" : "查看"}
-                      </Button>
+                      <div className="flex gap-2">
+                        <Button
+                          variant="outline"
+                          disabled={busy}
+                          onClick={() => {
+                            setSuccess("");
+                            setSelected(s.id);
+                          }}
+                        >
+                          {admin ? "编辑" : "查看"}
+                        </Button>
+                        {admin && (
+                          <Button
+                            variant="outline"
+                            disabled={busy}
+                            onClick={(event) =>
+                              setDeleting({
+                                skill: s,
+                                returnFocus: event.currentTarget,
+                              })
+                            }
+                          >
+                            删除
+                          </Button>
+                        )}
+                      </div>
                     </CardContent>
                   </Card>
                 ))}
@@ -293,12 +381,14 @@ function SkillDetail({
   admin,
   busy,
   action,
+  onDelete,
 }: {
   item: Detail;
   onEditAgent: (id: string) => void;
   admin: boolean;
   busy: boolean;
   action: (work: () => Promise<unknown>, message: string) => Promise<void>;
+  onDelete: (returnFocus: HTMLElement) => void;
 }) {
   const initial = (source: Detail, selected = "SKILL.md") => {
     const path = selected in source.files ? selected : "SKILL.md";
@@ -326,7 +416,18 @@ function SkillDetail({
   return (
     <Card>
       <CardHeader>
-        <CardTitle>{item.name}</CardTitle>
+        {admin && (
+          <CardAction>
+            <Button
+              variant="outline"
+              disabled={busy || dirty}
+              onClick={(event) => onDelete(event.currentTarget)}
+            >
+              删除技能
+            </Button>
+          </CardAction>
+        )}
+        <CardTitle className="min-w-0 break-words">{item.name}</CardTitle>
         <CardDescription>{item.description}</CardDescription>
       </CardHeader>
       <CardContent className="flex flex-col gap-4">
@@ -436,7 +537,7 @@ function SkillDetail({
                       {conflict ? "放弃修改，加载新版" : "取消修改"}
                     </Button>
                   )}
-                  {item.source !== "upload" && (
+                  {item.source !== "upload" && item.source !== "reviewed" && (
                     <Button
                       variant="outline"
                       disabled={busy || dirty}
@@ -459,7 +560,7 @@ function SkillDetail({
                 </div>
                 {dirty && (
                   <p role="status" className="text-sm text-muted-foreground">
-                    有未保存的修改。请先保存或取消修改，再切换文件或更新技能。
+                    有未保存的修改。请先保存或取消修改，再切换文件、更新或删除技能。
                   </p>
                 )}
                 <details>
@@ -473,7 +574,7 @@ function SkillDetail({
                     <Input
                       id="replace-skill"
                       type="file"
-                      accept=".zip,.md"
+                      accept=".zip"
                       disabled={busy || dirty}
                       onChange={(e) => {
                         const file = e.target.files?.[0];

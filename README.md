@@ -99,6 +99,10 @@ uv run --directory apps/server orchmesh create-user friend@example.com
 
 ## Skills 与默认提示词
 
+普通用户可以让默认 OrchMesh 创建 Skill，完整文件包保存为本人的私有草稿。预览、编辑和试用后明确提交审核；提交版本冻结，管理员通过后才进入共享技能库，退回会保留原因，已发布技能的更新也需重新审核。侧栏技能库区分“已发布 / 我的技能”，管理员另有“待审核”。详见 [Skill 创作与审核](docs/design/skill-authoring-and-review.md)及 [Skill API](docs/api/skill-catalog.md)。
+
+首次启动的数据库迁移会预装 Anthropic 官方 [skill-creator](https://github.com/anthropics/skills/tree/ca45fc496a3436251f191354091d557da31c15b5/skills/skill-creator)，包含原始说明、脚本、参考资料和许可证。版本固定并随项目提供，启动时不联网下载。只初始化一次；同名技能不会被覆盖，后续编辑、停用或删除不会在重启时被重置。内置 OrchMesh 新请求默认绑定当前启用版本，由 DSH 按需加载；其他智能体仍需明确绑定。库更新不会改变已接收请求，默认技能停用或删除后普通聊天仍可进行。
+
 侧栏「Skill 库」提供在线导入、上传、文件查看/编辑、来源更新、替换包和停用新绑定。在线导入使用锁定的 skills CLI（1.7.4）；上传上限 10 MiB，解压后上限 25 MiB、1000 个文件，拒绝路径越界和符号链接。DSH 官方解析器与 Skill 工具负责元数据、调用策略和加载，不扫描执行目录里的未绑定 Skills。
 
 在「智能体库 → 编辑草稿」选择 Skill 快照；库更新不会自动升级已有绑定。试运行通过后再发布。内容和资源保存在 PostgreSQL，不可变版本与任务引用同一快照；恢复时重新装配原内容。任务容器中的 `/skills` 只读，脚本输出应写到 `/workspace`。导入不自动安装脚本依赖；其他 Harness 的 hooks、fork 等配置会提示未映射。纯文本指令无需执行容器，文件与脚本仍需要相应执行能力。

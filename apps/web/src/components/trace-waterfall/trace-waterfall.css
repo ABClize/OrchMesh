@@ -1,11 +1,16 @@
 .trace-waterfall {
-  --trace-task: var(--chart-1);
-  --trace-tool: var(--chart-2);
-  --trace-delegation: var(--chart-3);
-  --trace-model: var(--chart-4);
-  --trace-structure: var(--chart-5);
-  --trace-other: var(--muted-foreground);
-  --trace-running: var(--info, var(--primary));
+  --trace-agent: var(--entity-agent);
+  --trace-task: var(--entity-task);
+  --trace-tool: var(--entity-tool);
+  --trace-delegation: var(--entity-delegation);
+  --trace-model: var(--entity-model);
+  --trace-skill: var(--entity-skill);
+  --trace-knowledge: var(--entity-knowledge);
+  --trace-memory: var(--entity-memory);
+  --trace-input: var(--entity-message);
+  --trace-structure: var(--entity-turn);
+  --trace-other: var(--entity-event);
+  --trace-running: var(--status-running);
   --trace-waiting: var(--warning, var(--foreground));
   --trace-error: var(--destructive);
   font-size: 12px;
@@ -56,11 +61,26 @@
 .trace-waterfall [data-category="task"] {
   --trace-category-color: var(--trace-task);
 }
+.trace-waterfall [data-category="agent"] {
+  --trace-category-color: var(--trace-agent);
+}
+.trace-waterfall [data-category="skill"] {
+  --trace-category-color: var(--trace-skill);
+}
+.trace-waterfall [data-category="knowledge"] {
+  --trace-category-color: var(--trace-knowledge);
+}
+.trace-waterfall [data-category="memory"] {
+  --trace-category-color: var(--trace-memory);
+}
 .trace-waterfall [data-category="structure"] {
   --trace-category-color: var(--trace-structure);
 }
 .trace-waterfall [data-category="model"] {
   --trace-category-color: var(--trace-model);
+}
+.trace-waterfall [data-category="input"] {
+  --trace-category-color: var(--trace-input);
 }
 .trace-waterfall [data-category="tool"] {
   --trace-category-color: var(--trace-tool);
@@ -76,12 +96,12 @@
   max-height: 480px;
 }
 .trace-grid {
-  min-width: 640px;
+  min-width: 360px;
 }
 .trace-axis,
 .trace-row {
   display: grid;
-  grid-template-columns: 240px minmax(400px, 1fr);
+  grid-template-columns: minmax(140px, 36%) minmax(220px, 1fr);
 }
 .trace-axis {
   position: sticky;
@@ -151,18 +171,34 @@
   min-width: 3px;
   max-width: 100%;
   border-radius: 3px;
-  background: color-mix(in oklab, var(--trace-category-color) 28%, transparent);
-  border: 1px solid
-    color-mix(in oklab, var(--trace-category-color) 75%, transparent);
+  background: color-mix(in oklab, var(--trace-category-color) 40%, transparent);
+  border: 1px solid var(--trace-category-color);
   transition: width 220ms ease;
+  overflow: hidden;
+}
+.trace-ttft {
+  position: absolute;
+  inset: 0 auto 0 0;
+  background: repeating-linear-gradient(
+    120deg,
+    color-mix(in oklab, var(--trace-category-color) 60%, var(--background)) 0
+      3px,
+    color-mix(in oklab, var(--trace-category-color) 40%, var(--background)) 3px
+      5px
+  );
+  border-right: 2px solid var(--trace-category-color);
+}
+.trace-bar[data-marker="true"] {
+  width: 4px !important;
+  min-width: 4px;
+  background: var(--trace-category-color);
 }
 .trace-row[data-kind="event"] .trace-bar {
   height: 8px;
   top: 14px;
 }
 .trace-row[data-activity="error"] .trace-bar {
-  background: color-mix(in oklab, var(--trace-error) 28%, transparent);
-  border-color: var(--trace-error);
+  border-style: dashed;
 }
 .trace-row[data-running="true"] .trace-bar {
   background: repeating-linear-gradient(

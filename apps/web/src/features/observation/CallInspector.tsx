@@ -134,7 +134,11 @@ export function CallInspector({
             </TabsList>
             {me.data?.is_superuser && (
               <TabsContent value="prompt">
-                <EffectivePrompt taskId={taskId} />
+                <EffectivePrompt
+                  taskId={taskId}
+                  status={task.status}
+                  revision={task.revision}
+                />
               </TabsContent>
             )}
             <TabsContent value="output">

@@ -3,6 +3,7 @@ import { platformRequest } from "@/lib/platform";
 import { Button } from "@/components/ui/button";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { JsonTree } from "@/components/json-tree";
+import { isActive } from "./model";
 
 type Snapshot = {
   captured_at: string;
@@ -32,9 +33,19 @@ function isSnapshot(value: unknown): value is Snapshot {
     Array.isArray(input.tools)
   );
 }
-export function EffectivePrompt({ taskId }: { taskId: string }) {
+export function EffectivePrompt({
+  taskId,
+  status,
+  revision,
+}: {
+  taskId: string;
+  status: string;
+  revision: number;
+}) {
+  const active = isActive(status);
   const query = useQuery({
-    queryKey: ["effective-prompt", taskId],
+    // A lifecycle change starts a fresh read even if an older poll is in flight.
+    queryKey: ["effective-prompt", taskId, status, revision],
     queryFn: ({ signal }) =>
       platformRequest<{ available: boolean; snapshot: unknown }>(
         `/tasks/${taskId}/effective-prompt`,
@@ -42,6 +53,11 @@ export function EffectivePrompt({ taskId }: { taskId: string }) {
         undefined,
         signal,
       ),
+    refetchInterval: active ? 1500 : false,
+    refetchIntervalInBackground: true,
+    // Preserve the tree during same-Task refreshes, never across Task ownership.
+    placeholderData: (previous, query) =>
+      query?.queryKey[1] === taskId ? previous : undefined,
   });
   const snapshot =
     query.data?.available && isSnapshot(query.data.snapshot)
@@ -79,7 +95,11 @@ export function EffectivePrompt({ taskId }: { taskId: string }) {
         </Alert>
       )}
       {query.data && !snapshot && (
-        <p role="status">未保存本次模型输入，请重新运行任务后查看。</p>
+        <p role="status">
+          {active
+            ? "尚未记录模型输入，生成后会自动显示。"
+            : "未保存本次模型输入，请重新运行任务后查看。"}
+        </p>
       )}
       {snapshot && <JsonTree key={taskId} data={snapshot} />}
     </section>

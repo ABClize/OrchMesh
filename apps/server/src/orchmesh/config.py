@@ -2,7 +2,14 @@ import asyncio
 from pathlib import Path
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, SecretStr
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    PrivateAttr,
+    SecretStr,
+    model_validator,
+)
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 ROOT = Path(__file__).resolve().parents[4]
@@ -22,6 +29,18 @@ class ModelProfile(BaseModel):
     thinking_format: Literal["deepseek"] | None = None
     provider: str = "project"
     supported_efforts: list[str] = Field(default_factory=list)
+    context_window: int | None = Field(default=None, ge=1024)
+    max_output_tokens: int | None = Field(default=None, ge=1)
+
+    @model_validator(mode="after")
+    def validate_capacity(self):
+        if (
+            self.context_window is not None
+            and self.max_output_tokens is not None
+            and self.max_output_tokens >= self.context_window
+        ):
+            raise ValueError("输出上限必须小于上下文窗口，预留输入空间。")
+        return self
 
     @property
     def effort_ids(self) -> list[str]:
@@ -46,6 +65,12 @@ class ModelProfile(BaseModel):
             if self.reasoning_efforts == {}
             else self.reasoning_efforts,
             "reasoning": reasoning,
+            **({"context_window": self.context_window} if self.context_window else {}),
+            **(
+                {"max_output_tokens": self.max_output_tokens}
+                if self.max_output_tokens
+                else {}
+            ),
         }
 
 
@@ -91,7 +116,7 @@ class Settings(BaseSettings):
     sandbox_idle_seconds: int = Field(default=300, ge=1)
     max_active_runs: int = Field(default=4, ge=1)
     runtime_idle_seconds: int = Field(default=600, ge=1)
-    run_timeout: int = 1800
+    run_timeout: int = Field(default=1800, ge=1)
     web_dir: Path = ROOT / "apps/web/dist"
 
     def model_profiles(self) -> list[ModelProfile]:

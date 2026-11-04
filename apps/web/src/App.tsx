@@ -1,3 +1,4 @@
+import { McpLibrary } from "@/features/mcp/McpLibrary";
 import { requestNavigation } from "@/lib/unsavedChanges";
 import { BrandMark } from "@/components/brand-mark";
 import { initializeTheme } from "@/features/workspace/ThemeToggle";
@@ -24,7 +25,8 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import { Bot, BookOpen, PanelRight, PanelLeft, SquarePen } from "lucide-react";
+import { PanelRight, PanelLeft, SquarePen, Plug } from "lucide-react";
+import { EntityIcon } from "@/components/entity-icon";
 import { api } from "@/lib/api";
 import { setToken, watchSession } from "@/lib/session";
 import { Button } from "@/components/ui/button";
@@ -62,7 +64,7 @@ function Workspace() {
   const [settingsSection, setSettingsSection] =
     useState<SettingsSection>("general");
   const [page, setPage] = useState<
-    "chat" | "agents" | "context" | "settings" | "admin" | "skills"
+    "chat" | "agents" | "context" | "settings" | "admin" | "skills" | "mcp"
   >("chat");
   function activatePage(value: typeof page) {
     setPage(value);
@@ -75,6 +77,7 @@ function Workspace() {
       changeSelection?.();
     });
   }
+  const [skillDraftId, setSkillDraftId] = useState<string | null>(null);
   const [projectId, setProjectId] = useState<string | null>(null);
   const [error, setError] = useState("");
   const [showConversations, setShowConversations] = useState(false);
@@ -101,6 +104,48 @@ function Workspace() {
     useFiles.setState({ open: false, path: null, tabs: [] });
     useDetails.getState().reset();
   }, [id]);
+  useEffect(() => {
+    function draft(event: Event) {
+      const value = (event as CustomEvent<string>).detail;
+      requestNavigation(() => {
+        setSkillDraftId(value);
+        setPage("skills");
+        setShowConversations(false);
+        useDetails.getState().close();
+      });
+    }
+    function trial(event: Event) {
+      const value = (event as CustomEvent<string>).detail;
+      requestNavigation(() => {
+        setId(value);
+        setProjectId(null);
+        setPage("chat");
+        setShowConversations(false);
+        useChat.getState().reset();
+        useDetails.getState().close();
+        void query.invalidateQueries({ queryKey: ["conversations"] });
+      });
+    }
+    function creator() {
+      requestNavigation(() => {
+        setError("");
+        setId(null);
+        setProjectId(null);
+        setPage("chat");
+        setShowConversations(false);
+        useChat.getState().reset();
+        useDetails.getState().close();
+      });
+    }
+    window.addEventListener("orchmesh:skill-creator", creator);
+    window.addEventListener("orchmesh:skill-draft", draft);
+    window.addEventListener("orchmesh:skill-trial", trial);
+    return () => {
+      window.removeEventListener("orchmesh:skill-creator", creator);
+      window.removeEventListener("orchmesh:skill-draft", draft);
+      window.removeEventListener("orchmesh:skill-trial", trial);
+    };
+  }, [setId, query]);
   const currentConversation = conversations.data?.find((c) => c.id === id);
   const workspaceId = id
     ? (currentConversation?.directory_id ?? null)
@@ -112,6 +157,7 @@ function Workspace() {
     () =>
       watchSession(() => {
         setProjectId(null);
+        setSkillDraftId(null);
         setStarting(false);
         useChat.getState().reset();
         useDetails.getState().reset();
@@ -271,7 +317,7 @@ function Workspace() {
                 className="justify-start"
                 onClick={() => navigate("agents")}
               >
-                <Bot />
+                <EntityIcon kind="agent" />
                 智能体库
               </Button>
               <Button
@@ -280,8 +326,17 @@ function Workspace() {
                 className="justify-start"
                 onClick={() => navigate("skills")}
               >
-                <BookOpen />
+                <EntityIcon kind="skill" />
                 技能库
+              </Button>
+              <Button
+                variant={page === "mcp" ? "selected" : "ghost"}
+                aria-current={page === "mcp" ? "page" : undefined}
+                className="justify-start"
+                onClick={() => navigate("mcp")}
+              >
+                <EntityIcon kind="tool" icon={Plug} />
+                MCP
               </Button>
               <Button
                 variant={page === "context" ? "selected" : "ghost"}
@@ -289,7 +344,7 @@ function Workspace() {
                 className="justify-start"
                 onClick={() => navigate("context")}
               >
-                <BookOpen />
+                <EntityIcon kind="knowledge" />
                 知识与记忆
               </Button>
             </nav>
@@ -355,18 +410,20 @@ function Workspace() {
               <span className="min-w-0 flex-1 truncate">
                 {page === "skills"
                   ? "技能库"
-                  : page === "admin"
-                    ? "管理后台"
-                    : page === "settings"
-                      ? "设置"
-                      : page === "agents"
-                        ? "智能体库"
-                        : page === "context"
-                          ? "知识与记忆"
-                          : id
-                            ? (conversations.data?.find((c) => c.id === id)
-                                ?.title ?? "新对话")
-                            : "工作空间"}
+                  : page === "mcp"
+                    ? "MCP"
+                    : page === "admin"
+                      ? "管理后台"
+                      : page === "settings"
+                        ? "设置"
+                        : page === "agents"
+                          ? "智能体库"
+                          : page === "context"
+                            ? "知识与记忆"
+                            : id
+                              ? (conversations.data?.find((c) => c.id === id)
+                                  ?.title ?? "新对话")
+                              : "工作空间"}
               </span>
               {page === "chat" && currentConversation?.archived && (
                 <Button
@@ -430,7 +487,13 @@ function Workspace() {
                 }}
               />
             )}
-            {page === "skills" && <SkillLibrary />}
+            {page === "skills" && (
+              <SkillLibrary
+                key={skillDraftId ?? "catalog"}
+                initialDraftId={skillDraftId}
+              />
+            )}
+            {page === "mcp" && <McpLibrary />}
             {page === "context" && <ContextLibrary />}
             {page === "settings" && (
               <PersonalSettings

@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Cpu, Plus, Pencil, CheckCircle2 } from "lucide-react";
+import { Plus, Pencil, CheckCircle2 } from "lucide-react";
+import { EntityIcon } from "@/components/entity-icon";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -49,7 +50,10 @@ export function ModelSettings() {
       <div className="platform-page-inner flex max-w-4xl flex-col gap-4">
         <div className="flex items-start justify-between gap-4">
           <div>
-            <h1 className="text-xl font-semibold">模型设置</h1>
+            <h1 className="flex items-center gap-2 text-xl font-semibold">
+              <EntityIcon kind="model" />
+              模型设置
+            </h1>
             <p className="mt-2 text-sm text-muted-foreground">
               添加模型后，即可在对话输入框中切换。
             </p>
@@ -94,7 +98,7 @@ export function ModelSettings() {
           <Card key={model.key} className="model-settings-card">
             <CardHeader>
               <CardTitle className="flex items-center gap-2">
-                <Cpu className="size-4" />
+                <EntityIcon kind="model" />
                 {model.name}
                 {catalog.data.default === model.key && (
                   <span className="text-xs font-normal text-muted-foreground">

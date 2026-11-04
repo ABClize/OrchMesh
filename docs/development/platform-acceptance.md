@@ -1,5 +1,7 @@
 # Agent platform migration acceptance
 
+Runtime protection follow-up (2026-11-04): the selected official timeout/context/spill/file-observation/repeat policies are now composed, with platform cancellation and bounded local execution cleanup. Full checks passed (203 backend, 298 frontend); labeled real-model SSH and browser evidence, exclusions and limits are recorded in [runtime safeguards](runtime-safeguards.md). This does not expand the original deployment-readiness claim.
+
 Updated: 2026-10-27. Core migration is implemented and running locally on port 8000. No commit, push, or release was performed. This report separates the implemented migration from the broader product design and public-release readiness.
 
 ## Implementation and reuse

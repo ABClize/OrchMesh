@@ -1,6 +1,8 @@
 import { create } from "zustand";
 
 export type DetailsTab = "process" | "prompt" | "waterfall" | "relations";
+export type DetailsChart = "waterfall" | "relations";
+export type ChartScope = "request" | "conversation";
 export type DetailsTarget = {
   conversationId: string;
   taskId?: string;

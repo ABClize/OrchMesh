@@ -9,6 +9,7 @@ import * as ToolBash from "@deepseek-ai/dsh-tool-bash";
 import * as ToolFs from "@deepseek-ai/dsh-tool-fs";
 import * as Search from "@deepseek-ai/dsh-tool-fs-search";
 import * as Present from "@deepseek-ai/dsh-tool-present";
+import * as FileObservation from "@deepseek-ai/dsh-fs-observation-policy";
 export async function mountRemote(ctx, remote, { execution = false } = {}) {
   await ctx.plugin(SandboxPolicyService, {
     mode: "workspace-write",
@@ -23,6 +24,7 @@ export async function mountRemote(ctx, remote, { execution = false } = {}) {
     leaseMs: 5000,
   });
   await ctx.plugin(SshFileSystem);
+  await ctx.plugin(FileObservation);
   // Skill catalogs/loading need the official working-directory dependency,
   // but preparing their filesystem must not grant model execution tools.
   if (!execution) return;
@@ -30,6 +32,12 @@ export async function mountRemote(ctx, remote, { execution = false } = {}) {
     await ctx.plugin(plugin);
   await ctx.plugin(Bash, { cwd: "/workspace" });
   await ctx.plugin(ShellEnvRegistry);
-  for (const plugin of [ToolBash, ToolFs, Present]) await ctx.plugin(plugin);
+  // Task workers are disposable; uncollected in-process jobs cannot outlive
+  // them. Keep background promotion off until Task-owned job collection exists.
+  await ctx.plugin(ToolBash, {
+    enableRunInBackground: false,
+    promoteOnTimeout: false,
+  });
+  for (const plugin of [ToolFs, Present]) await ctx.plugin(plugin);
   await ctx.plugin(Search, { sampleOverCapGlobResults: false });
 }

@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { LoadingNotice } from "@/components/loading-notice";
 import { Search, Trash2 } from "lucide-react";
+import { EntityIcon } from "@/components/entity-icon";
 import {
   Dialog,
   DialogContent,
@@ -92,8 +93,14 @@ export function ContextLibrary() {
         <Tabs value={tab} onValueChange={setTab}>
           <div className="agent-library-toolbar">
             <TabsList aria-label="资料类型">
-              <TabsTrigger value="knowledge">知识库</TabsTrigger>
-              <TabsTrigger value="memory">个人记忆</TabsTrigger>
+              <TabsTrigger value="knowledge">
+                <EntityIcon kind="knowledge" />
+                知识库
+              </TabsTrigger>
+              <TabsTrigger value="memory">
+                <EntityIcon kind="memory" />
+                个人记忆
+              </TabsTrigger>
             </TabsList>
             <div className="agent-library-search">
               <Search aria-hidden="true" />
@@ -194,7 +201,12 @@ export function ContextLibrary() {
                 .map((row) => (
                   <Card key={row.id}>
                     <CardHeader>
-                      <CardTitle>{row.title || "个人记忆"}</CardTitle>
+                      <CardTitle className="flex items-center gap-2">
+                        <EntityIcon kind={kind} />
+                        <span className="min-w-0 break-words">
+                          {row.title || "个人记忆"}
+                        </span>
+                      </CardTitle>
                       <CardDescription>
                         {row.enabled ? "启用" : "已停用"}
                       </CardDescription>

@@ -1,3 +1,4 @@
+import { mountMcp } from "./task-mcp.mjs";
 import WorkingDirectory from "@deepseek-ai/dsh-working-directory";
 import Skills from "@deepseek-ai/dsh-skill";
 import * as ToolSkill from "@deepseek-ai/dsh-tool-skill";
@@ -19,8 +20,10 @@ import * as Checkpoint from "@deepseek-ai/dsh-session-checkpoint-policy";
 import Loader from "@deepseek-ai/cordis-plugin-loader";
 import Group from "@deepseek-ai/cordis-plugin-group";
 import Presets from "@deepseek-ai/dsh-agent-preset-registry";
-import { UserQuestionService } from "@deepseek-ai/dsh-user-questions";
-import * as Ask from "@deepseek-ai/dsh-tool-ask-user";
+import {
+  mountTaskQuestions,
+  QUESTION_TIMEOUT_SECONDS,
+} from "./task-questions.mjs";
 import { createInterface } from "node:readline";
 import Web from "@deepseek-ai/dsh-web";
 import * as ToolWeb from "@deepseek-ai/dsh-tool-web";
@@ -28,7 +31,13 @@ import * as FetchHttp from "@deepseek-ai/dsh-web-fetch-http";
 import * as SearchDeepSeek from "@deepseek-ai/dsh-web-search-deepseek";
 import { modelRoute } from "./model-route.mjs";
 import { mountRemote } from "./task-remote.mjs";
-import { openTaskAgent, driveTaskSession } from "./task-session.mjs";
+import {
+  openTaskAgent,
+  driveTaskSession,
+  readRawSession,
+} from "./task-session.mjs";
+import { mountTaskPolicies, installTaskToolBudgets } from "./task-policies.mjs";
+import { mountTaskOutput } from "./task-output.mjs";
 const lines = createInterface({ input: process.stdin });
 const pending = new Map();
 let configure;
@@ -63,9 +72,20 @@ const ctx = new Context();
 let agent;
 let phase = "completed";
 const heartbeat = setInterval(() => {}, 1000);
-function request(name, args, callId) {
+function request(name, args, callId, signal) {
   return new Promise((resolve, reject) => {
-    pending.set(callId, { resolve, reject });
+    const abort = () => {
+      pending.delete(callId);
+      emit({ type: "tool_cancel", id: callId });
+      reject(signal.reason);
+    };
+    if (signal?.aborted) return abort();
+    signal?.addEventListener("abort", abort, { once: true });
+    const settle = (action) => (value) => {
+      signal?.removeEventListener("abort", abort);
+      action(value);
+    };
+    pending.set(callId, { resolve: settle(resolve), reject: settle(reject) });
     emit({ type: "tool", name, args, id: callId });
   });
 }
@@ -103,29 +123,16 @@ try {
   }
   await ctx.plugin(WorkingDirectory, { defaultDirectory: "/workspace" });
   await ctx.plugin(ToolSkill);
+  await mountMcp(ctx, config.mcps);
   await ctx.plugin(Retry);
-  await ctx.plugin(UserQuestionService);
-  await ctx.plugin(Ask, { mode: "timed", timeout: 1 });
-  ctx.on(
-    "user-questions/request",
-    async (question) => {
-      const callId = question.wait.callId;
-      const result = await Promise.race([
-        request("user_question", { questions: question.questions }, callId),
-        new Promise((_, reject) =>
-          question.signal?.addEventListener(
-            "abort",
-            () => reject(question.signal.reason),
-            { once: true },
-          ),
-        ),
-      ]);
-      return result;
-    },
-    { global: true },
-  );
+  const questionPolicy = await mountTaskQuestions(ctx, request);
   process.env.ORCHMESH_TASK_MODEL_KEY = config.key;
   await ctx.plugin(PiAI, { providers: modelRoute(config.model) });
+  await mountTaskPolicies(ctx, config.model);
+  const outputStore = await mountTaskOutput(
+    ctx,
+    config.outputRoot ?? config.root + "/tool-outputs",
+  );
   if (config.web) {
     await ctx.plugin(Web);
     await ctx.plugin(FetchHttp);
@@ -152,12 +159,22 @@ try {
     ctx.tools.register(
       defineTool({
         ...spec,
+        // Durable task waiting has its own DBOS lifecycle; ordinary platform
+        // operations need an enforced deadline and cooperative cancellation.
+        ...(spec.name === "wait_for_tasks"
+          ? {}
+          : { timeoutMs: spec.timeoutMs ?? 60000 }),
         output: {
           schema: { type: "string" },
           render: (_a, v) => [{ type: "text", text: v }],
         },
         async execute(args, exec) {
-          const result = await request(spec.name, args, exec.callId);
+          const result = await request(
+            spec.name,
+            args,
+            exec.callId,
+            exec.signal,
+          );
           if (spec.name === "request_execution") {
             phase = "execution";
             exec.concludeTurn();
@@ -194,16 +211,31 @@ try {
   const setup = async (c) => {
     await ctx.agentPresets.mount(c, config.version);
     installModelSelection(c, { current: options, assembled: undefined });
+    installTaskToolBudgets(c);
+    questionPolicy.install(c);
   };
   agent = (await openTaskAgent(ctx, config, { agentOptions: options, setup }))
     .agent;
+  outputStore.attach(
+    agent.session,
+    await readRawSession(ctx.sessionPersistence, agent.session.id),
+  );
   const startSeq = config.startSeq ?? agent.session.seq;
   await new Promise((resolve, reject) => {
     const id = "scope:" + config.task;
     pending.set(id, { resolve, reject });
     emit({ type: "scope", id, sessionId: agent.session.id, startSeq });
   });
-  const result = await driveTaskSession(ctx, agent, config, startSeq);
+  const result = await driveTaskSession(
+    ctx,
+    agent,
+    {
+      ...config,
+      questionTimeoutSeconds: QUESTION_TIMEOUT_SECONDS,
+      onQuestionTimeout: () => questionPolicy.expire(agent),
+    },
+    startSeq,
+  );
   if (phase === "execution" && result.phase === "completed")
     result.phase = phase;
   emit({

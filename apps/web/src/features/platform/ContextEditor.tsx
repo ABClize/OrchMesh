@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { EntityIcon } from "@/components/entity-icon";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -66,7 +67,8 @@ export function ContextEditor({
       >
         <DialogContent className="max-h-[85vh] overflow-y-auto">
           <DialogHeader>
-            <DialogTitle>
+            <DialogTitle className="flex items-center gap-2">
+              <EntityIcon kind={kind} />
               {row ? "编辑" : "添加"}
               {kind === "memory" ? "记忆" : "资料"}
             </DialogTitle>

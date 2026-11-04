@@ -29,8 +29,15 @@ check:
 	node --check apps/runtime/model-route.mjs
 	node --check apps/runtime/model-probe.mjs
 	node --check apps/runtime/task-worker.mjs
+	node --check apps/runtime/task-policies.mjs
+	node --check apps/runtime/task-output.mjs
+	node --check apps/runtime/task-questions.mjs
+	node --check apps/runtime/task-mcp.mjs
+	node --check apps/runtime/mcp-sse.mjs
+	node --check apps/runtime/mcp-probe.mjs
 	node --check apps/runtime/task-session.mjs
 	node --check apps/runtime/session-info.mjs
+	node --check apps/runtime/model-observation.mjs
 	node --check apps/runtime/task-remote.mjs
 	node --check apps/runtime/export-history.mjs
 	node --check apps/runtime/observe-session.mjs

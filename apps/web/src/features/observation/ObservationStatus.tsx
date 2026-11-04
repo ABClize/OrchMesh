@@ -5,8 +5,8 @@ import {
   CircleAlert,
   Pause,
   MessageCircle,
-  Workflow,
 } from "lucide-react";
+import { EntityIcon } from "@/components/entity-icon";
 import { ThinkingLoader } from "@/components/ui/thinking-loader";
 import { activityLabel } from "./model";
 
@@ -23,6 +23,7 @@ export function leadingActivity(counts: Record<string, number>) {
     [
       "failed",
       "waiting_user",
+      "waiting_message",
       "executing",
       "running",
       "waiting_dependency",
@@ -76,12 +77,13 @@ export function AgentIdentity({
   root?: boolean;
 }) {
   return (
-    <span className="observation-avatar" data-root={root} aria-hidden="true">
-      {root ? (
-        <Workflow size={20} />
-      ) : (
-        name.trim().slice(0, 1).toUpperCase() || "A"
-      )}
+    <span
+      className="observation-avatar"
+      data-root={root}
+      aria-hidden="true"
+      title={name}
+    >
+      <EntityIcon kind="agent" size={20} />
     </span>
   );
 }

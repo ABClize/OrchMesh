@@ -1,25 +1,28 @@
+import { SkillDraftCard, savedSkill } from "@/features/skills/SkillDraftCard";
 import { Delivery } from "../workspace/Delivery";
 import type { ToolCallMessagePartComponent } from "@assistant-ui/react";
-import { Terminal, FileText, Wrench } from "lucide-react";
+import { ToolIcon } from "@/components/entity-icon";
 import { ToolCallCard } from "@/components/ui/tool-call-card-clean";
 import { ToolFallback } from "@/components/assistant-ui/elements/tool-fallback.aui";
 import { toolLabel } from "@/lib/toolLabels";
-import { ToolDetailsAction } from "./ToolDetailsAction";
+import { ChatQuestionTool } from "./ChatQuestions";
 
 export const AffectTool: ToolCallMessagePartComponent = (props) => {
   const { toolName, argsText, result, status, isError } = props;
   // Preserve the original renderer for interruption/approval states that the
   // three-state AffectUI card cannot represent faithfully.
-  const Icon =
-    toolName === "bash"
-      ? Terminal
-      : /read|write|edit/.test(toolName)
-        ? FileText
-        : Wrench;
   return (
     <div className="flex items-start gap-1">
       <div className="min-w-0 flex-1">
-        {props.toolName === "present_files" || props.toolName === "present" ? (
+        {toolName === "ask_user_question" ? (
+          <ChatQuestionTool {...props} />
+        ) : toolName === "save_skill_draft" &&
+          !isError &&
+          status.type === "complete" &&
+          savedSkill(result) ? (
+          <SkillDraftCard {...props} />
+        ) : props.toolName === "present_files" ||
+          props.toolName === "present" ? (
           <Delivery {...props} />
         ) : status.type === "requires-action" ||
           status.type === "incomplete" ? (
@@ -27,7 +30,7 @@ export const AffectTool: ToolCallMessagePartComponent = (props) => {
         ) : (
           <ToolCallCard
             name={toolLabel(toolName)}
-            icon={<Icon />}
+            icon={<ToolIcon name={toolName} />}
             args={argsText}
             result={result}
             status={
@@ -48,7 +51,6 @@ export const AffectTool: ToolCallMessagePartComponent = (props) => {
           />
         )}
       </div>
-      <ToolDetailsAction toolCallId={props.toolCallId} />
     </div>
   );
 };

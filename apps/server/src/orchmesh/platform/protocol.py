@@ -35,6 +35,7 @@ from sqlalchemy import delete, select
 
 from ..security import create_access_token
 from ..storage import Task, TaskWait
+from .engine import SETTLED
 
 
 class Identity(ProtocolUser):
@@ -168,12 +169,13 @@ class Protocol:
             "failed": TaskState.TASK_STATE_FAILED,
             "stopped": TaskState.TASK_STATE_CANCELED,
             "waiting": TaskState.TASK_STATE_INPUT_REQUIRED,
+            "waiting_message": TaskState.TASK_STATE_INPUT_REQUIRED,
         }.get(task.status, TaskState.TASK_STATE_WORKING)
         context = ServerCallContext(user=Identity(task.owner_id))
         value = ProtocolTask(
             id=task.a2a_id, context_id=task.a2a_context, status=TaskStatus(state=state)
         )
-        if task.status == "completed":
+        if task.status in ("completed", "waiting_message"):
             # Publish final assistant text only; histories remain in DSH logs.
             final = next(
                 (
@@ -313,7 +315,7 @@ class Protocol:
         await self.attach_waits(parent, identifiers, mode)
         identifiers = list(dict.fromkeys(identifiers))
         states = await self.statuses(parent, identifiers)
-        terminal = {"completed", "failed", "stopped"}
+        terminal = set(SETTLED)
         if mode == "any":
             if not any(s["status"] in terminal for s in states):
                 handles = [await DBOS.retrieve_workflow_async(i) for i in identifiers]
@@ -334,7 +336,7 @@ class Protocol:
 
     async def read_result(self, parent, identifier):
         state = (await self.statuses(parent, [identifier]))[0]
-        if state["status"] not in ("completed", "failed", "stopped"):
+        if state["status"] not in SETTLED:
             return state
         return await self.result(identifier, parent.owner_id)
 

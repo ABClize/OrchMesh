@@ -1,5 +1,7 @@
 "use client";
 
+import { CapabilityTriggers } from "@/features/chat/CapabilityPicker";
+
 import {
   ComposerAddAttachment,
   ComposerAttachments,
@@ -98,6 +100,7 @@ export type ThreadComponents = {
   AssistantMessage?: ComponentType | undefined;
   /** Renders inside each assistant message's scope, alongside its existing actions. */
   AssistantMessageFooter?: ComponentType | undefined;
+  AssistantMessageIndicator?: ComponentType | undefined;
   Welcome?: ComponentType | undefined;
   ToolFallback?: ToolCallMessagePartComponent | undefined;
   ToolGroup?:
@@ -140,6 +143,7 @@ export type ThreadProps = {
   readOnly?: boolean;
   composerHeader?: ReactNode;
   composerActions?: ReactNode;
+  messagesFooter?: ReactNode;
 };
 
 const EMPTY_COMPONENTS: ThreadComponents = {};
@@ -187,6 +191,7 @@ export const Thread: FC<ThreadProps> = ({
   readOnly = false,
   composerHeader,
   composerActions,
+  messagesFooter,
 }) => {
   const isEmpty = useAuiState(isNewChatView);
 
@@ -198,6 +203,7 @@ export const Thread: FC<ThreadProps> = ({
         readOnly={readOnly}
         composerHeader={composerHeader}
         composerActions={composerActions}
+        messagesFooter={messagesFooter}
       />
     </ThreadComponentsContext.Provider>
   );
@@ -209,7 +215,15 @@ const ThreadRoot: FC<{
   readOnly: boolean;
   composerHeader?: ReactNode;
   composerActions?: ReactNode;
-}> = ({ isEmpty, autoFocus, readOnly, composerHeader, composerActions }) => {
+  messagesFooter?: ReactNode;
+}> = ({
+  isEmpty,
+  autoFocus,
+  readOnly,
+  composerHeader,
+  composerActions,
+  messagesFooter,
+}) => {
   const { Welcome = ThreadWelcome } = useContext(ThreadComponentsContext);
 
   return (
@@ -249,6 +263,7 @@ const ThreadRoot: FC<{
             <ThreadPrimitive.Messages>
               {() => <ThreadMessage />}
             </ThreadPrimitive.Messages>
+            {messagesFooter}
           </div>
 
           <ThreadPrimitive.ViewportFooter
@@ -531,27 +546,32 @@ const Composer: FC<{
   actions?: ReactNode;
   header?: ReactNode;
 }> = ({ autoFocus, actions, header }) => {
+  const inputRef = useRef<HTMLTextAreaElement>(null);
   return (
-    <ComposerPrimitive.Root className="aui-composer-root relative flex w-full flex-col">
-      <ComposerPrimitive.AttachmentDropzone asChild>
-        <div
-          data-slot="aui_composer-shell"
-          className="border-foreground/10 focus-within:border-foreground/25 data-[dragging=true]:border-ring flex w-full cursor-text flex-col gap-2 rounded-(--composer-radius) border bg-(--composer-bg) p-(--composer-padding) transition-[border-color] data-[dragging=true]:border-dashed data-[dragging=true]:bg-[color-mix(in_oklab,var(--color-accent)_50%,var(--color-background))]"
-        >
-          {header}
-          <ComposerAttachments />
-          <ComposerPrimitive.Input
-            placeholder="描述任务，让助手开始工作…"
-            className="aui-composer-input caret-primary placeholder:text-muted-foreground max-h-48 min-h-16 w-full resize-none bg-transparent px-2.5 py-1 text-base leading-6 outline-none"
-            rows={1}
-            autoFocus={autoFocus}
-            enterKeyHint="send"
-            aria-label="消息内容"
-          />
-          <ComposerAction actions={actions} />
-        </div>
-      </ComposerPrimitive.AttachmentDropzone>
-    </ComposerPrimitive.Root>
+    <ComposerPrimitive.TriggerPopoverRoot>
+      <ComposerPrimitive.Root className="aui-composer-root relative flex w-full flex-col">
+        <CapabilityTriggers />
+        <ComposerPrimitive.AttachmentDropzone asChild>
+          <div
+            data-slot="aui_composer-shell"
+            className="border-foreground/10 focus-within:border-foreground/25 data-[dragging=true]:border-ring flex w-full cursor-text flex-col gap-2 rounded-(--composer-radius) border bg-(--composer-bg) p-(--composer-padding) transition-[border-color] data-[dragging=true]:border-dashed data-[dragging=true]:bg-[color-mix(in_oklab,var(--color-accent)_50%,var(--color-background))]"
+          >
+            {header}
+            <ComposerAttachments />
+            <ComposerPrimitive.Input
+              ref={inputRef}
+              placeholder="描述任务，让助手开始工作…"
+              className="aui-composer-input caret-primary placeholder:text-muted-foreground max-h-48 min-h-16 w-full resize-none bg-transparent px-2.5 py-1 text-base leading-6 outline-none"
+              rows={1}
+              autoFocus={autoFocus}
+              enterKeyHint="send"
+              aria-label="消息内容"
+            />
+            <ComposerAction actions={actions} />
+          </div>
+        </ComposerPrimitive.AttachmentDropzone>
+      </ComposerPrimitive.Root>
+    </ComposerPrimitive.TriggerPopoverRoot>
   );
 };
 
@@ -686,6 +706,7 @@ const AssistantMessage: FC = () => {
     ReasoningGroup,
     TaskGroup: TaskGroupComponent,
     AssistantMessageFooter,
+    AssistantMessageIndicator,
   } = useContext(ThreadComponentsContext);
   const groupBy = TaskGroupComponent ? taskAwareGroupBy : messageGroupBy;
 
@@ -765,7 +786,9 @@ const AssistantMessage: FC = () => {
                   </div>
                 );
               case "indicator":
-                return (
+                return AssistantMessageIndicator ? (
+                  <AssistantMessageIndicator />
+                ) : (
                   <ThinkingLoader
                     phases={["正在处理"]}
                     phase={0}

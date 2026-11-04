@@ -1,11 +1,8 @@
 import { buildForest } from "@/components/agent-tree/forest";
 import { activityLabel, isActive, type Call } from "./model";
-import {
-  collaborationOperation,
-  executionSpans,
-  type ExecutionSpan,
-} from "./traceModel";
+import { collaborationOperation, type ExecutionSpan } from "./traceModel";
 import type { TraceHistory } from "./useTraceHistory";
+import { ganttRecords } from "./ganttRecords";
 export type CollaborationSpan = ExecutionSpan & {
   taskId: string;
   record?: ExecutionSpan;
@@ -50,16 +47,7 @@ export function collaborationSpans(
       });
       if (expanded.has(call.id)) {
         const history = histories[call.id];
-        const records = executionSpans(history?.events ?? []);
-        const visibleRecords = records.filter(
-          (span) =>
-            span.kind === "tool" ||
-            span.events.some(
-              (event) =>
-                event.type === "llm/retry" ||
-                event.type === "llm/retry-started",
-            ),
-        );
+        const visibleRecords = ganttRecords(history?.events ?? []);
         for (const record of visibleRecords) {
           const waiting = ["wait_for_tasks", "user_question"].includes(
             record.name,
@@ -73,7 +61,12 @@ export function collaborationSpans(
             depth: depth + 1,
             state:
               !active && record.state === "open" ? "incomplete" : record.state,
-            label: open && waiting ? "等待中" : undefined,
+            label:
+              !active && record.state === "open"
+                ? "结束时间未记录"
+                : open && waiting
+                  ? "等待中"
+                  : record.label,
             running: open && !waiting && call.activity === "executing",
             name:
               record.name === "wait_for_tasks"
@@ -89,7 +82,7 @@ export function collaborationSpans(
             : history.available === false
               ? "暂无可读取的执行记录"
               : !visibleRecords.length
-                ? "本次没有工具调用或重试记录"
+                ? "本次没有可显示的执行记录"
                 : null;
         if (notice)
           spans.push({

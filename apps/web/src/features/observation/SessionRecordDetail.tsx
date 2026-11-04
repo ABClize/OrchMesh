@@ -1,6 +1,8 @@
 import { Button } from "@/components/ui/button";
 import { MarkdownContent } from "@/components/markdown-content";
 import { record } from "./model";
+import type { ExecutionSpan } from "./traceModel";
+import { ModelTiming } from "./ModelTiming";
 import {
   contentText,
   recordSummary,
@@ -44,7 +46,7 @@ export function SessionRecordDetail({
   onSelectTask,
   availableTaskIds,
 }: {
-  item: SessionRecord;
+  item: SessionRecord | ExecutionSpan;
   hasMore: boolean;
   onSelectTask: (id: string) => void;
   availableTaskIds: ReadonlySet<string>;
@@ -61,8 +63,16 @@ export function SessionRecordDetail({
   const args = call ? toolArguments(call.data.arguments) : {};
   const summary = recordSummary(item);
   const relatedTasks = recordTaskIds(item);
+  const assistantContent = (
+    <div className="session-markdown">
+      <MarkdownContent
+        text={contentText(message?.content) || "没有可显示的文本内容。"}
+      />
+    </div>
+  );
   return (
     <section className="session-record-detail" aria-label="所选记录详情">
+      {item.kind === "model" && <ModelTiming item={item} />}
       {call && Object.keys(args).length > 0 && (
         <section>
           <h4>arguments</h4>
@@ -91,11 +101,16 @@ export function SessionRecordDetail({
       {message && (
         <section>
           {messageEvent?.type === "assistant/message" ? (
-            <div className="session-markdown">
-              <MarkdownContent
-                text={contentText(message.content) || "没有可显示的文本内容。"}
-              />
-            </div>
+            item.kind === "model" ? (
+              <details>
+                <summary className="cursor-pointer text-xs text-muted-foreground">
+                  assistant/message
+                </summary>
+                {assistantContent}
+              </details>
+            ) : (
+              assistantContent
+            )
           ) : (
             <pre className="session-readable-text">
               {contentText(message.content) || "没有可显示的文本内容。"}

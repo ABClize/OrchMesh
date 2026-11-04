@@ -47,7 +47,7 @@ export function SessionContext({
       className="session-previous-records"
     >
       <TraceCollapsibleTrigger>之前的记录</TraceCollapsibleTrigger>
-      <TraceCollapsibleContent>
+      <TraceCollapsibleContent variant="plain" className="pt-3">
         {history.contextError && (
           <Alert variant="destructive">
             <AlertDescription>{history.contextError}</AlertDescription>

@@ -141,6 +141,11 @@ async def test_publication_state_compares_effective_resources_and_contains_bad_d
         await client.put(f"/api/context/knowledge/{knowledge}", json=resource)
         assert (await state())["has_unpublished_changes"] is False
 
+        from orchmesh.storage import SkillPublication
+
+        async with app.state.db.sessions.begin() as session:
+            for revision in ("proof-v1", "proof-v2"):
+                session.add(SkillPublication(skill_id="proof-skill", revision=revision))
         # Library updates do not change the pinned binding used by this draft.
         async with app.state.db.sessions.begin() as session:
             skill = await session.get(Skill, "proof-skill")

@@ -2,6 +2,7 @@
 import { Context } from "@deepseek-ai/cordis";
 import * as Jsonl from "@deepseek-ai/dsh-session-persistence-jsonl";
 import { readSessionInfo } from "./task-session.mjs";
+import { modelObservation } from "./model-observation.mjs";
 
 const ctx = new Context();
 try {
@@ -13,11 +14,12 @@ try {
     if (value !== undefined && (!Number.isSafeInteger(value) || value < 0))
       throw new Error("Invalid Session range");
   await ctx.plugin(Jsonl, { root, compression: "none" }).await();
-  process.stdout.write(
-    JSON.stringify(
-      await readSessionInfo(ctx.sessionPersistence, id, { offset, length }),
-    ),
-  );
+  const info = await readSessionInfo(ctx.sessionPersistence, id, {
+    offset,
+    length,
+  });
+  if (info.events) info.events = info.events.map(modelObservation);
+  process.stdout.write(JSON.stringify(info));
 } catch {
   // SDK diagnostics can contain private messages and host paths.
   process.stderr.write("Native Session read failed\n");

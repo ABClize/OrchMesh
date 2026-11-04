@@ -1,13 +1,7 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import {
-  Brain,
-  Check,
-  ChevronDown,
-  Cpu,
-  LoaderCircle,
-  Zap,
-} from "lucide-react";
+import { Check, ChevronDown, LoaderCircle, Zap } from "lucide-react";
+import { EntityIcon } from "@/components/entity-icon";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -131,7 +125,7 @@ export function ReasoningSettings({
             aria-label="选择模型"
             disabled={running || change.isPending}
           >
-            <Cpu data-icon="inline-start" />
+            <EntityIcon kind="model" data-icon="inline-start" />
             <span>
               {selected?.name ??
                 (info.isError
@@ -161,7 +155,7 @@ export function ReasoningSettings({
                   change.mutate({ model_id: model.id });
                 }}
               >
-                <Cpu />
+                <EntityIcon kind="model" />
                 <span className="flex-1">{model.name}</span>
                 {selected?.id === model.id && <Check />}
               </DropdownMenuItem>
@@ -220,7 +214,7 @@ export function ReasoningSettings({
             ) : value === "off" ? (
               <Zap />
             ) : (
-              <Brain />
+              <EntityIcon kind="reasoning" />
             )}
             <span>{labels[value] ?? value}</span>
             <ChevronDown />

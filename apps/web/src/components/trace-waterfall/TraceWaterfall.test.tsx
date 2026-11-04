@@ -44,6 +44,48 @@ const spans: TraceSpan[] = [
     state: "open",
   },
 ];
+it("splits recorded model time and renders unfinished output as a start marker", () => {
+  const { container } = render(
+    <TraceWaterfall
+      spans={[
+        {
+          id: "done",
+          parentId: null,
+          name: "Model",
+          kind: "model",
+          start: 100,
+          end: 500,
+          firstTokenTime: 200,
+          state: "complete",
+        },
+        {
+          id: "live",
+          parentId: null,
+          name: "Pending",
+          kind: "model",
+          start: 600,
+          end: null,
+          state: "open",
+        },
+      ]}
+      live
+      running
+    />,
+  );
+  expect(container.querySelector<HTMLElement>(".trace-ttft")?.style.width).toBe(
+    "25%",
+  );
+  const modelTitle = screen
+    .getByRole("button", { name: /^Model ·/ })
+    .getAttribute("title");
+  expect(modelTitle).toContain("TTFT（等待首个 token）：100 ms");
+  expect(modelTitle).toContain("decoding（生成内容）：300 ms");
+  const marker = container.querySelector<HTMLElement>(
+    '[data-kind="model"][data-state="open"] .trace-bar',
+  );
+  expect(marker?.dataset.marker).toBe("true");
+  expect(marker?.style.width).toBe("0%");
+});
 it("preserves collapse across streamed arrivals and selects original data", () => {
   const props = {
     live: false,
@@ -148,7 +190,11 @@ it("classifies source records without inferring types from translated labels", (
     end: 1200,
     state: "complete",
   };
-  expect(traceCategory({ ...base, kind: "agent" })).toBe("task");
+  expect(traceCategory({ ...base, kind: "agent" })).toBe("agent");
+  expect(traceCategory({ ...base, kind: "tool", name: "skill" })).toBe("skill");
+  expect(
+    traceCategory({ ...base, kind: "tool", name: "search_knowledge" }),
+  ).toBe("knowledge");
   expect(traceCategory({ ...base, kind: "turn" })).toBe("structure");
   expect(traceCategory({ ...base, kind: "step" })).toBe("structure");
   expect(
@@ -205,7 +251,7 @@ it("explains only present categories and keeps their selection identities unchan
     within(legend)
       .getAllByRole("listitem")
       .map((item) => item.textContent),
-  ).toEqual(["任务", "工具", "委派", "其他记录"]);
+  ).toEqual(["智能体", "工具", "委派", "其他记录"]);
   expect(within(legend).queryByText("模型")).toBeNull();
   const target = screen.getByRole("button", { name: "查看记录：显示委派名称" });
   expect(target.closest("[data-category]")?.getAttribute("data-category")).toBe(

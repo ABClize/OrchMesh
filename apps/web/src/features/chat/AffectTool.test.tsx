@@ -19,11 +19,6 @@ vi.mock("@/components/assistant-ui/elements/tool-fallback.aui", () => ({
   )),
 }));
 vi.mock("../workspace/Delivery", () => ({ Delivery: () => <div>文件</div> }));
-vi.mock("./ToolDetailsAction", () => ({
-  ToolDetailsAction: ({ toolCallId }: { toolCallId: string }) => (
-    <span>详情 {toolCallId}</span>
-  ),
-}));
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();

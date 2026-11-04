@@ -3,7 +3,8 @@ import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { platformRequest } from "@/lib/platform";
 import { Button } from "@/components/ui/button";
-import { Plus, Search, Bot } from "lucide-react";
+import { Plus, Search } from "lucide-react";
+import { EntityIcon } from "@/components/entity-icon";
 import { Input } from "@/components/ui/input";
 import { LoadingNotice } from "@/components/loading-notice";
 import { AgentCard } from "./AgentCard";
@@ -67,7 +68,10 @@ export function Library({
           <div className="flex flex-col gap-5">
             <header className="flex flex-wrap items-start justify-between gap-3">
               <div>
-                <h1 className="text-xl font-medium">智能体库</h1>
+                <h1 className="flex items-center gap-2 text-xl font-medium">
+                  <EntityIcon kind="agent" />
+                  智能体库
+                </h1>
                 <p className="mt-2 text-sm text-muted-foreground">
                   选择一个智能体开始对话，或创建自己的智能体。
                 </p>
@@ -169,7 +173,7 @@ export function Library({
                       </div>
                       {!request.data.some(matchesSearch) && (
                         <div className="agent-library-empty">
-                          <Bot aria-hidden="true" />
+                          <EntityIcon kind="agent" />
                           <p>
                             {search.trim()
                               ? "没有找到匹配的智能体"

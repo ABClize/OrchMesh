@@ -94,10 +94,10 @@
   --muted-foreground: #676767;
   --accent: #ebebeb;
   --accent-foreground: var(--foreground);
-  --destructive: oklch(0.577 0.245 27.325);
+  --destructive: #b63636;
   --info: #1d4ed8;
-  --success: #166534;
-  --warning: #92400e;
+  --success: #377436;
+  --warning: #886500;
   --selection: #eaf2ff;
   --selection-foreground: #1d4ed8;
   /* Quiet dividers, distinct input surfaces, and readable checkbox outlines. */
@@ -106,11 +106,37 @@
   --input-surface: #ffffff;
   --control-border: #737373;
   --ring: var(--info);
-  --chart-1: #2563eb;
-  --chart-2: #0f766e;
-  --chart-3: #7c3aed;
-  --chart-4: #be185d;
-  --chart-5: #4f46e5;
+  /* Object roles are independent of operation state and graph identities. */
+  --entity-agent: #087f69;
+  --entity-model: #7040bc;
+  --entity-tool: #2363be;
+  --entity-skill: #a65120;
+  --entity-knowledge: #047d91;
+  --entity-memory: #ad3b71;
+  --entity-neutral: #626b79;
+  --entity-user: var(--entity-neutral);
+  --entity-users: var(--entity-user);
+  --entity-turn: var(--entity-neutral);
+  --entity-step: var(--entity-turn);
+  --entity-task: var(--entity-turn);
+  --entity-reasoning: var(--entity-model);
+  --entity-delegation: var(--entity-tool);
+  --entity-message: var(--entity-user);
+  --entity-event: var(--entity-neutral);
+  --chart-1: var(--entity-tool);
+  --chart-2: var(--entity-agent);
+  --chart-3: var(--entity-model);
+  --chart-4: var(--entity-memory);
+  --chart-5: var(--entity-knowledge);
+  --status-running: var(--muted-foreground);
+  --agent-identity-1: #486caa;
+  --agent-identity-2: #8b58ac;
+  --agent-identity-3: #a86236;
+  --agent-identity-4: #438779;
+  --agent-identity-5: #9d5978;
+  --agent-identity-6: #78752e;
+  --agent-identity-7: #527f9d;
+  --agent-identity-8: #7665a0;
   --radius: 0.625rem;
   --sidebar: #fcfcfc;
   --sidebar-foreground: var(--foreground);
@@ -137,10 +163,10 @@
   --muted-foreground: #a0a0a0;
   --accent: #2a2a2a;
   --accent-foreground: var(--foreground);
-  --destructive: oklch(0.704 0.191 22.216);
+  --destructive: #f28482;
   --info: #82b1ff;
-  --success: #71d99b;
-  --warning: #f3c46c;
+  --success: #8acb88;
+  --warning: #e5c25d;
   --selection: #13243e;
   --selection-foreground: #a6c8ff;
   --border: rgb(255 255 255 / 15%);
@@ -148,11 +174,21 @@
   --input-surface: #212121;
   --control-border: #9a9a9a;
   --ring: var(--info);
-  --chart-1: #82b1ff;
-  --chart-2: #5edbc5;
-  --chart-3: #b7a0ff;
-  --chart-4: #f69bc1;
-  --chart-5: #a5adff;
+  --entity-agent: #65d8bd;
+  --entity-model: #bca5ff;
+  --entity-tool: #80b7ff;
+  --entity-skill: #efb38f;
+  --entity-knowledge: #75d5e4;
+  --entity-memory: #f1a0c5;
+  --entity-neutral: #aab1be;
+  --agent-identity-1: #8eafde;
+  --agent-identity-2: #c49cde;
+  --agent-identity-3: #deb18f;
+  --agent-identity-4: #8fcbbd;
+  --agent-identity-5: #d5a0ba;
+  --agent-identity-6: #c9c483;
+  --agent-identity-7: #93bed9;
+  --agent-identity-8: #b5a8db;
   --sidebar: #000000;
   --sidebar-foreground: var(--foreground);
   --sidebar-primary: var(--primary);
@@ -314,8 +350,27 @@
 }
 .ui-tcc.ui-tcc {
   font-family: var(--font-sans);
+  --ui-tcc-accent: var(--status-running);
+  --ui-tcc-red: var(--destructive);
+  --ui-tcc-red-bg: color-mix(in srgb, var(--destructive) 8%, var(--card));
+  --ui-tcc-red-line: color-mix(in srgb, var(--destructive) 30%, transparent);
+}
+.ui-btnc.ui-btnc {
+  --ui-btnc-danger: var(--destructive);
+  --ui-btnc-danger-bg: color-mix(in srgb, var(--destructive) 8%, var(--card));
+  --ui-btnc-danger-bg-hover: color-mix(
+    in srgb,
+    var(--destructive) 14%,
+    var(--card)
+  );
+}
+.ui-pm.ui-pm {
+  --ui-pm-fill: var(--info);
 }
 @media (max-width: 767px) {
+  .agent-editor-tabs .entity-icon {
+    display: none;
+  }
   .workspace-layout {
     padding: 0;
   }
@@ -798,8 +853,8 @@
   width: 34px;
   height: 34px;
   border-radius: 10px;
-  background: var(--accent);
-  color: var(--muted-foreground);
+  background: color-mix(in srgb, var(--entity-agent) 12%, var(--card));
+  color: var(--entity-agent);
 }
 .agent-library-icon svg {
   width: 19px;

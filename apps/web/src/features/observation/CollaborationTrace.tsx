@@ -1,41 +1,49 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { TraceWaterfall } from "@/components/trace-waterfall/TraceWaterfall";
 import { Button } from "@/components/ui/button";
 import { type Call, isActive, countsLabel } from "./model";
 import { collaborationSpans, type CollaborationSpan } from "./fullTraceModel";
-import { useTraceHistory } from "./useTraceHistory";
+import { useTraceHistory, type TraceHistory } from "./useTraceHistory";
 export function CollaborationTrace({
   calls,
   live,
   onSelect,
   selectedId,
+  renderSelection,
 }: {
   calls: Call[];
   live: boolean;
   onSelect: (span: CollaborationSpan) => void;
   selectedId?: string | null;
+  renderSelection?: (
+    span: CollaborationSpan,
+    history?: TraceHistory,
+  ) => ReactNode;
 }) {
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const { histories, retry } = useTraceHistory(calls, expanded);
   const spans = collaborationSpans(calls, histories, expanded);
+  const selection = spans.find((span) => span.id === selectedId);
   return (
     <div className="collaboration-trace">
-      <div className="flex items-center justify-end gap-3">
-        <Button
-          variant="ghost"
-          size="sm"
-          onClick={() => {
-            const selected = spans.find((span) => span.id === selectedId);
-            if (selected?.kind !== "agent" && selected) {
-              const agent = spans.find((span) => span.id === selected.taskId);
-              if (agent) onSelect(agent);
-            }
-            setExpanded(new Set());
-          }}
-        >
-          收起详情
-        </Button>
-      </div>
+      {expanded.size > 0 && (
+        <div className="flex items-center justify-end gap-3">
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => {
+              const selected = spans.find((span) => span.id === selectedId);
+              if (selected?.kind !== "agent" && selected) {
+                const agent = spans.find((span) => span.id === selected.taskId);
+                if (agent) onSelect(agent);
+              }
+              setExpanded(new Set());
+            }}
+          >
+            收起详情
+          </Button>
+        </div>
+      )}
       <TraceWaterfall
         spans={spans}
         live={live && calls.some((call) => isActive(call.status))}
@@ -80,6 +88,7 @@ export function CollaborationTrace({
           else onSelect(span);
         }}
       />
+      {selection && renderSelection?.(selection, histories[selection.taskId])}
     </div>
   );
 }

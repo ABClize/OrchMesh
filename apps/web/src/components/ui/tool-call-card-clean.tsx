@@ -1,5 +1,7 @@
 "use client";
 
+import { EntityIcon } from "@/components/entity-icon";
+
 import {
   Children,
   isValidElement,
@@ -151,7 +153,7 @@ export function ToolCallCard({
         }}
       >
         <span className="ui-tcc__icon" aria-hidden="true">
-          {icon ?? <WrenchIcon />}
+          {icon ?? <EntityIcon kind="tool" />}
         </span>
         <span className="ui-tcc__main">
           <code className="ui-tcc__name">{name}</code>
@@ -301,7 +303,7 @@ export function ToolCallGroup({
               className="ui-tcc__icon"
               key={calls.length - icons.length + i}
             >
-              {c.icon ?? <WrenchIcon />}
+              {c.icon ?? <EntityIcon kind="tool" />}
             </span>
           ))}
         </span>
@@ -445,14 +447,6 @@ function Chevron() {
   return (
     <svg className="ui-tcc__chevron" viewBox="0 0 12 12" aria-hidden="true">
       <path d="M3.5 5.25 6 7.75l2.5-2.5" />
-    </svg>
-  );
-}
-
-function WrenchIcon() {
-  return (
-    <svg viewBox="0 0 16 16">
-      <path d="M10.2 2.4a3.5 3.5 0 0 0-4.3 4.6L2.6 10.3a1.4 1.4 0 0 0 2 2L7.9 9a3.5 3.5 0 0 0 4.6-4.3l-2 2-1.6-.4-.4-1.6 1.7-2.3Z" />
     </svg>
   );
 }

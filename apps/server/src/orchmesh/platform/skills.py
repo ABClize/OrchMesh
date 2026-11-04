@@ -12,12 +12,14 @@ import tempfile
 import uuid
 import zipfile
 from pathlib import Path, PurePosixPath
+from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile
 from pydantic import BaseModel, Field
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..storage import AgentDefinition, Skill, SkillRevision
+from ..storage import AgentDefinition, Skill, SkillPublication, SkillRevision, User
 
 MAX_BYTES = 25 * 1024 * 1024
 
@@ -110,10 +112,68 @@ def unpack(files: dict[str, str], directory: Path):
         target.write_bytes(base64.b64decode(data, validate=True))
 
 
-async def store(session, settings, directory, source, replace_id=None, expected=None):
+async def snapshot(session, settings, directory: Path) -> SkillRevision:
     files = pack(directory)
     definition = await parse_bundle(settings, directory)
     digest = hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest()
+    # Concurrent uploads of identical bytes share one immutable bundle.
+    from sqlalchemy.dialects.postgresql import insert as pg_insert
+    from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+
+    insert = pg_insert if session.bind.dialect.name == "postgresql" else sqlite_insert
+    await session.execute(
+        insert(SkillRevision)
+        .values(
+            id=digest,
+            files=files,
+            definition=definition,
+        )
+        .on_conflict_do_nothing(index_elements=["id"])
+    )
+    return await session.get(SkillRevision, digest)
+
+
+async def publish_revision(session, identifier: str, revision: str):
+    from sqlalchemy.dialects.postgresql import insert as pg_insert
+    from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+
+    insert = pg_insert if session.bind.dialect.name == "postgresql" else sqlite_insert
+    await session.execute(
+        insert(SkillPublication)
+        .values(
+            skill_id=identifier,
+            revision=revision,
+        )
+        .on_conflict_do_nothing()
+    )
+
+
+def extract_upload(data: bytes, filename: str, root: Path) -> Path:
+    if filename.endswith(".md"):
+        (root / "SKILL.md").write_bytes(data)
+    else:
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            entries = archive.infolist()
+            if len(entries) > 1000 or sum(x.file_size for x in entries) > MAX_BYTES:
+                raise ValueError("解压后超过 25 MiB 或 1000 个文件")
+            for entry in entries:
+                name = safe_path(entry.filename)
+                kind = (entry.external_attr >> 16) & 0o170000
+                if kind not in (0, 0o100000, 0o040000):
+                    raise ValueError("不支持符号链接或特殊文件")
+                if not entry.is_dir():
+                    target = root / name
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_bytes(archive.read(entry))
+    candidates = list(root.rglob("SKILL.md"))
+    if len(candidates) != 1:
+        raise ValueError("请上传包含一个 SKILL.md 的 ZIP 包或单独的 SKILL.md")
+    return candidates[0].parent
+
+
+async def store(session, settings, directory, source, replace_id=None, expected=None):
+    revision = await snapshot(session, settings, directory)
+    definition, digest = revision.definition, revision.id
     existing = (
         await session.get(
             Skill, replace_id, with_for_update=True, populate_existing=True
@@ -132,8 +192,6 @@ async def store(session, settings, directory, source, replace_id=None, expected=
         raise ValueError("同名 Skill 已存在，请使用更新或替换入口")
     if existing and existing.name != definition["name"]:
         raise ValueError("更新不能改变 Skill 名称，请作为新 Skill 导入")
-    if not await session.get(SkillRevision, digest):
-        session.add(SkillRevision(id=digest, files=files, definition=definition))
     item = existing or Skill(id=str(uuid.uuid4()), name=definition["name"])
     item.description = definition["description"]
     item.revision, item.source = digest, source
@@ -141,6 +199,7 @@ async def store(session, settings, directory, source, replace_id=None, expected=
         item.enabled = True
         session.add(item)
     await session.flush()
+    await publish_revision(session, item.id, digest)
     return export(item)
 
 
@@ -149,6 +208,19 @@ def export(item):
         key: getattr(item, key)
         for key in ("id", "name", "description", "source", "revision", "enabled")
     }
+
+
+async def draft_users(session: AsyncSession, identifier: str) -> list[AgentDefinition]:
+    agents = await session.scalars(
+        select(AgentDefinition)
+        .where(AgentDefinition.archived.is_(False))
+        .order_by(AgentDefinition.name, AgentDefinition.id)
+    )
+    return [
+        agent
+        for agent in agents
+        if any(binding["id"] == identifier for binding in agent.draft.get("skills", []))
+    ]
 
 
 async def import_source(session, settings, body: SourceImport):
@@ -189,13 +261,21 @@ async def import_source(session, settings, body: SourceImport):
 async def freeze_skills(session, bindings: list[dict]) -> list[dict]:
     result, names = [], set()
     for binding in bindings:
-        item = await session.get(Skill, binding["id"])
+        # Bindings and catalog deletion share this lock boundary. A deletion
+        # cannot pass the draft reference check while a new binding is admitted.
+        item = await session.get(
+            Skill, binding["id"], with_for_update={"read": True}, populate_existing=True
+        )
         revision = await session.get(SkillRevision, binding["revision"])
         if (
             not item
             or not item.enabled
             or not revision
             or revision.definition["name"] != item.name
+            or (
+                revision.id != item.revision
+                and not await session.get(SkillPublication, (item.id, revision.id))
+            )
         ):
             raise ValueError("Skill 不可用，请重新选择绑定")
         if item.name in names:
@@ -210,6 +290,17 @@ async def freeze_skills(session, bindings: list[dict]) -> list[dict]:
             }
         )
     return result
+
+
+async def default_assistant_skills(session: AsyncSession) -> list[dict]:
+    item = await session.scalar(
+        select(Skill)
+        .where(Skill.name == "skill-creator", Skill.enabled.is_(True))
+        .with_for_update(read=True)
+    )
+    if item is None:
+        return []
+    return await freeze_skills(session, [{"id": item.id, "revision": item.revision}])
 
 
 async def task_skills(session, bindings, root: Path) -> list[dict]:
@@ -258,19 +349,26 @@ def router(settings, auth, db):
             if not item or (not item.enabled and not user.is_superuser):
                 raise HTTPException(404, "Skill 不存在")
             rev = await session.get(SkillRevision, revision or item.revision)
-            if not rev or rev.definition["name"] != item.name:
+            if (
+                not rev
+                or rev.definition["name"] != item.name
+                or (
+                    rev.id != item.revision
+                    and not await session.get(SkillPublication, (item.id, rev.id))
+                )
+            ):
                 raise HTTPException(404, "Skill 版本不存在")
-            agents = (await session.scalars(select(AgentDefinition))).all()
+            agents = await draft_users(session, identifier)
             return {
                 **export(item),
+                "author_id": str(item.author_id) if item.author_id else None,
                 "definition": rev.definition,
                 "revision": rev.id,
                 "files": rev.files,
                 "used_by": [
                     {"id": a.id, "name": a.name}
                     for a in agents
-                    if any(b["id"] == identifier for b in a.draft.get("skills", []))
-                    and (a.owner_id == user.id or user.is_superuser)
+                    if a.owner_id == user.id or user.is_superuser
                 ],
             }
 
@@ -296,35 +394,12 @@ def router(settings, auth, db):
             raise HTTPException(413, "上传限 10 MiB")
         try:
             with tempfile.TemporaryDirectory() as temporary:
-                root = Path(temporary)
-                if (file.filename or "").endswith(".md"):
-                    (root / "SKILL.md").write_bytes(data)
-                else:
-                    with zipfile.ZipFile(io.BytesIO(data)) as archive:
-                        entries = archive.infolist()
-                        if (
-                            len(entries) > 1000
-                            or sum(x.file_size for x in entries) > MAX_BYTES
-                        ):
-                            raise ValueError("解压后超过 25 MiB 或 1000 个文件")
-                        for entry in entries:
-                            name = safe_path(entry.filename)
-                            if (entry.external_attr >> 16) & 0o170000 == 0o120000:
-                                raise ValueError("不支持符号链接")
-                            if not entry.is_dir():
-                                target = root / name
-                                target.parent.mkdir(parents=True, exist_ok=True)
-                                target.write_bytes(archive.read(entry))
-                candidates = list(root.rglob("SKILL.md"))
-                if len(candidates) != 1:
-                    raise ValueError(
-                        "请上传包含一个 SKILL.md 的 ZIP 包或单独的 SKILL.md"
-                    )
+                directory = extract_upload(data, file.filename or "", Path(temporary))
                 async with db.sessions.begin() as session:
                     return await store(
                         session,
                         settings,
-                        candidates[0].parent,
+                        directory,
                         "upload",
                         replace_id,
                         revision,
@@ -361,12 +436,37 @@ def router(settings, auth, db):
     ) -> dict:
         admin(user)
         async with db.sessions.begin() as session:
-            item = await session.get(Skill, identifier)
+            item = await session.get(Skill, identifier, with_for_update=True)
             if not item:
                 raise HTTPException(404)
             if item.revision != body.revision:
                 raise HTTPException(409, "Skill 已更新")
             item.enabled = body.enabled
             return export(item)
+
+    @api.delete("/{identifier}")
+    async def delete_skill(
+        identifier: str,
+        revision: Annotated[str, Query(min_length=1, max_length=64)],
+        user: Annotated[User, Depends(auth.current_user)],
+    ) -> dict[str, str]:
+        admin(user)
+        async with db.sessions.begin() as session:
+            item = await session.get(Skill, identifier, with_for_update=True)
+            if not item:
+                raise HTTPException(404, "技能不存在或已删除。")
+            if item.revision != revision:
+                raise HTTPException(409, "技能内容已更新，请关闭弹窗后重新打开再删除。")
+            agents = await draft_users(session, identifier)
+            if agents:
+                names = "、".join(f"“{agent.name}”" for agent in agents[:5])
+                suffix = f"等 {len(agents)} 个智能体" if len(agents) > 5 else ""
+                raise HTTPException(
+                    409, f"请先从智能体草稿 {names}{suffix} 中移除此技能，再删除。"
+                )
+            # Immutable revisions belong to published versions and admitted Tasks.
+            # Removing a catalog entry must never remove their execution inputs.
+            await session.delete(item)
+        return {"id": identifier, "status": "deleted"}
 
     return api

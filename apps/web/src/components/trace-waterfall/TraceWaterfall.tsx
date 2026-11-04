@@ -1,14 +1,11 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { ChevronDown, ChevronRight } from "lucide-react";
 import {
-  ChevronDown,
-  ChevronRight,
-  Circle,
-  Wrench,
-  Layers,
-  GitFork,
-  Sparkles,
-  Bot,
-} from "lucide-react";
+  EntityIcon,
+  ToolIcon,
+  toolEntityKind,
+  type EntityKind,
+} from "@/components/entity-icon";
 import { Button } from "@/components/ui/button";
 import { AnimatedDisclosure } from "@/components/relationship-diagram/AnimatedDisclosure";
 import { AnimatedValue } from "@/components/relationship-diagram/AnimatedValue";
@@ -21,6 +18,7 @@ export type TraceSpan = {
   kind: string;
   start: number | null;
   end: number | null;
+  firstTokenTime?: number | null;
   label?: string;
   running?: boolean;
   expandable?: boolean;
@@ -28,14 +26,32 @@ export type TraceSpan = {
   state: "open" | "complete" | "error" | "incomplete";
 };
 const categoryLabels = {
+  agent: "智能体",
   task: "任务",
   structure: "轮次 / 步骤",
   model: "模型",
+  input: "Input",
   tool: "工具",
   delegation: "委派",
+  skill: "技能",
+  knowledge: "知识",
+  memory: "记忆",
   other: "其他记录",
 } as const;
 type TraceCategory = keyof typeof categoryLabels;
+const categoryIcons: Record<TraceCategory, EntityKind> = {
+  agent: "agent",
+  task: "task",
+  structure: "turn",
+  model: "model",
+  input: "message",
+  tool: "tool",
+  delegation: "delegation",
+  skill: "skill",
+  knowledge: "knowledge",
+  memory: "memory",
+  other: "event",
+};
 const activityLabels = {
   running: "执行中",
   waiting: "等待中",
@@ -43,21 +59,43 @@ const activityLabels = {
   incomplete: "记录不完整",
 } as const;
 
-/** Classification uses source identities, including adapters' unrenamed records. */
-export function traceCategory<T extends TraceSpan>(span: T): TraceCategory {
+function traceSource<T extends TraceSpan>(
+  span: T,
+): { name: string; kind: string; events?: unknown } {
   const record = "record" in span ? span.record : null;
-  const source =
-    typeof record === "object" &&
+  return typeof record === "object" &&
     record !== null &&
     "name" in record &&
     typeof record.name === "string" &&
     "kind" in record &&
     typeof record.kind === "string"
-      ? record
-      : span;
-  if (source.kind === "agent" || source.kind === "task") return "task";
-  if (source.kind === "tool")
-    return source.name === "start_agent_task" ? "delegation" : "tool";
+    ? {
+        name: record.name,
+        kind: record.kind,
+        ...("events" in record ? { events: record.events } : {}),
+      }
+    : span;
+}
+
+/** Classification uses source identities, including adapters' unrenamed records. */
+export function traceCategory<T extends TraceSpan>(span: T): TraceCategory {
+  const source = traceSource(span);
+  if (source.kind === "agent") return "agent";
+  if (source.kind === "task") return "task";
+  if (source.kind === "model") return "model";
+  if (source.kind === "input") return "input";
+  if (source.kind === "tool") {
+    const kind = toolEntityKind(source.name);
+    if (
+      kind === "skill" ||
+      kind === "knowledge" ||
+      kind === "memory" ||
+      kind === "agent" ||
+      kind === "delegation"
+    )
+      return kind;
+    return "tool";
+  }
   if (source.kind === "turn" || source.kind === "step") return "structure";
   if (
     "events" in source &&
@@ -184,14 +222,20 @@ export function TraceWaterfall<T extends TraceSpan>({
       const ongoing = span.state === "open" && live;
       const category = traceCategory(span);
       const activity = traceActivity(span, live, running);
-      const finish = span.end ?? (ongoing ? end : span.start);
+      const marker =
+        span.kind === "input" || (span.kind === "model" && span.end === null);
+      const finish = span.end ?? (ongoing && !marker ? end : span.start);
       const valid =
         span.start !== null && finish !== null && finish >= span.start;
-      const label = !valid
-        ? "时间未知"
-        : span.end === null && !ongoing
-          ? "缺少结束时间"
-          : durationLabel(finish! - span.start!);
+      const label = marker
+        ? span.start === null
+          ? "时间未记录"
+          : "事件"
+        : !valid
+          ? "时间未知"
+          : span.end === null && !ongoing
+            ? "缺少结束时间"
+            : durationLabel(finish! - span.start!);
       const state =
         span.label ??
         (ongoing
@@ -203,18 +247,14 @@ export function TraceWaterfall<T extends TraceSpan>({
             : span.state === "error"
               ? "错误"
               : "已记录");
-      const Icon =
-        category === "tool"
-          ? Wrench
-          : category === "delegation"
-            ? GitFork
-            : category === "model"
-              ? Sparkles
-              : category === "task"
-                ? Bot
-                : category === "structure"
-                  ? Layers
-                  : Circle;
+      const firstToken = span.firstTokenTime;
+      const split =
+        valid &&
+        firstToken != null &&
+        span.start !== null &&
+        finish !== null &&
+        firstToken >= span.start &&
+        firstToken <= finish;
       return (
         <div key={span.id}>
           <div
@@ -261,23 +301,47 @@ export function TraceWaterfall<T extends TraceSpan>({
                 aria-pressed={selection === span.id}
                 onClick={() => choose(span)}
               >
-                <Icon className="trace-kind-icon" />
+                {span.kind === "tool" ? (
+                  <ToolIcon
+                    name={traceSource(span).name}
+                    className="trace-kind-icon"
+                  />
+                ) : (
+                  <EntityIcon
+                    kind={
+                      span.kind === "step" ? "step" : categoryIcons[category]
+                    }
+                    className="trace-kind-icon"
+                  />
+                )}
                 <span className="truncate">{name}</span>
               </Button>
             </div>
             <button
               className="trace-track"
+              title={`${name} · ${state} · ${label}${span.start === null ? "" : `\n${new Date(span.start).toLocaleTimeString()}${span.end === null ? "" : ` — ${new Date(span.end).toLocaleTimeString()}`}`}${split && finish! > span.start! ? `\nTTFT（等待首个 token）：${durationLabel(firstToken! - span.start!)}\ndecoding（生成内容）：${durationLabel(finish! - firstToken!)}` : ""}`}
               aria-label={`${name} · ${state} · ${label}`}
               onClick={() => choose(span)}
             >
               {valid && (
                 <span
                   className="trace-bar"
+                  data-marker={marker}
                   style={{
                     left: `${(100 * (span.start! - start)) / range}%`,
                     width: `${(100 * (finish! - span.start!)) / range}%`,
                   }}
-                />
+                >
+                  {split && finish! > span.start! && (
+                    <span
+                      className="trace-ttft"
+                      aria-label={`TTFT ${durationLabel(firstToken! - span.start!)}`}
+                      style={{
+                        width: `${(100 * (firstToken! - span.start!)) / (finish! - span.start!)}%`,
+                      }}
+                    />
+                  )}
+                </span>
               )}
               <span className="trace-duration">
                 <span className="trace-status">
@@ -370,7 +434,8 @@ export function TraceWaterfall<T extends TraceSpan>({
         )}
       </AnimatedDisclosure>
       <p className="trace-note">
-        耗时包含等待时间；缺少结束时间时，无法计算完整耗时。
+        Model 斜纹段：等待首个
+        token（TTFT）；实色段：生成内容（decoding）。输入事件和未结束的模型仅显示时间标记。任务耗时包含等待。
       </p>
     </section>
   );

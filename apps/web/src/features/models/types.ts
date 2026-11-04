@@ -8,6 +8,8 @@ export type Profile = {
   thinking_format: string | null;
   reasoning_efforts: Record<string, string | null> | null;
   supported_efforts: string[];
+  context_window?: number | null;
+  max_output_tokens?: number | null;
   has_key?: boolean;
 };
 export type Catalog = { models: Profile[]; default: string; revision: string };

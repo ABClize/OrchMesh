@@ -1,11 +1,18 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { ChevronRight, Circle, Layers, Wrench } from "lucide-react";
+import { ChevronRight } from "lucide-react";
+import {
+  EntityIcon,
+  ToolIcon,
+  type EntityKind,
+} from "@/components/entity-icon";
+import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
+import { Item } from "@/components/ui/item";
+import { Badge } from "@/components/ui/badge";
 import {
   Trace,
   TraceLine,
   TraceIcon,
   TraceTitle,
-  TraceDescription,
   TraceCollapsible,
   TraceCollapsibleTrigger,
   TraceCollapsibleContent,
@@ -16,6 +23,7 @@ import { SessionMessage } from "./SessionMessage";
 import {
   recordCaption,
   recordElementId,
+  recordStatusTone,
   visibleSessionRecords,
 } from "./trajectoryPresentation";
 
@@ -74,10 +82,17 @@ export function SessionTrajectory({
         const name = item.name;
         const caption = recordCaption(item, hasMore, live);
         const preview = recordSummary(item);
-        const Icon =
-          item.kind === "tool" ? Wrench : structural ? Layers : Circle;
+        const kind: EntityKind =
+          item.kind === "tool"
+            ? "tool"
+            : item.kind === "turn"
+              ? "turn"
+              : item.kind === "step"
+                ? "step"
+                : "event";
         const line = (
           <TraceLine
+            className="flex-1"
             status={
               item.state === "error"
                 ? "error"
@@ -87,10 +102,16 @@ export function SessionTrajectory({
             }
           >
             <TraceIcon>
-              <Icon />
+              {item.kind === "tool" ? (
+                <ToolIcon name={item.name} />
+              ) : (
+                <EntityIcon kind={kind} />
+              )}
             </TraceIcon>
             <TraceTitle>{name}</TraceTitle>
-            {caption && <TraceDescription>{caption}</TraceDescription>}
+            {caption && (
+              <Badge variant={recordStatusTone(item, live)}>{caption}</Badge>
+            )}
           </TraceLine>
         );
         if (structural)
@@ -111,17 +132,42 @@ export function SessionTrajectory({
               }}
               className={`session-execution-group session-execution-${item.kind}`}
             >
-              <TraceCollapsibleTrigger
-                id={recordElementId(item.id)}
-                aria-label={`展开或收起${name}`}
-                aria-current={selected ? "true" : undefined}
-                data-selected={selected}
-              >
-                {line}
-              </TraceCollapsibleTrigger>
-              <TraceCollapsibleContent>
-                {rows(children)}
-              </TraceCollapsibleContent>
+              {item.kind === "turn" ? (
+                <Card size="sm" className="session-turn-card">
+                  <CardHeader>
+                    <CardTitle>
+                      <TraceCollapsibleTrigger
+                        id={recordElementId(item.id)}
+                        aria-label={`展开或收起${name}`}
+                        aria-current={selected ? "true" : undefined}
+                        data-selected={selected}
+                      >
+                        {line}
+                      </TraceCollapsibleTrigger>
+                    </CardTitle>
+                  </CardHeader>
+                  <TraceCollapsibleContent variant="plain">
+                    <CardContent>{rows(children)}</CardContent>
+                  </TraceCollapsibleContent>
+                </Card>
+              ) : (
+                <>
+                  <TraceCollapsibleTrigger
+                    id={recordElementId(item.id)}
+                    aria-label={`展开或收起${name}`}
+                    aria-current={selected ? "true" : undefined}
+                    data-selected={selected}
+                  >
+                    {line}
+                  </TraceCollapsibleTrigger>
+                  <TraceCollapsibleContent
+                    variant="plain"
+                    className="session-step-content"
+                  >
+                    {rows(children)}
+                  </TraceCollapsibleContent>
+                </>
+              )}
             </TraceCollapsible>
           ) : (
             <div
@@ -136,7 +182,12 @@ export function SessionTrajectory({
           );
         if (message)
           return (
-            <SessionMessage key={item.id} item={item} selected={selected} />
+            <SessionMessage
+              key={item.id}
+              item={item}
+              selected={selected}
+              navigationVersion={navigationVersion}
+            />
           );
         if (item.kind !== "tool")
           return (
@@ -151,7 +202,13 @@ export function SessionTrajectory({
             </div>
           );
         return (
-          <div key={item.id} className="session-tool" data-selected={selected}>
+          <Item
+            key={item.id}
+            variant="outline"
+            size="xs"
+            className="session-tool p-0"
+            data-selected={selected}
+          >
             <button
               id={recordElementId(item.id)}
               type="button"
@@ -181,7 +238,7 @@ export function SessionTrajectory({
                 {renderDetail(item)}
               </div>
             )}
-          </div>
+          </Item>
         );
       })}
     </Trace>

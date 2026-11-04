@@ -1,7 +1,12 @@
 import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { platformRequest } from "@/lib/platform";
-import { useDetails, type DetailsTab } from "./detailsStore";
+import {
+  useDetails,
+  type DetailsTab,
+  type DetailsChart,
+  type ChartScope,
+} from "./detailsStore";
 import { useConversationGraph } from "./ConversationGraph";
 import { isActive } from "./model";
 import { useSessionTrace } from "./useSessionTrace";
@@ -33,16 +38,31 @@ export function useConversationDetails(
       ),
   });
   const roots = orderedRequests(graph.data.calls, metadata.data);
+  const latestRoot =
+    !anchor ||
+    (!anchor.session_legacy &&
+      !metadata.data &&
+      (metadata.isPending || metadata.isError))
+      ? undefined
+      : roots.at(-1);
   const [selection, setSelection] = useState<{
     conversationId: string;
     taskId: string | null;
+    rootId: string | null;
     handled: number;
   }>({
     conversationId,
     taskId: null,
+    rootId: null,
     handled: -1,
   });
   const [tab, setTab] = useState<DetailsTab>("process");
+  const [chartScopes, setChartScopes] = useState<
+    Record<DetailsChart, ChartScope>
+  >({
+    waterfall: "request",
+    relations: "request",
+  });
   const [recordSelections, setRecordSelections] = useState<
     Record<string, string>
   >({});
@@ -51,10 +71,29 @@ export function useConversationDetails(
     taskId: string;
     toolCallId: string;
   } | null>(null);
-  const taskId =
-    selection.conversationId === conversationId ? selection.taskId : null;
+  const requested = graph.data.calls.find((item) => item.id === target?.taskId);
+  const targetTaskId = !latestRoot
+    ? null
+    : !target?.taskId
+      ? latestRoot.id
+      : !requested || requested.root_id === latestRoot.id
+        ? target.taskId
+        : latestRoot.id;
+  const pendingNavigation =
+    target?.conversationId === conversationId &&
+    (selection.conversationId !== conversationId ||
+      selection.handled !== navigationVersion);
+  const taskId = pendingNavigation
+    ? targetTaskId
+    : selection.conversationId === conversationId &&
+        selection.rootId === latestRoot?.id
+      ? selection.taskId
+      : (latestRoot?.id ?? null);
   const call = graph.data.calls.find((call) => call.id === taskId);
-  const selectedRecordId = taskId ? recordSelections[taskId] : undefined;
+  const selectedRecordId =
+    taskId && !(pendingNavigation && target?.toolCallId)
+      ? recordSelections[taskId]
+      : undefined;
   const targetSeq = selectedRecordId
     ? Number(selectedRecordId.slice(selectedRecordId.lastIndexOf(":") + 1))
     : undefined;
@@ -71,31 +110,29 @@ export function useConversationDetails(
   useEffect(() => {
     if (
       !enabled ||
+      !latestRoot ||
+      !targetTaskId ||
       target?.conversationId !== conversationId ||
       (selection.conversationId === conversationId &&
         selection.handled === navigationVersion)
     )
       return;
-    if (
-      !target.taskId &&
-      (!roots.length ||
-        (anchor && !anchor.session_legacy && metadata.isPending))
-    )
-      return;
-    const chosen = target.taskId ?? roots.at(-1)?.id;
-    if (!chosen) return;
+    // A stale historical entry cannot switch the panel away from the latest root.
+    // Unknown explicit identities remain unavailable rather than being relabeled.
+    const chosen = targetTaskId;
     setSelection({
       conversationId,
       taskId: chosen,
+      rootId: latestRoot.id,
       handled: navigationVersion,
     });
     setTab(target.tab ?? "process");
     setToolTarget(
-      target.toolCallId
+      target.toolCallId && target.taskId === chosen
         ? { taskId: chosen, toolCallId: target.toolCallId }
         : null,
     );
-    if (target.toolCallId)
+    if (target.toolCallId && target.taskId === chosen)
       setRecordSelections((previous) => {
         const next = { ...previous };
         delete next[chosen];
@@ -106,9 +143,8 @@ export function useConversationDetails(
     navigationVersion,
     conversationId,
     selection,
-    roots,
-    anchor,
-    metadata.isPending,
+    latestRoot,
+    targetTaskId,
     enabled,
   ]);
   useEffect(() => {
@@ -128,8 +164,19 @@ export function useConversationDetails(
       history.loadMore();
   }, [enabled, call, toolTarget, history]);
   const chooseTask = (id: string, process = false) => {
-    if (!graph.data.calls.some((call) => call.id === id)) return;
-    setSelection({ conversationId, taskId: id, handled: navigationVersion });
+    if (
+      !latestRoot ||
+      !graph.data.calls.some(
+        (call) => call.id === id && call.root_id === latestRoot.id,
+      )
+    )
+      return;
+    setSelection({
+      conversationId,
+      taskId: id,
+      rootId: latestRoot.id,
+      handled: navigationVersion,
+    });
     setToolTarget(null);
     if (process) setTab("process");
     setJump((value) => value + 1);
@@ -146,13 +193,20 @@ export function useConversationDetails(
   return {
     graph,
     roots,
+    latestRoot,
     metadata: metadata.data,
+    orderError: metadata.error?.message,
+    retryOrder: () => void metadata.refetch(),
     call,
     taskId,
     history,
     selectedRecordId,
-    toolTarget,
+    toolTarget: toolTarget?.taskId === taskId ? toolTarget : null,
     tab,
+    chartScopes,
+    changeChartScope: (chart: DetailsChart, scope: ChartScope) => {
+      setChartScopes((previous) => ({ ...previous, [chart]: scope }));
+    },
     navigationVersion: navigationVersion + jump,
     chooseTask,
     selectRecord,
@@ -161,7 +215,13 @@ export function useConversationDetails(
       setToolTarget(null);
     },
     jumpToRecord: (id: string, recordId: string) => {
-      if (!graph.data.calls.some((call) => call.id === id)) return;
+      if (
+        !latestRoot ||
+        !graph.data.calls.some(
+          (call) => call.id === id && call.root_id === latestRoot.id,
+        )
+      )
+        return;
       setRecordSelections((previous) => ({ ...previous, [id]: recordId }));
       chooseTask(id, true);
     },

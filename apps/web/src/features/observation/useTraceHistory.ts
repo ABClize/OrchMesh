@@ -15,6 +15,7 @@ export type TraceHistory = {
   loading: boolean;
   error?: string;
   settled?: boolean;
+  revision?: number;
 };
 /** Only expanded calls are read, with bounded HTTP concurrency and cursor replay. */
 export function useTraceHistory(calls: Call[], expanded: ReadonlySet<string>) {
@@ -23,11 +24,18 @@ export function useTraceHistory(calls: Call[], expanded: ReadonlySet<string>) {
   const [attempt, setAttempt] = useState(0);
   const targets = calls.filter((call) => expanded.has(call.id));
   const key = JSON.stringify(
-    targets.map((call) => [call.id, isActive(call.status)]),
+    targets.map((call) => [call.id, isActive(call.status), call.revision]),
   );
   useEffect(() => {
-    const entries = JSON.parse(key) as [string, boolean][];
+    const entries = JSON.parse(key) as [string, boolean, number][];
     const controller = new AbortController();
+    // Invalidate every resumed/revised Task before starting the bounded readers,
+    // including Tasks that will wait in the HTTP queue or were collapsed.
+    for (const [id, active, revision] of entries) {
+      const old = cache.current[id];
+      if (old && (active || old.revision !== revision))
+        cache.current[id] = { ...old, settled: false };
+    }
     let timer: ReturnType<typeof setTimeout>;
     const publish = () => {
       if (!controller.signal.aborted) setHistories({ ...cache.current });
@@ -38,7 +46,7 @@ export function useTraceHistory(calls: Call[], expanded: ReadonlySet<string>) {
       );
       async function worker() {
         while (queue.length && !controller.signal.aborted) {
-          const [id, active] = queue.shift()!;
+          const [id, active, revision] = queue.shift()!;
           const old = cache.current[id] ?? {
             events: [],
             after: -1,
@@ -65,6 +73,7 @@ export function useTraceHistory(calls: Call[], expanded: ReadonlySet<string>) {
               available: page.log_available,
               loading: page.has_more,
               settled: !active && !page.has_more,
+              revision,
             };
           } catch (error) {
             if (controller.signal.aborted) return;

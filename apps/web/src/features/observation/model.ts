@@ -17,6 +17,7 @@ export function activityLabel(activity: string) {
         executing: "执行中",
         waiting: "等待中",
         waiting_user: "等待你的回答",
+        waiting_message: "等待你的消息",
         waiting_dependency: "等待其他智能体",
         resuming_or_transitioning: "准备继续执行",
         completed: "已完成",

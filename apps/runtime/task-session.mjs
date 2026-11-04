@@ -5,6 +5,7 @@ import { freezeMessage, MessageId } from "@deepseek-ai/dsh-llm";
 import { foldConsumedWork } from "@deepseek-ai/dsh-agent";
 import { buildForkSeed, SessionSeq } from "@deepseek-ai/dsh-session";
 import * as Jsonl from "@deepseek-ai/dsh-session-persistence-jsonl";
+import { questionWait, questionTimeoutNotice } from "./task-questions.mjs";
 
 export async function readRawSession(
   persistence,
@@ -193,6 +194,8 @@ export async function driveTaskSession(ctx, agent, config, startSeq) {
   const continued = questions.filter(
     (question) => question.state === "continued",
   );
+  const wait = questionWait(events, continued, config.questionTimeoutSeconds);
+  if (wait.expired || config.answer?.timeout) config.onQuestionTimeout?.();
   const executionBoundary =
     end &&
     events.some(
@@ -218,8 +221,25 @@ export async function driveTaskSession(ctx, agent, config, startSeq) {
   if (queued) {
     wakeQueued(agent, queued);
     drive = true;
-  } else if (continued.length && !config.answer) {
-    phase = "question";
+  } else if (continued.length && (!config.answer || config.answer.timeout)) {
+    if (wait.expired || config.answer?.timeout) {
+      const id = `orchmesh:task:${config.task}:question-timeout:${continued[0].callId}`;
+      if (
+        (wait.pending && end?.data.reason.kind === "completed") ||
+        admitted(events, id)
+      )
+        phase = "waiting_message";
+      else {
+        agent.followup(
+          identifiedMessage(
+            id,
+            questionTimeoutNotice(config.questionTimeoutSeconds),
+            "orchmesh-question-timeout",
+          ),
+        );
+        drive = true;
+      }
+    } else phase = "question";
   } else if (
     config.answer &&
     continued.some((question) => question.callId === config.answer.call_id)
@@ -262,6 +282,11 @@ export async function driveTaskSession(ctx, agent, config, startSeq) {
     endSeqExclusive - startSeq,
   );
   const finalQuestions = questionsOf(ctx, agent, ownEvents);
+  const finalWait = questionWait(
+    ownEvents,
+    finalQuestions,
+    config.questionTimeoutSeconds,
+  );
   const finalEnd = foldConsumedWork(ownEvents).end;
   const reason = finalEnd?.data.reason.kind;
   if (["error", "aborted", "max-tokens", "blocked"].includes(reason))
@@ -276,11 +301,21 @@ export async function driveTaskSession(ctx, agent, config, startSeq) {
     )
   )
     phase = "execution";
-  if (finalQuestions.length) phase = "question";
+  if (finalQuestions.length && phase !== "failed") phase = "question";
+  if (
+    finalQuestions.length &&
+    (finalWait.expired || config.answer?.timeout) &&
+    phase !== "failed"
+  )
+    phase = "waiting_message";
   return {
     phase,
     reason,
-    questions: finalQuestions,
+    questions: phase === "waiting_message" ? [] : finalQuestions,
+    ...(phase === "waiting_message"
+      ? { expiredQuestions: finalQuestions }
+      : {}),
+    ...(finalWait.deadline ? { questionDeadline: finalWait.deadline } : {}),
     sessionId,
     startSeq,
     endSeqExclusive,

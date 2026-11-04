@@ -47,6 +47,7 @@ class Conversation(Base):
     history_notice: Mapped[str | None] = mapped_column(Text)
     agent_id: Mapped[str | None] = mapped_column(String(64))
     creator: Mapped[bool] = mapped_column(default=False)
+    skill_trial: Mapped[dict | None] = mapped_column(JSON)
 
     id: Mapped[str] = mapped_column(String(128), primary_key=True)
     user_id: Mapped[uuid.UUID] = mapped_column(index=True)
@@ -106,6 +107,50 @@ class Skill(Base):
     source: Mapped[str] = mapped_column(Text)
     revision: Mapped[str] = mapped_column(String(64))
     enabled: Mapped[bool] = mapped_column(default=True)
+    author_id: Mapped[uuid.UUID | None] = mapped_column(index=True)
+
+
+class SkillPublication(Base):
+    """Only these bundles may be read or bound through the public catalog."""
+
+    __tablename__ = "skill_publication"
+    skill_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    revision: Mapped[str] = mapped_column(String(64), primary_key=True)
+
+
+class SkillDraft(Base):
+    __tablename__ = "skill_draft"
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    owner_id: Mapped[uuid.UUID] = mapped_column(index=True)
+    revision: Mapped[str] = mapped_column(String(64))
+    version: Mapped[int] = mapped_column(default=1)
+    public_skill_id: Mapped[str | None] = mapped_column(String(64))
+    pending_id: Mapped[str | None] = mapped_column(String(64))
+    source_task_id: Mapped[str | None] = mapped_column(String(64))
+    created_at: Mapped[str] = mapped_column(
+        default=lambda: datetime.now(UTC).isoformat()
+    )
+
+
+class SkillSubmission(Base):
+    __tablename__ = "skill_submission"
+    __table_args__ = (UniqueConstraint("draft_id", "request_id"),)
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    draft_id: Mapped[str] = mapped_column(String(64), index=True)
+    owner_id: Mapped[uuid.UUID] = mapped_column(index=True)
+    request_id: Mapped[str] = mapped_column(String(128))
+    revision: Mapped[str] = mapped_column(String(64))
+    version: Mapped[int] = mapped_column()
+    public_skill_id: Mapped[str | None] = mapped_column(String(64))
+    base_revision: Mapped[str | None] = mapped_column(String(64))
+    status: Mapped[str] = mapped_column(String(32), default="pending", index=True)
+    reason: Mapped[str] = mapped_column(Text, default="")
+    reviewer_id: Mapped[uuid.UUID | None] = mapped_column()
+    reviewed_at: Mapped[str | None] = mapped_column()
+    published_skill_id: Mapped[str | None] = mapped_column(String(64))
+    created_at: Mapped[str] = mapped_column(
+        default=lambda: datetime.now(UTC).isoformat()
+    )
 
 
 class SkillRevision(Base):
@@ -113,6 +158,17 @@ class SkillRevision(Base):
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
     definition: Mapped[dict] = mapped_column(JSON)
     files: Mapped[dict] = mapped_column(JSON)
+
+
+class McpServer(Base):
+    __tablename__ = "mcp_server"
+    __table_args__ = (UniqueConstraint("owner_id", "name"),)
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    owner_id: Mapped[uuid.UUID] = mapped_column(index=True)
+    name: Mapped[str] = mapped_column(String(32))
+    enabled: Mapped[bool] = mapped_column(default=True)
+    encrypted_config: Mapped[str] = mapped_column(Text)
+    last_probe: Mapped[dict | None] = mapped_column(JSON)
 
 
 class AgentComment(Base):

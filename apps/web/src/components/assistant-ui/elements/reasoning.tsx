@@ -11,7 +11,8 @@ import {
 } from "react";
 import { useIsomorphicLayoutEffect } from "../utils/useIsomorphicLayoutEffect";
 import { cva, type VariantProps } from "class-variance-authority";
-import { BrainIcon, ChevronDownIcon } from "lucide-react";
+import { ChevronDownIcon } from "lucide-react";
+import { EntityIcon } from "@/components/entity-icon";
 import { cn } from "@/lib/utils";
 import {
   CollapsibleRoot as Collapsible,
@@ -189,7 +190,8 @@ function ReasoningTrigger({
       )}
       {...props}
     >
-      <BrainIcon
+      <EntityIcon
+        kind="reasoning"
         data-slot="reasoning-trigger-icon"
         className="aui-reasoning-trigger-icon size-4 shrink-0"
       />

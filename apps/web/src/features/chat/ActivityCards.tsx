@@ -1,22 +1,35 @@
-import { useState } from "react";
+import { useState, type SetStateAction } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import type { Action, Request, Item } from "./activity-types";
+
+export type QuestionAnswers = Record<
+  string,
+  { selected: string[]; custom: string }
+>;
 
 export function RequestCard({
   request,
   actor,
   disabled,
   act,
+  answers: controlledAnswers,
+  onAnswersChange,
 }: {
   request: Request;
   actor?: string;
   disabled: boolean;
   act: (body: Action) => Promise<boolean>;
+  answers?: QuestionAnswers;
+  onAnswersChange?: (answers: QuestionAnswers) => void;
 }) {
-  const [answers, setAnswers] = useState<
-    Record<string, { selected: string[]; custom: string }>
-  >({});
+  const [localAnswers, setLocalAnswers] = useState<QuestionAnswers>({});
+  const answers = controlledAnswers ?? localAnswers;
+  const setAnswers = (update: SetStateAction<QuestionAnswers>) => {
+    if (onAnswersChange)
+      onAnswersChange(typeof update === "function" ? update(answers) : update);
+    else setLocalAnswers(update);
+  };
   return (
     <div
       className="flex flex-col gap-3 rounded-xl border bg-background p-3"

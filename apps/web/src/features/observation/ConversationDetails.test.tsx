@@ -9,11 +9,16 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { platformRequest } from "@/lib/platform";
 import { ConversationDetails } from "./ConversationDetails";
-import { ConversationDetailsProvider } from "./ConversationDetailsContext";
+import {
+  ConversationDetailsProvider,
+  useConversationDetailsContext,
+} from "./ConversationDetailsContext";
+import { ChartScopeControl } from "./ChartScopeControl";
 import { useDetails } from "./detailsStore";
 import { useAgentGraph, useTaskObservation } from "./hooks";
 import { useSessionTrace } from "./useSessionTrace";
@@ -141,6 +146,7 @@ function metadata(call: Call, ordinal: number): SessionTask {
 let graph: AgentGraph;
 let pages: Record<string, SessionHistory>;
 let paged = false;
+let priorEvents: NativeEvent[] = [];
 let taskOverrides: Record<string, Partial<TaskDetail>>;
 const more = vi.fn();
 const owners = { mount: vi.fn(), unmount: vi.fn() };
@@ -154,6 +160,7 @@ function useMockSessionTrace(taskId: string | null) {
     };
   }, []);
   const [loaded, setLoaded] = useState<string[]>([]);
+  const [contextTasks, setContextTasks] = useState<string[]>([]);
   const page = taskId ? (pages[taskId] ?? null) : null;
   const partial = paged && taskId === first.id && !loaded.includes(first.id);
   return {
@@ -164,21 +171,24 @@ function useMockSessionTrace(taskId: string | null) {
     loading: false,
     error: undefined,
     hasMore: partial,
-    context: [],
+    context: taskId && contextTasks.includes(taskId) ? priorEvents : [],
     contextLoading: false,
     contextMore: false,
-    contextLoaded: false,
+    contextLoaded: !!taskId && contextTasks.includes(taskId),
     loadMore: () => {
       more(taskId);
       if (taskId) setLoaded((previous) => [...previous, taskId]);
     },
-    loadContext: vi.fn(),
+    loadContext: () => {
+      if (taskId) setContextTasks((previous) => [...previous, taskId]);
+    },
     retry: vi.fn(),
   };
 }
 beforeEach(() => {
   admin = false;
   paged = false;
+  priorEvents = [];
   taskOverrides = {};
   HTMLElement.prototype.scrollIntoView = vi.fn();
   vi.stubGlobal(
@@ -325,24 +335,256 @@ function tab(name: string) {
     ctrlKey: false,
   });
 }
+function onlyFirstRoot() {
+  graph = {
+    ...graph,
+    calls: graph.calls.filter((call) => call.root_id === first.id),
+  };
+}
+function setChartScope(label: string, value: string) {
+  fireEvent.click(
+    within(screen.getByRole("radiogroup", { name: label })).getByRole("radio", {
+      name: value,
+    }),
+  );
+}
+function addGraphIdentities() {
+  graph = {
+    ...graph,
+    nodes: [
+      {
+        id: "main-agent",
+        name: first.name,
+        agent_id: null,
+        task_ids: [second.id, first.id],
+        version_ids: ["v1"],
+        call_count: 2,
+        active_count: 0,
+        status_counts: { completed: 2 },
+        activity_counts: { completed: 2 },
+      },
+      {
+        id: "child-agent",
+        name: child.name,
+        agent_id: null,
+        task_ids: [child.id],
+        version_ids: ["v1"],
+        call_count: 1,
+        active_count: 0,
+        status_counts: { completed: 1 },
+        activity_counts: { completed: 1 },
+      },
+    ],
+    edges: [
+      {
+        id: "delegation",
+        source: "main-agent",
+        target: "child-agent",
+        kind: "call",
+        task_ids: [child.id],
+        call_count: 1,
+        active_count: 0,
+        status_counts: { completed: 1 },
+      },
+    ],
+  };
+}
 
-test("opens the canonical latest root once, then preserves a manual older request across live admissions", async () => {
+test("whole-conversation Gantt groups native requests in order, lazily reads exact historical tools and leaves the latest process in place", async () => {
+  mount();
+  await screen.findByText("第二项原生记录");
+  tab("甘特图");
+  expect(screen.queryByRole("region", { name: "请求 4 甘特图" })).toBeNull();
+  setChartScope("甘特图范围", "整个会话");
+  const chart = screen.getByRole("region", { name: "会话甘特图" });
+  expect(
+    within(chart)
+      .getAllByRole("region")
+      .filter((item) =>
+        /请求 \d+ 甘特图/.test(item.getAttribute("aria-label") ?? ""),
+      )
+      .map((item) => item.getAttribute("aria-label")),
+  ).toEqual(["请求 4 甘特图", "请求 8 甘特图"]);
+  expect(
+    vi
+      .mocked(platformRequest)
+      .mock.calls.some(([path]) => path.includes("/history?")),
+  ).toBe(false);
+  const historical = screen.getByRole("region", { name: "请求 4 甘特图" });
+  fireEvent.click(
+    within(historical).getByRole("button", { name: /^展开规划者/ }),
+  );
+  await within(historical).findAllByRole("button", { name: "查看记录：bash" });
+  const sourceTool = within(historical).getAllByRole("button", {
+    name: "查看记录：bash",
+  })[1];
+  sourceTool.focus();
+  fireEvent.click(sourceTool);
+  const detail = await screen.findByRole("region", { name: "历史任务详情" });
+  expect(detail).toHaveTextContent("EXACT_COMMAND");
+  expect(detail).toHaveTextContent("EXACT_RESULT");
+  expect(detail).not.toHaveTextContent("WRONG_RESULT");
+  expect(screen.getByRole("group", { name: "当前请求" })).toHaveTextContent(
+    "第二项请求",
+  );
+  expect(screen.getByRole("tab", { name: "甘特图" })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+  expect(
+    vi
+      .mocked(useSessionTrace)
+      .mock.calls.some(([id]) => id === first.id || id === child.id),
+  ).toBe(false);
+  fireEvent.click(screen.getByRole("button", { name: "关闭历史任务详情" }));
+  expect(sourceTool).toHaveFocus();
+  setChartScope("甘特图范围", "当前请求");
+  expect(screen.queryByRole("region", { name: "历史任务详情" })).toBeNull();
+  expect(screen.queryByRole("region", { name: "请求 4 甘特图" })).toBeNull();
+  tab("执行过程");
+  expect(screen.getByText("第二项原生记录")).toBeTruthy();
+});
+
+test("Gantt and relation ranges remain independent and historical associations never replace the latest request", async () => {
+  addGraphIdentities();
+  mount();
+  await screen.findByText("第二项原生记录");
+  tab("甘特图");
+  setChartScope("甘特图范围", "整个会话");
+  tab("协作关系");
+  expect(
+    within(screen.getByRole("radiogroup", { name: "协作关系范围" })).getByRole(
+      "radio",
+      { name: "当前请求" },
+    ),
+  ).toHaveAttribute("aria-checked", "true");
+  expect(
+    screen.getByRole("button", { name: /^规划者，1 个任务/ }),
+  ).toBeTruthy();
+  expect(screen.queryByRole("button", { name: /^审阅者，/ })).toBeNull();
+  setChartScope("协作关系范围", "整个会话");
+  expect(
+    screen.getByRole("button", { name: /^审阅者，1 个任务/ }),
+  ).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: /^规划者，2 个任务/ }));
+  const tasks = screen.getByRole("region", { name: "关联任务" });
+  expect(
+    within(tasks)
+      .getAllByRole("button")
+      .map((item) => item.textContent),
+  ).toEqual([
+    expect.stringContaining("请求 4"),
+    expect.stringContaining("请求 8"),
+  ]);
+  fireEvent.click(within(tasks).getAllByRole("button")[0]);
+  expect(
+    screen.getByRole("region", { name: "历史任务详情" }),
+  ).toHaveTextContent("第一项请求");
+  expect(screen.getByRole("group", { name: "当前请求" })).toHaveTextContent(
+    "第二项请求",
+  );
+  tab("甘特图");
+  expect(
+    within(screen.getByRole("radiogroup", { name: "甘特图范围" })).getByRole(
+      "radio",
+      { name: "整个会话" },
+    ),
+  ).toHaveAttribute("aria-checked", "true");
+  setChartScope("甘特图范围", "当前请求");
+  // Clicking the selected option cannot clear a required range.
+  setChartScope("甘特图范围", "当前请求");
+  expect(
+    within(screen.getByRole("radiogroup", { name: "甘特图范围" })).getByRole(
+      "radio",
+      { name: "当前请求" },
+    ),
+  ).toHaveAttribute("aria-checked", "true");
+  tab("协作关系");
+  expect(
+    within(screen.getByRole("radiogroup", { name: "协作关系范围" })).getByRole(
+      "radio",
+      { name: "整个会话" },
+    ),
+  ).toHaveAttribute("aria-checked", "true");
+  expect(
+    screen.getByRole("button", { name: /^规划者，2 个任务/ }),
+  ).toBeTruthy();
+  tab("执行过程");
+  expect(screen.getByText("第二项原生记录")).toBeTruthy();
+});
+
+test("switching conversations resets chart ranges without starting closed-pane reads", () => {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  clients.push(client);
+  function ScopeProbe({ id }: { id: string }) {
+    const details = useConversationDetailsContext(id);
+    return (
+      <>
+        <ChartScopeControl
+          label="甘特图范围"
+          value={details.chartScopes.waterfall}
+          onChange={(scope) => details.changeChartScope("waterfall", scope)}
+        />
+        <ChartScopeControl
+          label="协作关系范围"
+          value={details.chartScopes.relations}
+          onChange={(scope) => details.changeChartScope("relations", scope)}
+        />
+      </>
+    );
+  }
+  const content = (id: string) => (
+    <QueryClientProvider client={client}>
+      <ConversationDetailsProvider conversationId={id} enabled={false}>
+        <ScopeProbe id={id} />
+      </ConversationDetailsProvider>
+    </QueryClientProvider>
+  );
+  const view = render(content("conversation"));
+  setChartScope("甘特图范围", "整个会话");
+  setChartScope("协作关系范围", "整个会话");
+  view.rerender(content("another-conversation"));
+  for (const label of ["甘特图范围", "协作关系范围"]) {
+    expect(
+      within(screen.getByRole("radiogroup", { name: label })).getByRole(
+        "radio",
+        { name: "当前请求" },
+      ),
+    ).toHaveAttribute("aria-checked", "true");
+  }
+  setChartScope("协作关系范围", "整个会话");
+  view.rerender(content("conversation"));
+  for (const label of ["甘特图范围", "协作关系范围"]) {
+    expect(
+      within(screen.getByRole("radiogroup", { name: label })).getByRole(
+        "radio",
+        { name: "当前请求" },
+      ),
+    ).toHaveAttribute("aria-checked", "true");
+  }
+  expect(platformRequest).not.toHaveBeenCalled();
+});
+
+test("shows only the canonical latest request and follows new admissions without request navigation", async () => {
   const view = mount();
   await waitFor(() =>
-    expect(
-      screen.getByRole("combobox", { name: "当前请求" }),
-    ).toHaveTextContent("请求 8"),
+    expect(screen.getByRole("group", { name: "当前请求" })).toHaveTextContent(
+      "第二项请求",
+    ),
   );
+  expect(screen.queryByRole("combobox", { name: "当前请求" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "上一个请求" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "下一个请求" })).toBeNull();
   expect(screen.getAllByRole("tab").map((item) => item.textContent)).toEqual([
     "执行过程",
     "提示词",
     "甘特图",
     "协作关系",
   ]);
-  fireEvent.click(screen.getByRole("button", { name: "上一个请求" }));
-  expect(screen.getByRole("combobox", { name: "当前请求" })).toHaveTextContent(
-    "请求 4",
-  );
+  tab("甘特图");
+  setChartScope("甘特图范围", "整个会话");
   const third = {
     ...second,
     id: "third",
@@ -355,24 +597,73 @@ test("opens the canonical latest root once, then preserves a manual older reques
     ...pages[first.id],
     tasks: [...pages[first.id].tasks, metadata(third, 9)],
   };
-  pages[third.id] = { ...pages[second.id] };
+  pages[third.id] = { ...pages[second.id], tasks: pages[first.id].tasks };
   view.refresh();
   await waitFor(() =>
-    expect(
-      screen.getByRole("combobox", { name: "当前请求" }),
-    ).toHaveTextContent("请求 4"),
+    expect(screen.getByRole("group", { name: "当前请求" })).toHaveTextContent(
+      "第三项请求",
+    ),
   );
   expect(screen.queryByRole("navigation", { name: "对话请求" })).toBeNull();
   expect(screen.queryByRole("region", { name: "请求结果" })).toBeNull();
-  act(() => useDetails.getState().show({ conversationId: "conversation" }));
+  expect(screen.getByRole("region", { name: "请求 9 甘特图" })).toBeTruthy();
+  expect(
+    within(screen.getByRole("radiogroup", { name: "甘特图范围" })).getByRole(
+      "radio",
+      { name: "整个会话" },
+    ),
+  ).toHaveAttribute("aria-checked", "true");
+});
+
+test("prior execution is revealed separately without switching away from the latest request", async () => {
+  priorEvents = rootEvents;
+  pages[second.id] = {
+    ...pages[second.id],
+    tasks: [metadata(first, 4), { ...metadata(second, 8), start_seq: 800 }],
+  };
+  mount();
+  expect(await screen.findByText("第二项原生记录")).toBeTruthy();
+  expect(
+    screen.queryByRole("button", { name: "查看记录：start_agent_task" }),
+  ).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "之前的记录" }));
+  fireEvent.click(
+    await screen.findByRole("button", { name: "查看记录：start_agent_task" }),
+  );
+  expect(await screen.findByText('{"task_id":"child"}')).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "查看关联任务" })).toBeNull();
+  expect(screen.getByRole("group", { name: "当前请求" })).toHaveTextContent(
+    "第二项请求",
+  );
+  const current = screen.getByRole("region", { name: "当前请求的执行记录" });
+  expect(within(current).getByText("第二项原生记录")).toBeTruthy();
+  expect(
+    within(current).queryByRole("button", {
+      name: "查看记录：start_agent_task",
+    }),
+  ).toBeNull();
+});
+
+test("a failed order read never guesses the latest request and can recover explicitly", async () => {
+  const request = vi.mocked(platformRequest).getMockImplementation()!;
+  vi.mocked(platformRequest).mockRejectedValue(new Error("ORDER_UNAVAILABLE"));
+  mount();
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "ORDER_UNAVAILABLE",
+  );
+  expect(screen.queryByRole("group", { name: "当前请求" })).toBeNull();
+  expect(screen.queryByText("EXACT_RESULT")).toBeNull();
+  vi.mocked(platformRequest).mockImplementation(request);
+  fireEvent.click(screen.getByRole("button", { name: "重新读取最新请求" }));
   await waitFor(() =>
-    expect(
-      screen.getByRole("combobox", { name: "当前请求" }),
-    ).toHaveTextContent("请求 9"),
+    expect(screen.getByRole("group", { name: "当前请求" })).toHaveTextContent(
+      "第二项请求",
+    ),
   );
 });
 
 test("seeks the exact paged tool ID, expands inputs and results, and repeated navigation focuses again", async () => {
+  onlyFirstRoot();
   paged = true;
   mount({
     conversationId: "conversation",
@@ -405,6 +696,7 @@ test("seeks the exact paged tool ID, expands inputs and results, and repeated na
 });
 
 test("a child has its own Session and returns to the selected parent tool record", async () => {
+  onlyFirstRoot();
   mount({
     conversationId: "conversation",
     taskId: first.id,
@@ -414,7 +706,7 @@ test("a child has its own Session and returns to the selected parent tool record
   expect(
     await screen.findByRole("button", { name: "返回上级请求" }),
   ).toBeTruthy();
-  expect(screen.getByRole("button", { name: "上一个请求" })).toBeDisabled();
+  expect(screen.queryByRole("button", { name: "上一个请求" })).toBeNull();
   expect(screen.queryByText("EXACT_RESULT")).toBeNull();
   expect(screen.getByRole("button", { name: "查看记录：read" })).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "返回上级请求" }));
@@ -428,7 +720,8 @@ test("a child has its own Session and returns to the selected parent tool record
   ).toHaveTextContent("协作核对");
 });
 
-test("all views retain the chosen request and prompt contents are never queried for a nonadmin", async () => {
+test("all views follow the latest request and prompt contents are never queried for a nonadmin", async () => {
+  onlyFirstRoot();
   const view = mount({ conversationId: "conversation", taskId: first.id });
   await screen.findByRole("tab", { name: "提示词" });
   tab("提示词");
@@ -449,7 +742,8 @@ test("all views retain the chosen request and prompt contents are never queried 
     undefined,
     expect.any(AbortSignal),
   );
-  fireEvent.click(screen.getByRole("button", { name: "下一个请求" }));
+  graph = { ...graph, calls: [...graph.calls, second] };
+  view.refresh();
   await waitFor(() =>
     expect(platformRequest).toHaveBeenCalledWith(
       `/tasks/${second.id}/effective-prompt`,
@@ -463,23 +757,87 @@ test("all views retain the chosen request and prompt contents are never queried 
     "true",
   );
   tab("协作关系");
-  expect(screen.getByRole("combobox", { name: "当前请求" })).toHaveTextContent(
-    "请求 8",
+  expect(screen.getByRole("group", { name: "当前请求" })).toHaveTextContent(
+    "第二项请求",
   );
 });
 
-test("request Select shows native order and can explicitly choose a child", async () => {
+test("the open prompt view automatically reads final input when the graph reports completion", async () => {
+  admin = true;
+  onlyFirstRoot();
+  graph = {
+    ...graph,
+    calls: graph.calls.map((call) => ({
+      ...call,
+      status: "running",
+      activity: "executing",
+    })),
+  };
+  const read = vi.mocked(platformRequest).getMockImplementation()!;
+  vi.mocked(platformRequest).mockImplementation(async (...args) => {
+    const value = await read(...args);
+    if (!args[0].includes("effective-prompt")) return value;
+    const content =
+      graph.calls[0].status === "running" ? "EARLY_INPUT" : "FINAL_INPUT";
+    return {
+      available: true,
+      snapshot: {
+        captured_at: first.created_at,
+        task_id: first.id,
+        session_id: "session",
+        model: "model",
+        boundary: "dsh-llm-stream",
+        input: {
+          system: null,
+          messages: [{ role: "user", content }],
+          tools: [],
+        },
+      },
+    };
+  });
+  const view = mount();
+  await screen.findByRole("tab", { name: "提示词" });
+  tab("提示词");
+  fireEvent.click(await screen.findByRole("button", { name: "全部展开" }));
+  const tree = screen.getByRole("tree");
+  expect(tree).toHaveTextContent("EARLY_INPUT");
+  graph = {
+    ...graph,
+    calls: graph.calls.map((call) => ({
+      ...call,
+      status: "completed",
+      activity: "completed",
+    })),
+  };
+  view.refresh();
+  await waitFor(() => expect(tree).toHaveTextContent("FINAL_INPUT"));
+  expect(screen.getByRole("tree")).toBe(tree);
+  expect(screen.queryByText("正在读取模型输入…")).toBeNull();
+});
+
+test("a stale historical request or child target cannot replace the latest request", async () => {
   mount({ conversationId: "conversation", taskId: first.id });
-  const select = await screen.findByRole("combobox", { name: "当前请求" });
-  await waitFor(() => expect(select).toHaveTextContent("请求 4"));
-  fireEvent.keyDown(select, { key: "ArrowDown" });
-  const options = await screen.findAllByRole("option");
-  expect(options[0]).toHaveTextContent("请求 4");
-  expect(options[1]).toHaveTextContent("请求 8");
-  fireEvent.click(screen.getByRole("option", { name: "审阅者 · 协作核对" }));
+  await waitFor(() =>
+    expect(screen.getByRole("group", { name: "当前请求" })).toHaveTextContent(
+      "第二项请求",
+    ),
+  );
+  act(() =>
+    useDetails
+      .getState()
+      .show({ conversationId: "conversation", taskId: child.id }),
+  );
+  await waitFor(() =>
+    expect(screen.getByRole("group", { name: "当前请求" })).toHaveTextContent(
+      "第二项请求",
+    ),
+  );
+  expect(screen.queryByRole("button", { name: "返回上级请求" })).toBeNull();
   expect(
-    await screen.findByRole("button", { name: "返回上级请求" }),
-  ).toBeTruthy();
+    vi
+      .mocked(useSessionTrace)
+      .mock.calls.some(([id]) => id === first.id || id === child.id),
+  ).toBe(false);
 });
 
 test("an unavailable explicit Task stays unavailable rather than selecting a different request", async () => {
@@ -520,6 +878,7 @@ const question = {
   ],
 };
 test("the owner can answer the selected child Task question through its authoritative feed", async () => {
+  onlyFirstRoot();
   taskOverrides[child.id] = {
     status: "waiting",
     activity: "waiting_user",
@@ -542,6 +901,7 @@ test("the owner can answer the selected child Task question through its authorit
 });
 
 test("read-only questions stay disabled and switching Tasks cannot retain the prior question", async () => {
+  onlyFirstRoot();
   taskOverrides[child.id] = {
     status: "waiting",
     activity: "waiting_user",
@@ -562,6 +922,7 @@ test("read-only questions stay disabled and switching Tasks cannot retain the pr
 });
 
 test("task-feed errors and pending collaboration links survive independently of graph status", async () => {
+  onlyFirstRoot();
   taskOverrides[first.id] = {
     error: "AUTHORITATIVE_TASK_ERROR",
     activity: "waiting_dependency",
@@ -587,6 +948,7 @@ test("task-feed errors and pending collaboration links survive independently of 
 });
 
 test("responsive consumer remounts retain the chosen request, tab, record and one native data owner", async () => {
+  onlyFirstRoot();
   paged = true;
   useDetails.getState().show({
     conversationId: "conversation",
@@ -622,27 +984,27 @@ test("responsive consumer remounts retain the chosen request, tab, record and on
     </QueryClientProvider>,
   );
   expect(await screen.findByText("EXACT_RESULT")).toBeTruthy();
-  await waitFor(() =>
-    expect(
-      screen.getByRole("button", { name: "下一个请求" }),
-    ).not.toBeDisabled(),
-  );
-  fireEvent.click(screen.getByRole("button", { name: "下一个请求" }));
   tab("协作关系");
+  setChartScope("协作关系范围", "整个会话");
   fireEvent.click(screen.getByRole("button", { name: "切换布局" }));
-  expect(screen.getByRole("combobox", { name: "当前请求" })).toHaveTextContent(
-    "请求 8",
+  expect(screen.getByRole("group", { name: "当前请求" })).toHaveTextContent(
+    "第一项请求",
   );
   expect(screen.getByRole("tab", { name: "协作关系" })).toHaveAttribute(
     "aria-selected",
     "true",
   );
-  fireEvent.click(screen.getByRole("button", { name: "上一个请求" }));
+  expect(
+    within(screen.getByRole("radiogroup", { name: "协作关系范围" })).getByRole(
+      "radio",
+      { name: "整个会话" },
+    ),
+  ).toHaveAttribute("aria-checked", "true");
   tab("执行过程");
   expect(await screen.findByText("EXACT_RESULT")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "切换布局" }));
-  expect(screen.getByRole("combobox", { name: "当前请求" })).toHaveTextContent(
-    "请求 4",
+  expect(screen.getByRole("group", { name: "当前请求" })).toHaveTextContent(
+    "第一项请求",
   );
   expect(screen.getByRole("tab", { name: "执行过程" })).toHaveAttribute(
     "aria-selected",
@@ -659,6 +1021,7 @@ test("responsive consumer remounts retain the chosen request, tab, record and on
 });
 
 test("the stable owner suspends metadata, native reads and pending navigation while the pane is closed", async () => {
+  onlyFirstRoot();
   useDetails.getState().show({
     conversationId: "conversation",
     taskId: first.id,
@@ -690,6 +1053,7 @@ test("the stable owner suspends metadata, native reads and pending navigation wh
   view.rerender(content(true));
   expect(await screen.findByText("EXACT_RESULT")).toBeTruthy();
   view.rerender(content(false));
+  graph = { ...graph, calls: [...graph.calls, second] };
   act(() =>
     useDetails.getState().show({
       conversationId: "conversation",
@@ -697,17 +1061,16 @@ test("the stable owner suspends metadata, native reads and pending navigation wh
       tab: "relations",
     }),
   );
-  expect(vi.mocked(useSessionTrace).mock.calls.at(-1)?.slice(0, 3)).toEqual([
-    first.id,
+  expect(vi.mocked(useSessionTrace).mock.calls.at(-1)?.slice(1, 3)).toEqual([
     false,
     false,
   ]);
   expect(more).not.toHaveBeenCalled();
   view.rerender(content(true));
   await waitFor(() =>
-    expect(
-      screen.getByRole("combobox", { name: "当前请求" }),
-    ).toHaveTextContent("请求 8"),
+    expect(screen.getByRole("group", { name: "当前请求" })).toHaveTextContent(
+      "第二项请求",
+    ),
   );
   expect(screen.getByRole("tab", { name: "协作关系" })).toHaveAttribute(
     "aria-selected",

@@ -1,3 +1,10 @@
+import {
+  CapabilityContext,
+  useCapabilityChoices,
+  selectedCapabilities,
+  useSkillSelection,
+} from "./capabilities";
+import { addSkill } from "./CapabilityPicker";
 import { ReasoningSettings } from "./ReasoningSettings";
 import { useComposerDraft } from "./useComposerDraft";
 import { useEffect, useRef, useState } from "react";
@@ -26,6 +33,11 @@ export function DraftChat({
   onStarted: (id: string) => void;
   onBusyChange: (busy: boolean) => void;
 }) {
+  const capabilities = useCapabilityChoices();
+  const [skillSelection, setSkillSelection] = useSkillSelection(
+    ownerId,
+    `new:${projectId ?? "default"}`,
+  );
   const { draft, storageError, setStorageError } = useComposerDraft(
     ownerId,
     `new:${projectId ?? "default"}`,
@@ -60,8 +72,17 @@ export function DraftChat({
       setSending(true);
       try {
         const id = await draft.send(text, () =>
-          sender.current(text, false, reasoning, modelId),
+          sender.current(
+            text,
+            false,
+            reasoning,
+            modelId,
+            selectedCapabilities(text, {
+              skills: skillSelection,
+            }),
+          ),
         );
+        setSkillSelection([]);
         void query.invalidateQueries({ queryKey: ["conversations", ownerId] });
         if (mounted.current) onStarted(id);
       } catch (cause) {
@@ -81,31 +102,41 @@ export function DraftChat({
     [draft, composer, setStorageError],
   );
   return (
-    <AssistantRuntimeProvider runtime={runtime}>
-      {storageError && (
-        <Alert>
-          <AlertDescription>
-            浏览器无法保存草稿，刷新前请先复制输入内容。
-          </AlertDescription>
-        </Alert>
-      )}
-      {error && (
-        <Alert variant="destructive">
-          <AlertDescription>{error}</AlertDescription>
-        </Alert>
-      )}
-      <Thread
-        components={components}
-        composerActions={
-          <ReasoningSettings
-            value={reasoning}
-            modelId={modelId}
-            onModelChange={setModelId}
-            onChange={setReasoning}
-            running={sending}
-          />
-        }
-      />
-    </AssistantRuntimeProvider>
+    <CapabilityContext.Provider
+      value={{
+        choices: capabilities.data,
+        loading: capabilities.isPending,
+        failed: capabilities.isError,
+        selectSkill: (item) =>
+          setSkillSelection((previous) => addSkill(previous, item)),
+      }}
+    >
+      <AssistantRuntimeProvider runtime={runtime}>
+        {storageError && (
+          <Alert>
+            <AlertDescription>
+              浏览器无法保存草稿，刷新前请先复制输入内容。
+            </AlertDescription>
+          </Alert>
+        )}
+        {error && (
+          <Alert variant="destructive">
+            <AlertDescription>{error}</AlertDescription>
+          </Alert>
+        )}
+        <Thread
+          components={components}
+          composerActions={
+            <ReasoningSettings
+              value={reasoning}
+              modelId={modelId}
+              onModelChange={setModelId}
+              onChange={setReasoning}
+              running={sending}
+            />
+          }
+        />
+      </AssistantRuntimeProvider>
+    </CapabilityContext.Provider>
   );
 }

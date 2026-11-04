@@ -1,23 +1,7 @@
-import { useState } from "react";
-import {
-  ArrowLeft,
-  ChevronLeft,
-  ChevronRight,
-  Maximize2,
-  Minimize2,
-  X,
-} from "lucide-react";
+import { ArrowLeft, Maximize2, Minimize2, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import {
-  Select,
-  SelectContent,
-  SelectGroup,
-  SelectItem,
-  SelectLabel,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
+import { Alert, AlertDescription } from "@/components/ui/alert";
 import {
   Empty,
   EmptyHeader,
@@ -27,11 +11,10 @@ import {
 import { useAuth } from "@/features/auth/useAuth";
 import { useDetails, type DetailsTab } from "./detailsStore";
 import { useConversationDetailsContext } from "./ConversationDetailsContext";
-import { nativeRecordId, requestLabel, requestPreview } from "./detailsModel";
+import { requestPreview } from "./detailsModel";
 import { RequestProcess } from "./RequestProcess";
 import { RequestFeedback } from "./RequestFeedback";
-import { CollaborationTrace } from "./CollaborationTrace";
-import { AgentRelations } from "./AgentRelations";
+import { ConversationGantt, ConversationRelations } from "./ConversationCharts";
 import { EffectivePrompt } from "./EffectivePrompt";
 import { ObservationStatus } from "./ObservationStatus";
 import { FeedNotice, LoadingObservation } from "./Feedback";
@@ -51,24 +34,7 @@ export function ConversationDetails({
   const expanded = useDetails((state) => state.expanded);
   const setExpanded = useDetails((state) => state.setExpanded);
   const { call, graph, history } = details;
-  const [relation, setRelation] = useState<{
-    kind: "node" | "edge";
-    id: string;
-  } | null>(null);
-  const childCalls = graph.data.calls
-    .filter((call) => call.parent_id)
-    .toSorted(
-      (a, b) =>
-        a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id),
-    );
-  const position = call?.parent_id
-    ? -1
-    : details.roots.findIndex((item) => item.id === call?.id);
-  const scoped = call ? scopeGraph(graph.data, call.root_id) : graph.data;
-  const associated =
-    relation?.kind === "node"
-      ? scoped.nodes.find((node) => node.id === relation.id)
-      : scoped.edges.find((edge) => edge.id === relation?.id);
+  const scoped = scopeGraph(graph.data, details.latestRoot?.id ?? null);
   return (
     <section
       id="conversation-details"
@@ -98,7 +64,17 @@ export function ConversationDetails({
         </div>
       </header>
       <FeedNotice {...graph} />
-      {!graph.data.calls.length ? (
+      {details.orderError && (
+        <Alert variant="destructive">
+          <AlertDescription>
+            无法确认最新请求：{details.orderError}
+          </AlertDescription>
+          <Button variant="outline" onClick={details.retryOrder}>
+            重新读取最新请求
+          </Button>
+        </Alert>
+      )}
+      {!details.roots.length ? (
         <div className="conversation-details-body">
           {graph.connection === "connecting" ? (
             <LoadingObservation />
@@ -116,59 +92,18 @@ export function ConversationDetails({
       ) : (
         <>
           <div className="conversation-details-request">
-            <div className="conversation-details-selector">
-              <Select
-                value={details.taskId ?? ""}
-                onValueChange={(id) => details.chooseTask(id)}
+            {call && (
+              <div
+                role="group"
+                aria-label="当前请求"
+                className="conversation-details-summary"
               >
-                <SelectTrigger aria-label="当前请求" className="min-w-0 flex-1">
-                  <SelectValue placeholder="选择请求" />
-                </SelectTrigger>
-                <SelectContent position="popper">
-                  <SelectGroup>
-                    <SelectLabel>请求记录</SelectLabel>
-                    {details.roots.map((item) => (
-                      <SelectItem key={item.id} value={item.id}>
-                        {requestLabel(item, details.metadata)} ·{" "}
-                        {requestPreview(item)}
-                      </SelectItem>
-                    ))}
-                  </SelectGroup>
-                  {!!childCalls.length && (
-                    <SelectGroup>
-                      <SelectLabel>协作任务</SelectLabel>
-                      {childCalls.map((item) => (
-                        <SelectItem key={item.id} value={item.id}>
-                          {item.name} · {requestPreview(item)}
-                        </SelectItem>
-                      ))}
-                    </SelectGroup>
-                  )}
-                </SelectContent>
-              </Select>
-              <Button
-                variant="ghost"
-                size="icon-sm"
-                aria-label="上一个请求"
-                disabled={position <= 0}
-                onClick={() =>
-                  details.chooseTask(details.roots[position - 1].id)
-                }
-              >
-                <ChevronLeft />
-              </Button>
-              <Button
-                variant="ghost"
-                size="icon-sm"
-                aria-label="下一个请求"
-                disabled={position < 0 || position >= details.roots.length - 1}
-                onClick={() =>
-                  details.chooseTask(details.roots[position + 1].id)
-                }
-              >
-                <ChevronRight />
-              </Button>
-            </div>
+                <span>{call.parent_id ? "协作任务" : "最新请求"}</span>
+                <p className="truncate" title={call.prompt}>
+                  {requestPreview(call)}
+                </p>
+              </div>
+            )}
             {call && (
               <div className="conversation-details-meta">
                 <ObservationStatus activity={call.activity} />
@@ -197,9 +132,9 @@ export function ConversationDetails({
                     <EmptyTitle>所选请求不在当前对话中</EmptyTitle>
                   </EmptyHeader>
                 </Empty>
-              ) : (
+              ) : !details.orderError ? (
                 <LoadingObservation />
-              )}
+              ) : null}
             </div>
           ) : (
             <Tabs
@@ -224,7 +159,7 @@ export function ConversationDetails({
                     <RequestFeedback
                       key={`feedback-${call.id}`}
                       call={call}
-                      calls={graph.data.calls}
+                      calls={scoped.calls}
                       readOnly={readOnly}
                       onSelectTask={(id) => details.chooseTask(id, true)}
                     />
@@ -244,7 +179,7 @@ export function ConversationDetails({
                     <RequestProcess
                       key={`process-${call.id}`}
                       call={call}
-                      calls={graph.data.calls}
+                      calls={scoped.calls}
                       history={history}
                       selectedRecordId={details.selectedRecordId}
                       onSelectRecord={details.selectRecord}
@@ -255,7 +190,11 @@ export function ConversationDetails({
                 </TabsContent>
                 <TabsContent value="prompt">
                   {me.data?.is_superuser ? (
-                    <EffectivePrompt taskId={call.id} />
+                    <EffectivePrompt
+                      taskId={call.id}
+                      status={call.status}
+                      revision={call.revision}
+                    />
                   ) : (
                     <p className="text-sm text-muted-foreground">
                       仅管理员可查看提示词。
@@ -263,49 +202,10 @@ export function ConversationDetails({
                   )}
                 </TabsContent>
                 <TabsContent value="waterfall">
-                  <CollaborationTrace
-                    key={call.root_id}
-                    calls={scoped.calls}
-                    live={graph.connection === "live"}
-                    selectedId={call.id}
-                    onSelect={(span) => {
-                      const target = graph.data.calls.find(
-                        (item) => item.id === span.taskId,
-                      );
-                      if (!target) return;
-                      if (span.record)
-                        details.jumpToRecord(
-                          target.id,
-                          nativeRecordId(target, span.record.events[0].seq),
-                        );
-                      else details.chooseTask(target.id);
-                    }}
-                  />
+                  <ConversationGantt conversationId={conversationId} />
                 </TabsContent>
                 <TabsContent value="relations">
-                  <AgentRelations
-                    graph={scoped}
-                    selected={relation?.id ?? null}
-                    onSelect={(kind, id) =>
-                      setRelation(relation?.id === id ? null : { kind, id })
-                    }
-                  />
-                  {associated && (
-                    <div className="session-related-tasks">
-                      {scoped.calls
-                        .filter((item) => associated.task_ids.includes(item.id))
-                        .map((item) => (
-                          <Button
-                            key={item.id}
-                            variant="outline"
-                            onClick={() => details.chooseTask(item.id, true)}
-                          >
-                            {requestLabel(item, details.metadata)} ·{" "}
-                            {requestPreview(item)}
-                          </Button>
-                        ))}
-                    </div>
-                  )}
+                  <ConversationRelations conversationId={conversationId} />
                 </TabsContent>
               </div>
             </Tabs>

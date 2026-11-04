@@ -1,5 +1,8 @@
 import { useState } from "react";
-import { RequestCard } from "@/features/chat/ActivityCards";
+import {
+  RequestCard,
+  type QuestionAnswers,
+} from "@/features/chat/ActivityCards";
 import type { Question } from "@/features/chat/activity-types";
 import { platformRequest } from "@/lib/platform";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -39,16 +42,24 @@ export function parseQuestions(values: TaskDetail["questions"]) {
     return questions.length ? [{ callId: value.callId, questions }] : [];
   });
 }
-function QuestionBatch({
+export function QuestionBatch({
   taskId,
   name,
   batch,
   readOnly,
+  onAccepted,
+  answers,
+  onAnswersChange,
+  submitted = false,
 }: {
   taskId: string;
   name: string;
   batch: ReturnType<typeof parseQuestions>[number];
   readOnly: boolean;
+  onAccepted?: () => void;
+  answers?: QuestionAnswers;
+  onAnswersChange?: (answers: QuestionAnswers) => void;
+  submitted?: boolean;
 }) {
   const [pending, setPending] = useState(false);
   const [accepted, setAccepted] = useState(false);
@@ -68,9 +79,11 @@ function QuestionBatch({
           questions: batch.questions,
         }}
         actor={name}
-        disabled={readOnly || pending || accepted}
+        disabled={readOnly || pending || accepted || submitted}
+        answers={answers}
+        onAnswersChange={onAnswersChange}
         act={async (answer) => {
-          if (pending || accepted || readOnly) return false;
+          if (pending || accepted || submitted || readOnly) return false;
           setPending(true);
           setError("");
           try {
@@ -80,6 +93,7 @@ function QuestionBatch({
               { call_id: batch.callId, answer: { answers: answer.answers } },
             );
             setAccepted(true);
+            onAccepted?.();
             return true;
           } catch (cause) {
             setError((cause as Error).message);
@@ -89,7 +103,7 @@ function QuestionBatch({
           }
         }}
       />
-      {accepted && (
+      {(accepted || submitted) && (
         <p role="status" className="text-sm text-muted-foreground">
           回答已提交，等待任务更新。
         </p>

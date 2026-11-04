@@ -5,6 +5,7 @@ import uuid
 from collections.abc import AsyncIterable
 from contextlib import asynccontextmanager
 from copy import deepcopy
+from datetime import UTC, datetime
 from typing import Annotated
 
 from fastapi import Depends, FastAPI, HTTPException, Request
@@ -17,6 +18,7 @@ from .auth import Auth, bearer
 from .bootstrap import bootstrap
 from .config import Settings
 from .logging import application_logging, failure, logger
+from .platform.capabilities import ExplicitSkill
 from .projects import ProjectRead
 from .storage import Artifact, Conversation, Database, User
 from .workspace import router as workspace_router
@@ -74,10 +76,18 @@ class Prompt(BaseModel):
     request_id: str = Field(default_factory=lambda: str(uuid.uuid4()), max_length=128)
     text: str = Field(min_length=1, max_length=32000)
     review_tools: bool = False
+    skills: list[ExplicitSkill] = Field(default_factory=list, max_length=30)
 
 
 class RunRead(BaseModel):
     id: uuid.UUID
+
+
+class PendingTaskQuestions(BaseModel):
+    task_id: str
+    parent_id: str | None
+    name: str
+    questions: list[dict]
 
 
 class Snapshot(BaseModel):
@@ -85,6 +95,7 @@ class Snapshot(BaseModel):
     status: str
     run_id: str | None
     cursor: int
+    pending_questions: list[PendingTaskQuestions] = Field(default_factory=list)
     read_only: bool = False
     history_notice: str | None = None
     activity: dict | None = None
@@ -142,6 +153,14 @@ def create_app(settings: Settings | None = None, containers=None) -> FastAPI:
     from .platform.skills import router as skills_router
 
     app.include_router(skills_router(settings, auth, db))
+    from .platform.skill_authoring import router as authoring_router
+
+    app.include_router(authoring_router(settings, auth, db))
+    from .platform.capabilities import router as capabilities_router
+    from .platform.mcp import router as mcp_router
+
+    app.include_router(mcp_router(settings, auth, db))
+    app.include_router(capabilities_router(auth, db))
     app.include_router(auth.router)
     app.include_router(workspace_router(settings, auth, db))
     app.include_router(catalog_router(auth, db))
@@ -345,6 +364,7 @@ def create_app(settings: Settings | None = None, containers=None) -> FastAPI:
                 legacy_messages=messages,
                 agent_id=source.agent_id,
                 creator=source.creator,
+                skill_trial=source.skill_trial,
             )
             session.add(value)
         return read(value)
@@ -431,6 +451,23 @@ def create_app(settings: Settings | None = None, containers=None) -> FastAPI:
                     )
                 ).all()
             )
+            last = tasks[-1] if tasks else None
+            pending = (
+                (
+                    await session.execute(
+                        select(Task.id, Task.parent_id, Task.definition, Task.questions)
+                        .where(
+                            Task.conversation_id == conversation.id,
+                            Task.owner_id == conversation.user_id,
+                            Task.root_id == last.id,
+                            Task.status.in_(ACTIVE),
+                        )
+                        .order_by(Task.created_at, Task.id)
+                    )
+                ).all()
+                if last
+                else []
+            )
         messages = deepcopy(conversation.legacy_messages)
         for message in messages:
             # Inherited display history has no Task in this conversation.
@@ -442,7 +479,6 @@ def create_app(settings: Settings | None = None, containers=None) -> FastAPI:
                 {**message, "task_id": task.id}
                 for message in (projection.messages if projection else task.messages)
             )
-        last = tasks[-1] if tasks else None
         status = (
             ("running" if last.status in ACTIVE else last.status) if last else "idle"
         )
@@ -451,6 +487,21 @@ def create_app(settings: Settings | None = None, containers=None) -> FastAPI:
             "status": status,
             "run_id": last.id if last else None,
             "cursor": len(messages),
+            "pending_questions": [
+                {
+                    "task_id": row.id,
+                    "parent_id": row.parent_id,
+                    "name": row.definition.get("name", "Agent"),
+                    "questions": [
+                        q
+                        for q in row.questions
+                        if not q.get("deadline")
+                        or q["deadline"] > datetime.now(UTC).timestamp() * 1000
+                    ],
+                }
+                for row in pending
+                if row.questions
+            ],
             "read_only": conversation.legacy,
             "history_notice": conversation.history_notice,
             "error": last.error if last else None,
@@ -476,7 +527,11 @@ def create_app(settings: Settings | None = None, containers=None) -> FastAPI:
         if not body.text.strip():
             raise HTTPException(422, "Message must not be blank")
         identifier = await manager.admit(
-            user.id, conversation_id, body.text, body.request_id
+            user.id,
+            conversation_id,
+            body.text,
+            body.request_id,
+            skills=[item.model_dump() for item in body.skills],
         )
         return RunRead(id=uuid.UUID(identifier))
 
@@ -546,7 +601,9 @@ def create_app(settings: Settings | None = None, containers=None) -> FastAPI:
         from .storage import Answer
 
         async with db.sessions.begin() as session:
-            task = await session.get(Task, task_id)
+            task = await session.scalar(
+                select(Task).where(Task.id == task_id).with_for_update()
+            )
             if not task or task.owner_id != user.id:
                 raise HTTPException(404, "Task not found")
             key = f"{task_id}:{body.call_id}"
@@ -559,6 +616,11 @@ def create_app(settings: Settings | None = None, containers=None) -> FastAPI:
                 )
                 if pending is None or task.status not in ("running", "waiting"):
                     raise HTTPException(409, "Question is not pending")
+                if (
+                    pending.get("deadline")
+                    and pending["deadline"] <= datetime.now(UTC).timestamp() * 1000
+                ):
+                    raise HTTPException(409, "提问已超时，请直接发送消息继续。")
                 answers = body.answer.get("answers")
                 expected = {q["id"] for q in pending["questions"]}
                 if (

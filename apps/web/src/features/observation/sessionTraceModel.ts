@@ -60,7 +60,7 @@ export function sessionRecords(
   });
 }
 
-export function recordTaskIds(item: SessionRecord): string[] {
+export function recordTaskIds(item: SessionRecord | ExecutionSpan): string[] {
   return spanTaskIds({
     ...item,
     events: item.events.map((event) => ({
@@ -71,7 +71,7 @@ export function recordTaskIds(item: SessionRecord): string[] {
   });
 }
 
-export function recordSummary(item: SessionRecord): string {
+export function recordSummary(item: SessionRecord | ExecutionSpan): string {
   const call = item.events.find((event) => event.type === "tool/call");
   if (call) {
     const args = toolArguments(call.data.arguments);

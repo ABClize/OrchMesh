@@ -138,6 +138,8 @@ DBOS workflow 只包任务推进与持久等待；模型调用在 step 中，DSH
 
 不直接使用默认 `sdk` 或 `sdk-minimal` 在宿主运行，因为它们仍包含本地代码执行。普通任务 composition 只注册审查过的模型工具；用户发布的是结构化能力定义，不是任意插件代码/YAML。宿主的 DSH 进程不是沙盒，不允许模型通过工具访问宿主文件或启动进程。
 
+2026-11-04 已补齐裁剪后的官方运行保护：工具期限、上下文压缩与大结果留存、文件观察版本检查、重复调用提醒，以及平台取消和进程外执行期限。具体模块、输出授权、后台 jobs 排除理由和验收边界见[运行保障](../development/runtime-safeguards.md)。
+
 绑定 Skill 的任务在首次模型请求前提供官方 `fs-ssh`，满足 `workingDirectory → ToolSkill` 的依赖，使官方 `skill-catalog` 和 `skill` 工具正常注册。该阶段只挂载 SSH 文件服务与文件策略，不挂载 subprocess、Shell、ToolBash 或 ToolFs；`Task.sandbox` 仍表示已获准的执行能力。无 Skill 且未申请执行的聊天仍不启动容器。目录与 Skill 正文分别由官方插件生成和加载，不由平台拼装进伪造的消息。
 
 按需启用远端工具不是官方已验证的懒加载特性：先持久化“需要执行”的能力请求，准备容器与匹配 helper，再通过官方支持的 Session/preset 生命周期进入执行阶段；第一阶段已验证销毁执行 composition 后以公开 agents.resume 重建原 Session 并注册官方远端服务；不依赖私有字段热换服务。helper 不是可直接 npm 安装的公共 CLI；须构建/部署匹配官方制品并核验摘要。

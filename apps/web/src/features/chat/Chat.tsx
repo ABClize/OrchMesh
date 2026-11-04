@@ -1,11 +1,18 @@
+import {
+  CapabilityContext,
+  useCapabilityChoices,
+  selectedCapabilities,
+  useSkillSelection,
+} from "./capabilities";
+import { addSkill } from "./CapabilityPicker";
 import { ReasoningSettings } from "./ReasoningSettings";
 import { useComposerDraft } from "./useComposerDraft";
 import { TaskInputs } from "../platform/TaskInputs";
-import { Button } from "@/components/ui/button";
-import { useConversationGraph } from "@/features/observation/ConversationGraph";
-import { scopeGraph } from "@/features/observation/model";
-import { FeedNotice } from "@/features/observation/Feedback";
-import { useDetails } from "@/features/observation/detailsStore";
+import {
+  ChatQuestionsProvider,
+  ChatRunIndicator,
+  PendingChatQuestions,
+} from "./ChatQuestions";
 import {
   useEffect,
   useMemo,
@@ -26,10 +33,6 @@ import { Alert, AlertDescription } from "@/components/ui/alert";
 import { api } from "@/lib/api";
 import { connectEvents } from "@/lib/events";
 import { toThreadMessages, useChat, type Snapshot } from "./store";
-import {
-  DetailsActionsProvider,
-  ReplyDetailsAction,
-} from "./ReplyDetailsAction";
 
 class HistoryBusy extends Error {}
 
@@ -40,14 +43,13 @@ const components = {
   Welcome,
   ToolFallback: AffectTool,
   ToolGroup: ToolCards,
-  AssistantMessageFooter: ReplyDetailsAction,
+  AssistantMessageIndicator: ChatRunIndicator,
 };
 
 export function Chat({
   id,
   ownerId,
   onUnauthorized,
-  active = true,
   archived = false,
   reasoning = "default",
   modelId,
@@ -60,6 +62,8 @@ export function Chat({
   reasoning?: string;
   modelId?: string | null;
 }) {
+  const capabilities = useCapabilityChoices(id);
+  const [skillSelection, setSkillSelection] = useSkillSelection(ownerId, id);
   const { draft, storageError, setStorageError } = useComposerDraft(
     ownerId,
     id,
@@ -68,10 +72,6 @@ export function Chat({
   const savingModel =
     useIsMutating({ mutationKey: ["model-preference", id] }) > 0;
   const readOnly = !!state.read_only || archived;
-  const graph = useConversationGraph(id, active);
-  const latestRoot = graph.data.calls.filter((c) => !c.parent_id).at(-1);
-  const latest = scopeGraph(graph.data, latestRoot?.id ?? null);
-  const waiting = latest.calls.filter((c) => c.activity === "waiting_user");
   const mounted = useRef(true);
   const query = useQueryClient();
   const source = useRef<AbortController | null>(null);
@@ -94,6 +94,7 @@ export function Chat({
           if (value.status !== "running") {
             void query.invalidateQueries({ queryKey: ["workspace"] });
             void query.invalidateQueries({ queryKey: ["conversations"] });
+            void query.invalidateQueries({ queryKey: ["capabilities"] });
             return true;
           }
         } else if (value.type === "agent")
@@ -166,7 +167,17 @@ export function Chat({
         .join("\n");
       useChat.setState({ status: "running", error: null });
       try {
-        await draft.send(text, () => sendPrompt(id, text));
+        await draft.send(text, () =>
+          sendPrompt(
+            id,
+            text,
+            false,
+            selectedCapabilities(text, {
+              skills: skillSelection,
+            }),
+          ),
+        );
+        setSkillSelection([]);
         void query.invalidateQueries({ queryKey: ["conversations", ownerId] });
         if (!mounted.current) return;
         subscribe();
@@ -191,84 +202,86 @@ export function Chat({
     [draft, composer, setStorageError],
   );
   return (
-    <AssistantRuntimeProvider runtime={runtime}>
-      <DetailsActionsProvider conversationId={id}>
-        <div className="flex min-h-0 flex-1 flex-col">
-          {storageError && (
-            <Alert className="mx-auto mt-3 max-w-3xl">
-              <AlertDescription>
-                浏览器无法保存草稿，刷新前请先复制输入内容。
-              </AlertDescription>
-            </Alert>
-          )}
-          {readOnly && (
-            <Alert className="mx-auto mt-3 max-w-3xl">
-              <AlertDescription>
-                {archived
-                  ? "此对话已归档，恢复后可继续。"
-                  : "此对话仅供查看。要继续，请从菜单选择「在新对话继续」。"}
-              </AlertDescription>
-            </Alert>
-          )}
-          {state.history_notice && (
-            <Alert className="mx-auto mt-3 max-w-3xl">
-              <AlertDescription>{state.history_notice}</AlertDescription>
-            </Alert>
-          )}
-          {(state.error || connectionError || state.status === "stopped") && (
-            <Alert className="mx-auto mt-3 max-w-3xl">
-              <AlertDescription>
-                {state.error ||
-                  (connectionError
-                    ? "连接中断，正在重连；任务仍在后台运行。"
-                    : "已停止。已经完成的文件操作不会回滚。")}
-              </AlertDescription>
-            </Alert>
-          )}
-          {waiting.length > 0 && (
-            <div className="px-4 pt-2">
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() =>
-                  useDetails.getState().show({
-                    conversationId: id,
-                    taskId: waiting[0].id,
-                    tab: "process",
-                  })
-                }
+    <CapabilityContext.Provider
+      value={{
+        choices: capabilities.data,
+        loading: capabilities.isPending,
+        failed: capabilities.isError,
+        selectSkill: (item) =>
+          setSkillSelection((previous) => addSkill(previous, item)),
+      }}
+    >
+      <AssistantRuntimeProvider runtime={runtime}>
+        <ChatQuestionsProvider
+          pendingQuestions={state.pending_questions}
+          readOnly={readOnly}
+        >
+          <div className="flex min-h-0 flex-1 flex-col">
+            {storageError && (
+              <Alert className="mx-auto mt-3 max-w-3xl">
+                <AlertDescription>
+                  浏览器无法保存草稿，刷新前请先复制输入内容。
+                </AlertDescription>
+              </Alert>
+            )}
+            {readOnly && (
+              <Alert className="mx-auto mt-3 max-w-3xl">
+                <AlertDescription>
+                  {archived
+                    ? "此对话已归档，恢复后可继续。"
+                    : "此对话仅供查看。要继续，请从菜单选择「在新对话继续」。"}
+                </AlertDescription>
+              </Alert>
+            )}
+            {state.history_notice && (
+              <Alert className="mx-auto mt-3 max-w-3xl">
+                <AlertDescription>{state.history_notice}</AlertDescription>
+              </Alert>
+            )}
+            {state.status === "waiting_message" && (
+              <p
+                role="status"
+                className="mx-auto mt-3 max-w-3xl px-4 text-sm text-muted-foreground"
               >
-                {waiting.length} 个任务待回答
-              </Button>
+                5 分钟未收到回答，已暂停。直接发送消息即可继续。
+              </p>
+            )}
+            {(state.error || connectionError || state.status === "stopped") && (
+              <Alert className="mx-auto mt-3 max-w-3xl">
+                <AlertDescription>
+                  {state.error ||
+                    (connectionError
+                      ? "连接中断，正在重连；任务仍在后台运行。"
+                      : "已停止。已经完成的文件操作不会回滚。")}
+                </AlertDescription>
+              </Alert>
+            )}
+            <div className="chat-conversation-view flex min-h-0 flex-1 flex-col">
+              <Thread
+                components={components}
+                readOnly={readOnly}
+                messagesFooter={<PendingChatQuestions messages={messages} />}
+                composerActions={
+                  !readOnly ? (
+                    <>
+                      <TaskInputs
+                        id={id}
+                        disabled={loading || state.status === "running"}
+                      />
+                      <ReasoningSettings
+                        id={id}
+                        value={reasoning}
+                        modelId={modelId}
+                        running={loading || state.status === "running"}
+                      />
+                    </>
+                  ) : undefined
+                }
+              />
             </div>
-          )}
-          <div className="px-4 pt-2">
-            <FeedNotice {...graph} />
           </div>
-          <div className="chat-conversation-view flex min-h-0 flex-1 flex-col">
-            <Thread
-              components={components}
-              readOnly={readOnly}
-              composerActions={
-                !readOnly ? (
-                  <>
-                    <TaskInputs
-                      id={id}
-                      disabled={loading || state.status === "running"}
-                    />
-                    <ReasoningSettings
-                      id={id}
-                      value={reasoning}
-                      modelId={modelId}
-                      running={loading || state.status === "running"}
-                    />
-                  </>
-                ) : undefined
-              }
-            />
-          </div>
-        </div>
-      </DetailsActionsProvider>
-    </AssistantRuntimeProvider>
+        </ChatQuestionsProvider>
+      </AssistantRuntimeProvider>
+    </CapabilityContext.Provider>
   );
 }

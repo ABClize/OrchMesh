@@ -73,7 +73,7 @@ export function Workbench({
     />
   ) : null;
   return (
-    <ConversationGraphProvider conversationId={conversationId} active={active}>
+    <ConversationGraphProvider conversationId={conversationId} active={open}>
       <ConversationDetailsProvider
         conversationId={conversationId ?? ""}
         enabled={open}

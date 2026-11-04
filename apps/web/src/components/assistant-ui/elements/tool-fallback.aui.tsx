@@ -32,6 +32,7 @@ import {
 } from "@assistant-ui/react";
 import { cn } from "@/lib/utils";
 import { toolLabel } from "@/lib/toolLabels";
+import { ToolIcon } from "@/components/entity-icon";
 import {
   CollapsibleRoot as Collapsible,
   CollapsibleContent,
@@ -178,6 +179,7 @@ function ToolFallbackTrigger({
       )}
       {...props}
     >
+      <ToolIcon name={toolName} />
       <Icon
         data-slot="tool-fallback-trigger-icon"
         className={cn(

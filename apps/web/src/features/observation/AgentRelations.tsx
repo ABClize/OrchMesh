@@ -1,12 +1,14 @@
 import { RelationshipDiagram } from "@/components/relationship-diagram/RelationshipDiagram";
-import { useMemo, type CSSProperties, type ReactNode } from "react";
+import { useMemo, useRef, type CSSProperties, type ReactNode } from "react";
+import { assignIdentityColors } from "./agentIdentityColors";
 import {
   layoutRelations,
   curvePath,
   NODE_WIDTH,
   NODE_HEIGHT,
 } from "./graphLayout";
-import { Check, CircleAlert, CircleDot, GitBranch, Pause } from "lucide-react";
+import { Check, CircleAlert, CircleDot, Pause } from "lucide-react";
+import { EntityIcon } from "@/components/entity-icon";
 import { Button } from "@/components/ui/button-clean";
 import type { AgentGraph, AgentNode } from "./model";
 import { countsLabel } from "./model";
@@ -16,13 +18,6 @@ import {
   leadingActivity,
   activityTone,
 } from "./ObservationStatus";
-
-function agentColor(id: string) {
-  let hash = 0;
-  for (const character of id)
-    hash = (hash * 31 + character.codePointAt(0)!) >>> 0;
-  return `var(--chart-${(hash % 5) + 1})`;
-}
 
 function AgentSummary({
   agent,
@@ -54,9 +49,14 @@ function AgentSummary({
       aria-label={`${agent.name}，${agent.call_count} 个任务，${countsLabel(agent.activity_counts)}`}
     >
       <AgentIdentity name={agent.name} root={root} />
-      <span className="min-w-0 flex-1">
-        <span className="observation-agent-name">{agent.name}</span>
-        <span className="observation-agent-caption">
+      <span className="observation-agent-main">
+        <span className="observation-agent-name" title={agent.name}>
+          {agent.name}
+        </span>
+        <span
+          className="observation-agent-caption"
+          title={countsLabel(agent.activity_counts)}
+        >
           {root ? "主智能体" : "协作智能体"} · {agent.call_count} 个任务
           {Object.values(agent.activity_counts).filter((count) => count > 0)
             .length > 1 && (
@@ -81,6 +81,17 @@ export function AgentRelations({
   onSelect: (kind: "node" | "edge", id: string) => void;
   details?: ReactNode;
 }) {
+  const palette = useRef(new Map<string, number>());
+  const identities = JSON.stringify(graph.nodes.map((node) => node.id).sort());
+  const colors = useMemo(() => {
+    palette.current = assignIdentityColors(
+      palette.current,
+      JSON.parse(identities),
+    );
+    return palette.current;
+  }, [identities]);
+  const agentColor = (id: string) =>
+    `var(--agent-identity-${colors.get(id) ?? 1})`;
   const topology = JSON.stringify({
     nodes: graph.nodes.map((node) => node.id).sort(),
     edges: graph.edges
@@ -94,23 +105,13 @@ export function AgentRelations({
   return (
     <section className="observation-relations" aria-label="智能体协作关系">
       <div className="observation-relations-intro">
-        <GitBranch size={16} aria-hidden="true" />
+        <EntityIcon kind="delegation" />
         <span>协作关系</span>
       </div>
       <div className="observation-relation-legend" aria-label="协作图图例">
-        <p>箭头指向接收任务的智能体，连线与接收方同色。</p>
-        <ul aria-label="智能体颜色">
-          {graph.nodes.map((agent) => (
-            <li key={agent.id}>
-              <span
-                className="observation-identity-dot"
-                style={{ backgroundColor: agentColor(agent.id) }}
-                aria-hidden="true"
-              />
-              {agent.name}
-            </li>
-          ))}
-        </ul>
+        {graph.edges.length > 0 && (
+          <p>箭头指向接收任务的智能体，连线与接收方同色。</p>
+        )}
         <div
           className="observation-relation-status-legend"
           aria-label="状态颜色"

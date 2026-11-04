@@ -8,7 +8,7 @@ type DetailsModel = {
 const DetailsContext = createContext<DetailsModel | null>(null);
 
 /** Request navigation and native-page caches outlive either responsive panel surface. */
-export function ConversationDetailsProvider({
+function ConversationDetailsSource({
   conversationId,
   enabled,
   children,
@@ -18,6 +18,23 @@ export function ConversationDetailsProvider({
     <DetailsContext.Provider value={{ conversationId, model }}>
       {children}
     </DetailsContext.Provider>
+  );
+}
+
+/** A conversation boundary resets view state together with its native readers. */
+export function ConversationDetailsProvider({
+  conversationId,
+  enabled,
+  children,
+}: PropsWithChildren<{ conversationId: string; enabled: boolean }>) {
+  return (
+    <ConversationDetailsSource
+      key={conversationId}
+      conversationId={conversationId}
+      enabled={enabled}
+    >
+      {children}
+    </ConversationDetailsSource>
   );
 }
 

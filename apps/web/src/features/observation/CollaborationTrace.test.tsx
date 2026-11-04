@@ -85,7 +85,7 @@ function mount() {
   fireEvent.click(screen.getByRole("button", { name: /^展开展开验收/ }));
 }
 
-test("successful message-only history replaces loading with explicit feedback, never an empty expanded row", async () => {
+test("message-only history displays Model without inventing a missing start", async () => {
   const pending = pendingPage();
   vi.mocked(platformRequest).mockReturnValue(pending.promise);
   mount();
@@ -95,15 +95,19 @@ test("successful message-only history replaces loading with explicit feedback, n
     "aria-expanded",
     "true",
   );
-  expect(await screen.findByText("本次没有工具调用或重试记录")).toBeTruthy();
+  expect(
+    await screen.findByRole("button", { name: "查看记录：Model" }),
+  ).toBeTruthy();
   expect(screen.queryByText("正在读取执行记录…")).toBeNull();
   expect(screen.queryByText("记录不完整")).toBeNull();
   expect(screen.queryByText("其他记录")).toBeNull();
-  expect(screen.queryByText("时间未知")).toBeNull();
+  expect(
+    screen.getByRole("button", { name: /Model · 已完成 · 时间未知/ }),
+  ).toBeTruthy();
   expect(platformRequest).toHaveBeenCalledTimes(1);
 });
 
-test("native English retry events remain visible instead of being discarded by translated-name matching", async () => {
+test("native retry events remain attached to a single pending Model record", async () => {
   vi.mocked(platformRequest).mockResolvedValue(
     page([
       event(3, "llm/retry", { attempt: 1 }),
@@ -112,11 +116,11 @@ test("native English retry events remain visible instead of being discarded by t
   );
   mount();
   expect(
-    await screen.findByRole("button", { name: "查看记录：llm/retry" }),
+    await screen.findByRole("button", { name: "查看记录：Model" }),
   ).toBeTruthy();
   expect(
-    screen.getByRole("button", { name: "查看记录：llm/retry-started" }),
-  ).toBeTruthy();
+    screen.queryByRole("button", { name: "查看记录：llm/retry-started" }),
+  ).toBeNull();
   expect(screen.queryByText("本次没有工具调用或重试记录")).toBeNull();
 });
 

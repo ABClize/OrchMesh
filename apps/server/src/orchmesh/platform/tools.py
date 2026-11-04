@@ -7,7 +7,9 @@ from sqlalchemy import select
 from ..storage import AgentDefinition, Memory, Preference, Task, ToolReceipt
 
 
-def definitions(creator: bool, skill_admin: bool = False) -> list[dict]:
+def definitions(
+    creator: bool, skill_admin: bool = False, skill_author: bool = False
+) -> list[dict]:
     tools = [
         {
             "name": "search_knowledge",
@@ -92,6 +94,25 @@ def definitions(creator: bool, skill_admin: bool = False) -> list[dict]:
             "parameters": {"task_id": {"type": "string", "required": True}},
         },
     ]
+    if skill_author:
+        tools.append(
+            {
+                "name": "save_skill_draft",
+                "description": (
+                    "Save a complete directory from this task's /workspace/ "
+                    "as the user's private draft. Write SKILL.md and all resources "
+                    "first. Returns draft_id after validation and persistence. "
+                    "The user submits for review in the UI; this never publishes. "
+                    "To update a draft supply its id and version. "
+                    "Pending submissions stay frozen."
+                ),
+                "parameters": {
+                    "path": {"type": "string", "required": True},
+                    "id": {"type": "string"},
+                    "version": {"type": "integer"},
+                },
+            }
+        )
     if creator:
         tools.extend(
             [
@@ -190,13 +211,17 @@ def definitions(creator: bool, skill_admin: bool = False) -> list[dict]:
 
 
 async def invoke(engine, task: Task, name: str, args: dict, call_id: str):
-    if name not in {tool["name"] for tool in definitions(True, True)}:
+    if name not in {tool["name"] for tool in definitions(True, True, True)}:
         raise ValueError("Unknown platform tool")
     key = f"{task.id}:{call_id}"
     async with engine.db.sessions() as session:
         receipt = await session.get(ToolReceipt, key)
         if receipt:
             return receipt.result
+    if name == "save_skill_draft":
+        from .skill_authoring import save_from_task
+
+        return await save_from_task(engine, task, args, key)
     if name in (
         "list_skills",
         "import_skill",

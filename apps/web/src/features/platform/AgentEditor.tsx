@@ -5,6 +5,7 @@ import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useEffect, useState } from "react";
 import { cn } from "cn";
 import { X } from "lucide-react";
+import { EntityIcon } from "@/components/entity-icon";
 import {
   SheetHeader,
   SheetTitle,
@@ -158,12 +159,27 @@ export function AgentEditor({
       >
         <div className={cn(embedded && "min-h-0 flex-1 overflow-y-auto p-6")}>
           <Tabs value={tab} onValueChange={setTab} className="mb-5">
-            <TabsList>
-              <TabsTrigger value="basic">基本信息</TabsTrigger>
-              <TabsTrigger value="rules">提示词</TabsTrigger>
-              <TabsTrigger value="tools">工具</TabsTrigger>
-              <TabsTrigger value="knowledge">知识库</TabsTrigger>
-              <TabsTrigger value="skills">技能</TabsTrigger>
+            <TabsList className="agent-editor-tabs">
+              <TabsTrigger value="basic">
+                <EntityIcon kind="agent" />
+                基本信息
+              </TabsTrigger>
+              <TabsTrigger value="rules">
+                <EntityIcon kind="prompt" />
+                提示词
+              </TabsTrigger>
+              <TabsTrigger value="tools">
+                <EntityIcon kind="tool" />
+                工具
+              </TabsTrigger>
+              <TabsTrigger value="knowledge">
+                <EntityIcon kind="knowledge" />
+                知识库
+              </TabsTrigger>
+              <TabsTrigger value="skills">
+                <EntityIcon kind="skill" />
+                技能
+              </TabsTrigger>
             </TabsList>
           </Tabs>
           <FieldGroup>
@@ -245,6 +261,7 @@ export function AgentEditor({
                     />
                     <div className="flex flex-col gap-1">
                       <FieldLabel htmlFor={`capability-${tool.id}`}>
+                        <EntityIcon kind="tool" />
                         {tool.name}
                       </FieldLabel>
                       <p className="text-sm text-muted-foreground">

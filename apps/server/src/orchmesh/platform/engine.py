@@ -41,6 +41,7 @@ if TYPE_CHECKING:
     from .protocol import Protocol
 
 ACTIVE = ("queued", "running", "waiting")
+SETTLED = ("completed", "failed", "stopped", "waiting_message")
 _engine = None
 
 
@@ -62,13 +63,33 @@ async def run_session(task_id: str, continuation: bool, answer: dict | None) -> 
 
 
 @DBOS.step()
-async def publish(task_id: str, result: dict) -> None:
+async def publish(task_id: str, result: dict) -> dict:
     async with engine().db.sessions.begin() as session:
-        task = await require_record(session, Task, task_id)
+        task = await session.scalar(
+            select(Task).where(Task.id == task_id).with_for_update()
+        )
+        if task is None:
+            raise RuntimeError("Task not found")
+        phase = result["phase"]
+        resume_answer = None
         if task.status != "stopped":
+            if phase == "waiting_message":
+                # Serialize against answer admission. An answer committed before
+                # the deadline wins even if its worker notification was delayed.
+                for question in result.get("expiredQuestions", []):
+                    accepted = await session.get(
+                        Answer, f"{task_id}:{question['callId']}"
+                    )
+                    if accepted:
+                        resume_answer = {
+                            "call_id": accepted.call_id,
+                            "answer": accepted.answer,
+                        }
+                        phase = "question"
+                        break
             task.status = (
-                result["phase"]
-                if result["phase"] in ("failed", "completed")
+                phase
+                if phase in ("failed", "completed", "waiting_message")
                 else "waiting"
             )
             from .artifacts import capture
@@ -77,14 +98,29 @@ async def publish(task_id: str, result: dict) -> None:
                 task.messages = await capture(
                     engine(), session, task, history(result["events"])[0]
                 )
-            task.questions = result.get("questions", [])
+            questions = (
+                result.get("expiredQuestions", [])
+                if resume_answer
+                else result.get("questions", [])
+            )
+            task.questions = [
+                {
+                    **q,
+                    **(
+                        {"deadline": result["questionDeadline"]}
+                        if result.get("questionDeadline")
+                        else {}
+                    ),
+                }
+                for q in questions
+            ]
             task.error = result.get("error") or (
                 "DSH execution did not complete; saved session is retained."
                 if task.status == "failed"
                 else None
             )
             task.revision += 1
-            if task.status in ("completed", "failed"):
+            if task.status in ("completed", "failed", "waiting_message"):
                 if task.session_id is not None:
                     task.session_end_seq = result["endSeqExclusive"]
                 task.finished_at = task.finished_at or datetime.now(UTC).isoformat()
@@ -94,17 +130,24 @@ async def publish(task_id: str, result: dict) -> None:
     protocol = engine().protocol
     if protocol is not None:
         await protocol.project(task_id)
+    return {"phase": phase, "resumeAnswer": resume_answer}
 
 
 @DBOS.step()
-async def mark_failed(task_id: str):
+async def mark_failed(task_id: str, timed_out: bool = False):
     await engine().seal_terminal(task_id)
     async with engine().db.sessions.begin() as session:
         task = await require_record(session, Task, task_id)
         if task.status != "stopped":
             task.status = "failed"
             task.finished_at = task.finished_at or datetime.now(UTC).isoformat()
-            task.error = "Task execution failed. Saved session and files are retained."
+            task.error = (
+                "平台操作取消尚未确认，已保留执行占用；请核对操作状态。"
+                if task_id in engine().cleanup_pending
+                else "执行超时，已保留会话与文件；重试前请核对工具及沙盒状态。"
+                if timed_out
+                else "Task execution failed. Saved session and files are retained."
+            )
     protocol = engine().protocol
     if protocol is not None:
         await protocol.project(task_id)
@@ -116,16 +159,24 @@ async def execute_task(task_id: str):
     while True:
         try:
             result = await run_session(task_id, continuation, answer)
-            await publish(task_id, result)
-        except Exception:
-            await mark_failed(task_id)
+            result.update(await publish(task_id, result) or {})
+        except Exception as error:
+            await mark_failed(task_id, timed_out=isinstance(error, TimeoutError))
             raise
-        if result["phase"] in ("completed", "failed", "stopped"):
+        if result["phase"] in SETTLED:
             return
         if result["phase"] == "question":
-            answer = None
+            answer = result.get("resumeAnswer")
             while answer is None:
-                answer = await DBOS.recv_async(topic="answer", timeout_seconds=86400)
+                deadline = result.get("questionDeadline")
+                seconds = (
+                    max(0, deadline / 1000 - datetime.now(UTC).timestamp())
+                    if deadline
+                    else 86400
+                )
+                answer = await DBOS.recv_async(topic="answer", timeout_seconds=seconds)
+                if answer is None and deadline:
+                    answer = {"timeout": True}
         else:
             answer = None
         continuation = True
@@ -138,6 +189,7 @@ class Engine:
         self.client: DBOSClient | None = None
         self.protocol: Protocol | None = None
         self.live = {}
+        self.cleanup_pending: set[str] = set()
 
     async def start(self):
         global _engine
@@ -168,11 +220,15 @@ class Engine:
         prompt: str,
         request_id: str,
         *,
+        skills: list[dict] | None = None,
         agent_id: str | None = None,
         parent: Task | None = None,
         a2a_id: str | None = None,
         a2a_context: str | None = None,
     ) -> str:
+        from .capabilities import request_identity, select_capabilities
+
+        skills = skills or []
         async with self.settings._model_lock, self.db.sessions.begin() as session:
             # Conversation row lock also serializes identical request
             # IDs and history heads.
@@ -203,6 +259,8 @@ class Engine:
                 if (
                     existing.prompt != prompt
                     or existing.conversation_id != conversation_id
+                    or existing.definition.get("input_capabilities", {"skills": []})
+                    != request_identity(skills)
                 ):
                     raise HTTPException(409, "Request identity conflict")
                 return existing.id
@@ -248,6 +306,7 @@ class Engine:
                             self, session, previous, history(sealed["events"])[0]
                         )
             prompts = read_prompts(self.settings)
+            definition: dict
             version_id, definition = (
                 "assistant-v1",
                 {"name": "OrchMesh", "instructions": prompts.assistant},
@@ -281,6 +340,52 @@ class Engine:
             if conversation.creator:
                 definition = {"name": "Agent Builder", "instructions": prompts.builder}
                 version_id = "builder-v1"
+            elif not selected:
+                from .skills import default_assistant_skills
+
+                try:
+                    if conversation.skill_trial:
+                        from ..storage import SkillDraft, SkillRevision
+
+                        trial_binding = conversation.skill_trial
+                        draft = await session.get(SkillDraft, trial_binding["draft_id"])
+                        revision = await session.get(
+                            SkillRevision, trial_binding["revision"]
+                        )
+                        if not draft or draft.owner_id != owner or not revision:
+                            raise HTTPException(404, "Private skill trial unavailable")
+                        definition["skills"] = [
+                            {
+                                "id": draft.id,
+                                "revision": revision.id,
+                                "name": revision.definition["name"],
+                                "description": revision.definition["description"],
+                            }
+                        ]
+                        definition["skill_trial"] = trial_binding
+                    else:
+                        definition["skills"] = await default_assistant_skills(session)
+                        definition["skill_authoring"] = True
+                        definition["skill_authoring_instructions"] = (
+                            "本任务允许在 /workspace/ 创作新技能。"
+                            "写好完整 SKILL.md 和所有资源后，"
+                            "调用 save_skill_draft 自动保存本人私有草稿，"
+                            "核对返回的草稿 ID。"
+                            "这与管理公共技能库不同，不授予安装、编辑或发布公共技能的权限。"
+                            "由用户在界面明确提交审核，管理员通过后才能发布。"
+                        )
+                except ValueError as error:
+                    raise HTTPException(422, str(error)) from None
+            definition = copy.deepcopy(definition)
+            if not parent:
+                await select_capabilities(
+                    session,
+                    owner,
+                    prompt,
+                    definition,
+                    skills,
+                    pinned=bool(selected or conversation.skill_trial),
+                )
             # Native user/tool/assistant history is restored by DSH itself.
             # SQL projections are display data, never model context.
             inherited_inputs = (conversation.session_fork or {}).get("input_ids", [])
@@ -380,8 +485,12 @@ class Engine:
         # including setup, cancellation, sealing and sandbox cleanup.
         self.live[task_id] = Messages()
         try:
-            result = await self._run(task_id, continuation, answer)
-            if result["phase"] in ("completed", "failed"):
+            # Bound the active worker segment, including setup. DBOS waits after
+            # this segment exits consume no worker budget. Expiry is a failure,
+            # never a replayable SIGKILL.
+            async with asyncio.timeout(self.settings.run_timeout):
+                result = await self._run(task_id, continuation, answer)
+            if result["phase"] in ("completed", "failed", "waiting_message"):
                 await self.final_events(task_id, result)
             return result
         finally:
@@ -392,7 +501,8 @@ class Engine:
                     await self.seal_terminal(task_id)
                 await self.sandboxes.release(task_id)
             finally:
-                self.live.pop(task_id, None)
+                if task_id not in self.cleanup_pending:
+                    self.live.pop(task_id, None)
 
     async def final_events(self, task_id: str, result: dict) -> None:
         """Read only this Task's physical suffix after its worker has exited."""
@@ -496,6 +606,9 @@ class Engine:
 
         async with self.db.sessions() as session:
             skills = await task_skills(session, task.definition.get("skills", []), root)
+            from .mcp import task_mcps
+
+            mcp_configs = await task_mcps(session, self.settings, task.owner_id)
             owner = await session.get(User, task.owner_id)
             skill_admin = bool(owner and owner.is_superuser)
         remote = None
@@ -564,7 +677,16 @@ class Engine:
                 else DEFAULTS.platform,
             }
         )
-        specs = definitions(conversation.creator, skill_admin)
+        specs = definitions(
+            conversation.creator,
+            skill_admin,
+            skill_author=bool(task.definition.get("skill_authoring"))
+            and task.version_id == "assistant-v1"
+            and not task.agent_id
+            and not task.parent_id
+            and not conversation.creator
+            and not conversation.skill_trial,
+        )
         if not memory_enabled:
             specs = [spec for spec in specs if spec["name"] != "remember_preference"]
         permissions = task.definition.get("tools", ["execution", "collaboration"])
@@ -588,11 +710,13 @@ class Engine:
             "task": task_id,
             "sessionId": task.session_id or task.id,
             "persistenceRoot": str(binding(self.settings, task)[0]),
+            "outputRoot": str(self.settings.data_dir / "dsh" / "tool-outputs"),
             "startSeq": task.session_start_seq if task.session_id is not None else 0,
             "fork": conversation.session_fork
             if task.parent_id is None and (conversation.session_fork or {}).get("root")
             else None,
             "skills": skills,
+            "mcps": mcp_configs,
             "root": str(root),
             "version": task.version_id,
             "promptParts": prompt_parts,
@@ -640,13 +764,15 @@ class Engine:
             return total
 
         stderr_task = asyncio.create_task(drain_stderr())
-        handlers: set[asyncio.Task] = set()
+        handlers: dict[str, asyncio.Task] = {}
 
         async def handle_tool(packet):
             assert proc.stdin is not None
             try:
                 if packet["name"] == "user_question":
                     response = await self.wait_question(task, packet, proc)
+                    if response is None:
+                        return
                 else:
                     response = await invoke(
                         self, task, packet["name"], packet["args"], packet["id"]
@@ -697,8 +823,18 @@ class Engine:
                     scoped = True
                 elif kind == "tool":
                     handler = asyncio.create_task(handle_tool(packet))
-                    handlers.add(handler)
-                    handler.add_done_callback(handlers.discard)
+                    handlers[packet["id"]] = handler
+                    handler.add_done_callback(
+                        lambda done, identifier=packet["id"]: (
+                            handlers.pop(identifier, None)
+                            if handlers.get(identifier) is done
+                            else None
+                        )
+                    )
+                elif kind == "tool_cancel":
+                    handler = handlers.get(packet["id"])
+                    if handler is not None:
+                        handler.cancel()
                 elif scoped and kind in ("stream", "event"):
                     notification = {
                         "method": "orchmesh.stream"
@@ -732,7 +868,7 @@ class Engine:
                 result["error"] = (
                     "DSH execution did not complete; saved session is retained."
                 )
-            if result["phase"] == "completed":
+            if result["phase"] in ("completed", "waiting_message"):
                 async with self.db.sessions() as session:
                     pending = list(
                         await session.scalars(
@@ -757,14 +893,31 @@ class Engine:
                     result["phase"] = "dependencies"
             return result
         finally:
-            pending_handlers = list(handlers)
-            for handler in pending_handlers:
-                handler.cancel()
-            if pending_handlers:
-                await asyncio.gather(*pending_handlers, return_exceptions=True)
+            # Kill the isolated worker before waiting on handler cleanup. A
+            # blocked Node event loop cannot prevent its process being stopped.
             if proc.returncode is None:
                 proc.kill()
                 await proc.wait()
+            pending_handlers = list(handlers.values())
+            for handler in pending_handlers:
+                handler.cancel()
+            if pending_handlers:
+                done, pending = await asyncio.wait(pending_handlers, timeout=2)
+                await asyncio.gather(*done, return_exceptions=True)
+                if pending:
+                    # An owned Python operation that ignores cancellation must
+                    # not block worker teardown or allow a second Session writer.
+                    # Retain existing admission ownership until it really ends.
+                    self.cleanup_pending.add(task_id)
+
+                    def settled(_done):
+                        if all(handler.done() for handler in pending):
+                            self.cleanup_pending.discard(task_id)
+                            self.live.pop(task_id, None)
+
+                    for handler in pending:
+                        handler.add_done_callback(settled)
+                    logger.error("task.cleanup_pending task_id=%s", task_id)
             stderr_bytes = await stderr_task
             logger.info(
                 "task.worker_exit task_id=%s code=%s stderr_bytes=%s",
@@ -780,7 +933,17 @@ class Engine:
                 raise asyncio.CancelledError()
             saved.questions = [
                 q for q in saved.questions if q["callId"] != packet["id"]
-            ] + [{"callId": packet["id"], "questions": packet["args"]["questions"]}]
+            ] + [
+                {
+                    "callId": packet["id"],
+                    "questions": packet["args"]["questions"],
+                    **(
+                        {"deadline": packet["args"]["deadline"]}
+                        if "deadline" in packet["args"]
+                        else {}
+                    ),
+                }
+            ]
             saved.status = "waiting"
         while process.returncode is None:
             async with self.db.sessions() as session:
@@ -793,6 +956,9 @@ class Engine:
                         saved.status = "running"
                         saved.questions = []
                     return answer.answer
+                deadline = packet["args"].get("deadline")
+                if deadline and datetime.now(UTC).timestamp() * 1000 >= deadline:
+                    return None
             await asyncio.sleep(0.2)
         return {"answers": []}
 

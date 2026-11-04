@@ -1,10 +1,5 @@
-import {
-  ChevronsUpDown,
-  LogOut,
-  Settings2,
-  ShieldUser,
-  UserRound,
-} from "lucide-react";
+import { ChevronsUpDown, LogOut, Settings2, ShieldUser } from "lucide-react";
+import { EntityIcon } from "@/components/entity-icon";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -38,7 +33,7 @@ export function AccountMenu({
           aria-label="账户菜单"
         >
           <span className="account-avatar">
-            <UserRound />
+            <EntityIcon kind="user" />
           </span>
           <span className="flex flex-1 flex-col items-start gap-0.5">
             <span>{email.split("@")[0]}</span>

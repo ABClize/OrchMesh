@@ -1,12 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import {
-  cleanup,
-  fireEvent,
-  render,
-  screen,
-  within,
-} from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { AgentRelations } from "./AgentRelations";
 import type { AgentGraph } from "./model";
 vi.mock("@/components/ui/button-clean", () => ({
@@ -57,6 +51,62 @@ const graph: AgentGraph = {
   })),
   calls: [],
 };
+
+test("single and multiple agents keep the same identity color without avatar dots or duplicate legends", () => {
+  const single = { ...graph, nodes: [graph.nodes[0]], edges: [] };
+  const { rerender } = render(
+    <AgentRelations graph={single} selected={null} onSelect={vi.fn()} />,
+  );
+  expect(screen.queryByRole("list", { name: "智能体颜色" })).toBeNull();
+  const lone = screen.getByRole("button", { name: /^A，/ });
+  expect(lone.querySelector(".observation-identity-dot")).toBeNull();
+  expect(screen.queryByText(/箭头指向/)).toBeNull();
+  rerender(<AgentRelations graph={graph} selected={null} onSelect={vi.fn()} />);
+  expect(screen.queryByRole("list", { name: "智能体颜色" })).toBeNull();
+  const node = screen.getByRole("button", { name: /^A，/ });
+  expect(node.querySelector(".observation-identity-dot")).toBeNull();
+  const identity = node.style.getPropertyValue("--agent-color");
+  rerender(
+    <AgentRelations graph={single} selected={null} onSelect={vi.fn()} />,
+  );
+  expect(
+    screen
+      .getByRole("button", { name: /^A，/ })
+      .querySelector(".observation-identity-dot"),
+  ).toBeNull();
+  expect(lone.style.getPropertyValue("--agent-color")).toBe(identity);
+  rerender(<AgentRelations graph={graph} selected={null} onSelect={vi.fn()} />);
+  expect(
+    screen
+      .getByRole("button", { name: /^A，/ })
+      .style.getPropertyValue("--agent-color"),
+  ).toBe(identity);
+});
+test("a single Agent's self call matches its card border without an identity dot", () => {
+  const { container } = render(
+    <AgentRelations
+      graph={{
+        ...graph,
+        nodes: [graph.nodes[0]],
+        edges: graph.edges.filter(
+          (edge) => edge.source === "A" && edge.target === "A",
+        ),
+      }}
+      selected={null}
+      onSelect={vi.fn()}
+    />,
+  );
+  const node = screen.getByRole("button", { name: /^A，/ });
+  const identity = node.style.getPropertyValue("--agent-color");
+  expect(identity).toMatch(/^var\(--agent-identity-[1-8]\)$/);
+  expect(node.querySelector(".observation-identity-dot")).toBeNull();
+  expect(
+    container
+      .querySelector('[data-edge-id="A-A"] .relationship-line')
+      ?.getAttribute("style"),
+  ).toContain(identity);
+});
+
 test("cycles, self calls and isolated agents remain finite and direction buttons select edge identities", () => {
   const onSelect = vi.fn();
   render(
@@ -136,11 +186,9 @@ test("real agent identity colors stay stable across reordering, renaming and new
   const second = screen.getByRole("button", { name: /^B，/ });
   const colorA = first.style.getPropertyValue("--agent-color");
   const colorB = second.style.getPropertyValue("--agent-color");
-  expect(colorA).toMatch(/^var\(--chart-[1-5]\)$/);
+  expect(colorA).toMatch(/^var\(--agent-identity-[1-8]\)$/);
   expect(colorA).not.toBe(colorB);
-  const legend = screen.getByRole("list", { name: "智能体颜色" });
-  expect(within(legend).getByText("A")).toBeTruthy();
-  expect(within(legend).getByText("B")).toBeTruthy();
+  expect(screen.queryByRole("list", { name: "智能体颜色" })).toBeNull();
   expect(
     screen.getByText("箭头指向接收任务的智能体，连线与接收方同色。"),
   ).toBeTruthy();

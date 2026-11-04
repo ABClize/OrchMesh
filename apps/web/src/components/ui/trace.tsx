@@ -128,8 +128,11 @@ function TraceCollapsibleTrigger({
 function TraceCollapsibleContent({
   className,
   children,
+  variant = "indent",
   ...props
-}: Omit<React.ComponentProps<typeof CollapsibleContent>, "asChild">) {
+}: Omit<React.ComponentProps<typeof CollapsibleContent>, "asChild"> & {
+  variant?: "indent" | "plain";
+}) {
   return (
     <CollapsibleContent
       data-slot="trace-collapsible-content"
@@ -139,7 +142,9 @@ function TraceCollapsibleContent({
       <div
         data-slot="trace-collapsible-content-inner"
         className={cn(
-          "mt-2 mb-1 ml-[calc(--spacing(2)-1px)] min-w-0 border-l pr-1 pl-4 leading-relaxed wrap-break-word text-muted-foreground",
+          "min-w-0 leading-relaxed wrap-break-word text-muted-foreground",
+          variant === "indent" &&
+            "mt-2 mb-1 ml-[calc(--spacing(2)-1px)] border-l pr-1 pl-4",
           className,
         )}
       >

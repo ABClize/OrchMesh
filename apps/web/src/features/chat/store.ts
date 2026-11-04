@@ -28,6 +28,12 @@ export type Snapshot = {
   status: string;
   run_id: string | null;
   cursor: number;
+  pending_questions?: {
+    task_id: string;
+    parent_id: string | null;
+    name: string;
+    questions: Record<string, unknown>[];
+  }[];
   read_only?: boolean;
   history_notice?: string | null;
   activity?: import("./activity-types").Activity | null;
@@ -64,6 +70,7 @@ const empty = {
   read_only: false,
   history_notice: null,
   activity: null,
+  pending_questions: [],
 } satisfies Snapshot & { current: null };
 
 export const useChat = create<State>((set) => ({

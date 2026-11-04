@@ -1,5 +1,4 @@
 import {
-  Bot,
   MessageSquare,
   MoreHorizontal,
   Pencil,
@@ -7,6 +6,7 @@ import {
   Upload,
   ArrowUpRight,
 } from "lucide-react";
+import { EntityIcon } from "@/components/entity-icon";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import {
@@ -54,7 +54,7 @@ export function AgentCard({
       <CardHeader>
         <div className="flex items-center justify-between gap-3">
           <div className="agent-library-icon">
-            <Bot aria-hidden="true" />
+            <EntityIcon kind="agent" />
           </div>
           <Badge
             variant={changed ? "warning" : published ? "success" : "secondary"}

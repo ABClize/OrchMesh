@@ -79,3 +79,25 @@ test("failed connection test keeps the draft and never saves it", async () => {
     expect.any(Object),
   );
 });
+
+test("custom route capacities are saved with the model configuration", async () => {
+  vi.mocked(platformRequest).mockResolvedValue({});
+  const saved = setup();
+  fireEvent.change(screen.getByLabelText("上下文窗口（tokens）"), {
+    target: { value: "8192" },
+  });
+  fireEvent.change(screen.getByLabelText("输出上限（tokens）"), {
+    target: { value: "1024" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "保存模型" }));
+  await waitFor(() => expect(saved).toHaveBeenCalled());
+  expect(platformRequest).toHaveBeenCalledWith(
+    "/settings/models",
+    "PUT",
+    expect.objectContaining({
+      context_window: 8192,
+      max_output_tokens: 1024,
+      api_key: "",
+    }),
+  );
+});

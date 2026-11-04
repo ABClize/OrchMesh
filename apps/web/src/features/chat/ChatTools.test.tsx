@@ -17,14 +17,9 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { Thread } from "@/components/assistant-ui/elements/thread.aui";
 import { useDetails } from "@/features/observation/detailsStore";
 import { AffectTool } from "./AffectTool";
-import {
-  DetailsActionsProvider,
-  ReplyDetailsAction,
-} from "./ReplyDetailsAction";
 import type { PropsWithChildren } from "react";
 
 const components = {
-  AssistantMessageFooter: ReplyDetailsAction,
   ToolFallback: AffectTool,
   ToolGroup: ({ children }: PropsWithChildren) => <div>{children}</div>,
 };
@@ -56,7 +51,20 @@ function message(id: string, taskId?: string, running = false): ThreadMessage {
     },
   };
 }
-function Harness({ messages }: { messages: ThreadMessage[] }) {
+function Harness({
+  messages,
+  latestTaskId,
+}: {
+  messages: ThreadMessage[];
+  latestTaskId?: string | null;
+}) {
+  const source = messages.at(-1)?.metadata.custom.orchmeshTaskId;
+  const latest =
+    latestTaskId === undefined
+      ? typeof source === "string"
+        ? source
+        : null
+      : latestTaskId;
   const runtime = useExternalStoreRuntime({
     messages,
     convertMessage: (value) => value,
@@ -66,9 +74,9 @@ function Harness({ messages }: { messages: ThreadMessage[] }) {
   return (
     <AssistantRuntimeProvider runtime={runtime}>
       <TooltipProvider>
-        <DetailsActionsProvider conversationId="conversation">
+        <div data-latest-task={latest}>
           <Thread components={components} readOnly />
-        </DetailsActionsProvider>
+        </div>
       </TooltipProvider>
     </AssistantRuntimeProvider>
   );
@@ -104,7 +112,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-test("reply and tool actions use exact message provenance even with identical replies and reused tool IDs", () => {
+test("tools retain their provenance without duplicate detail buttons", () => {
   render(
     <Harness
       messages={[
@@ -114,31 +122,21 @@ test("reply and tool actions use exact message provenance even with identical re
       ]}
     />,
   );
-  const replies = screen.getAllByRole("button", { name: "查看本次详情" });
-  const tools = screen.getAllByRole("button", { name: "查看详情" });
-  expect(replies).toHaveLength(2);
-  expect(tools).toHaveLength(2);
-  fireEvent.click(replies[0]);
-  expect(useDetails.getState().target).toEqual({
-    conversationId: "conversation",
-    taskId: "task-old",
-    tab: "process",
-  });
-  fireEvent.click(tools[1]);
-  expect(useDetails.getState().target).toEqual({
-    conversationId: "conversation",
-    taskId: "task-current",
-    toolCallId: "same-raw-call",
-    tab: "process",
-  });
-  const version = useDetails.getState().navigationVersion;
-  fireEvent.click(replies[1]);
-  expect(useDetails.getState().target).toEqual({
-    conversationId: "conversation",
-    taskId: "task-current",
-    tab: "process",
-  });
-  expect(useDetails.getState().navigationVersion).toBe(version + 1);
+  expect(screen.queryByRole("button", { name: "查看详情" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "查看本次详情" })).toBeNull();
+  expect(useDetails.getState().open).toBe(false);
+});
+
+test("admitting a new request hides prior detail actions before its first reply arrives", () => {
+  const messages = [message("old", "task-old")];
+  const view = render(<Harness messages={messages} latestTaskId="task-old" />);
+  expect(screen.queryByRole("button", { name: "查看本次详情" })).toBeNull();
+  view.rerender(<Harness messages={messages} latestTaskId="task-new" />);
+  expect(screen.queryByRole("button", { name: "查看本次详情" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "查看详情" })).toBeNull();
+  expect(
+    screen.getByRole("button", { name: /运行命令.*执行完成/ }),
+  ).toBeTruthy();
 });
 
 test("legacy tools retain expansion and copying without offering a guessed Task jump", async () => {

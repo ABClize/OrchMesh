@@ -54,7 +54,7 @@ export function ModelEditor({
     makeDefault !== (catalog.default === model.key) ||
     mapping !== initialMapping;
   useUnsavedChanges(dirty);
-  const update = (key: keyof Profile, value: string | null) => {
+  const update = (key: keyof Profile, value: string | number | null) => {
     setForm((prev) => ({ ...prev, [key]: value }));
     setResult(null);
     action.reset();
@@ -211,9 +211,38 @@ export function ModelEditor({
               </Field>
               <details>
                 <summary className="cursor-pointer text-sm text-muted-foreground">
-                  高级设置：手动配置思考强度
+                  高级设置：思考强度与上下文
                 </summary>
                 <FieldGroup className="mt-4">
+                  {(
+                    [
+                      ["context_window", "上下文窗口（tokens）", 1024],
+                      ["max_output_tokens", "输出上限（tokens）", 1],
+                    ] as const
+                  ).map(([key, label, minimum]) => (
+                    <Field key={key}>
+                      <FieldLabel htmlFor={`model-${key}`}>{label}</FieldLabel>
+                      <Input
+                        id={`model-${key}`}
+                        type="number"
+                        min={minimum}
+                        step={1}
+                        value={form[key] ?? ""}
+                        placeholder="留空使用模型目录或适配器默认值"
+                        onChange={(e) =>
+                          update(
+                            key,
+                            e.target.value === ""
+                              ? null
+                              : Number(e.target.value),
+                          )
+                        }
+                      />
+                    </Field>
+                  ))}
+                  <FieldDescription>
+                    自定义接口请按服务商提供的容量填写，用于在上下文耗尽前压缩历史。输出上限须小于上下文窗口。
+                  </FieldDescription>
                   <Field>
                     <FieldLabel htmlFor="model-efforts">
                       思考强度参数（JSON，可选）

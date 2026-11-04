@@ -2,6 +2,7 @@ const labels: Readonly<Record<string, string>> = {
   bash: "运行命令",
   pwsh: "运行命令",
   read: "读取文件",
+  read_tool_output: "读取工具输出",
   write: "写入文件",
   edit: "修改文件",
   read_image: "查看图片",
@@ -27,6 +28,7 @@ const labels: Readonly<Record<string, string>> = {
   list_skills: "查找技能",
   import_skill: "导入技能",
   edit_skill_file: "修改技能文件",
+  save_skill_draft: "保存技能草稿",
   save_agent_draft: "保存智能体草稿",
 };
 

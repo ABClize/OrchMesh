@@ -145,12 +145,13 @@ async def test_result_requires_explicit_owned_terminal_read(app, monkeypatch):
     assert (await protocol.read_result(parent, "a"))["result"] == ["final only"]
 
 
-async def test_a2a_result_projects_final_text_not_history(app, monkeypatch):
+@pytest.mark.parametrize("status", ["completed", "waiting_message"])
+async def test_a2a_result_projects_final_text_not_history(app, monkeypatch, status):
     await seed(app)
     protocol = app.state.manager.protocol
     async with app.state.db.sessions.begin() as session:
         row = await session.get(Task, "a")
-        row.status = "completed"
+        row.status = status
         row.a2a_id = "a2a-a"
         row.a2a_context = "context"
         row.messages = [
@@ -166,4 +167,11 @@ async def test_a2a_result_projects_final_text_not_history(app, monkeypatch):
     monkeypatch.setattr(protocol.store, "save", save)
     await protocol.project("a")
     value = save.call_args.args[0]
+    from a2a.types import TaskState
+
+    assert value.status.state == (
+        TaskState.TASK_STATE_INPUT_REQUIRED
+        if status == "waiting_message"
+        else TaskState.TASK_STATE_COMPLETED
+    )
     assert [p.text for a in value.artifacts for p in a.parts] == ["final answer"]

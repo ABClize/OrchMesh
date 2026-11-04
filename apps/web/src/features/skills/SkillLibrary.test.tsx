@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import "@testing-library/jest-dom/vitest";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import {
   act,
@@ -17,6 +18,7 @@ vi.mock("@/features/auth/useAuth", () => ({ useAuth: vi.fn() }));
 vi.mock("@/lib/platform", () => ({ platformRequest: vi.fn(async () => []) }));
 afterEach(cleanup);
 beforeEach(() => {
+  vi.clearAllMocks();
   vi.mocked(platformRequest).mockImplementation(async () => []);
 });
 function page(admin: boolean) {
@@ -78,6 +80,101 @@ test("administrators get both import entry points", async () => {
   page(true);
   expect(await screen.findByRole("button", { name: "在线导入" })).toBeTruthy();
   expect(screen.getByLabelText("上传技能包")).toBeTruthy();
+});
+
+const deletable = {
+  id: "delete-skill",
+  name: "Deletable Skill",
+  description: "Deletion check",
+  enabled: true,
+  source: "upload",
+  revision: "revision-1",
+};
+
+test("skill deletion supports cancel, retains server errors, and updates the library only after success", async () => {
+  let removed = false;
+  let attempts = 0;
+  vi.mocked(platformRequest).mockImplementation(async (_path, method) => {
+    if (method === "DELETE") {
+      if (++attempts === 1) throw new Error("请先解除智能体草稿中的绑定。");
+      removed = true;
+      return { status: "deleted" };
+    }
+    return removed ? [] : [deletable];
+  });
+  page(true);
+  const button = await screen.findByRole("button", {
+    name: "删除",
+  });
+  fireEvent.click(button);
+  expect(screen.getByRole("alertdialog")).toHaveTextContent("Deletable Skill");
+  fireEvent.click(screen.getByRole("button", { name: "取消" }));
+  await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+  expect(attempts).toBe(0);
+  expect(button).toHaveFocus();
+  fireEvent.click(button);
+  fireEvent.click(screen.getByRole("button", { name: "确认删除" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("先解除");
+  expect(screen.getByRole("alertdialog")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "确认删除" }));
+  await screen.findByText("技能已删除。");
+  expect(screen.queryByRole("alertdialog")).toBeNull();
+  expect(await screen.findByText("还没有技能")).toBeTruthy();
+  expect(platformRequest).toHaveBeenCalledWith(
+    "/skills/delete-skill?revision=revision-1",
+    "DELETE",
+  );
+});
+
+test("detail deletion protects unsaved input and returns to the list without rereading the deleted detail", async () => {
+  let removed = false;
+  let detailReads = 0;
+  vi.mocked(platformRequest).mockImplementation(async (path, method) => {
+    if (method === "DELETE") {
+      removed = true;
+      return { status: "deleted" };
+    }
+    if (path === "/skills") return removed ? [] : [deletable];
+    detailReads++;
+    if (removed) throw new Error("不应重新读取已删除的详情");
+    return {
+      ...deletable,
+      files: { "SKILL.md": btoa("Original") },
+      used_by: [],
+      definition: { content: "Original" },
+    };
+  });
+  const client = page(true);
+  fireEvent.click(await screen.findByRole("button", { name: "编辑" }));
+  fireEvent.change(await screen.findByLabelText("文件内容"), {
+    target: { value: "Unsaved" },
+  });
+  expect(screen.getByRole("button", { name: "删除技能" })).toBeDisabled();
+  fireEvent.click(screen.getByRole("button", { name: "取消修改" }));
+  fireEvent.click(screen.getByRole("button", { name: "删除技能" }));
+  fireEvent.click(screen.getByRole("button", { name: "确认删除" }));
+  await screen.findByText("技能已删除。");
+  expect(screen.queryByRole("button", { name: "返回技能库" })).toBeNull();
+  await act(() => client.invalidateQueries({ queryKey: ["skill"] }));
+  expect(detailReads).toBe(1);
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+test("ordinary readers have no deletion control in either the library or detail", async () => {
+  vi.mocked(platformRequest).mockImplementation(async (path) =>
+    path === "/skills"
+      ? [deletable]
+      : {
+          ...deletable,
+          files: { "SKILL.md": btoa("Original") },
+          used_by: [],
+          definition: { content: "Original" },
+        },
+  );
+  page(false);
+  fireEvent.click(await screen.findByRole("button", { name: "查看" }));
+  expect(await screen.findByLabelText("文件内容")).toHaveValue("Original");
+  expect(screen.queryByRole("button", { name: /删除/ })).toBeNull();
 });
 
 test("unsaved skill content is protected from replacement and navigation", async () => {

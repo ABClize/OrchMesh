@@ -1,7 +1,11 @@
+import type { CapabilitySelection } from "./capabilities";
 import { getToken, watchSession } from "../../lib/session";
 import { api } from "../../lib/api";
 
-const pending = new Map<string, { text: string; id: string }>();
+const pending = new Map<
+  string,
+  { text: string; identity: string; id: string }
+>();
 watchSession(() => pending.clear());
 
 export async function createConversation(projectId: string | null = null) {
@@ -16,28 +20,45 @@ export async function sendPrompt(
   id: string,
   text: string,
   reviewTools = false,
+  capabilities: CapabilitySelection = { skills: [] },
 ) {
+  const selected = {
+    skills: capabilities.skills.map(({ id, revision, kind }) => ({
+      id,
+      revision,
+      kind,
+    })),
+  };
+  const identity = JSON.stringify(selected);
   const previous = pending.get(id);
-  const requestId = previous?.text === text ? previous.id : crypto.randomUUID();
-  pending.set(id, { text, id: requestId });
+  const requestId =
+    previous?.text === text && previous.identity === identity
+      ? previous.id
+      : crypto.randomUUID();
+  pending.set(id, { text, identity, id: requestId });
   const { error, response } = await api.POST(
     "/api/conversations/{conversation_id}/runs",
     {
       params: { path: { conversation_id: id } },
       body: {
         text,
+        ...(selected.skills.length ? selected : {}),
         review_tools: reviewTools,
         request_id: requestId,
       },
     },
   );
   if (!error || response.status < 500) pending.delete(id);
-  if (error)
+  if (error) {
+    const detail = (error as { detail?: unknown }).detail;
     throw new Error(
-      response.status === 409
-        ? "已有任务运行，请稍后再试。"
-        : "发送失败，请检查连接后重试。",
+      typeof detail === "string" && /[\u4e00-\u9fff]/.test(detail)
+        ? detail
+        : response.status === 409
+          ? "已有任务运行，请稍后再试。"
+          : "发送失败，请检查连接后重试。",
     );
+  }
 }
 
 // Keep creation separate from submission so a failed first send can retry in
@@ -50,6 +71,7 @@ export function createDraftSender(projectId: string | null = null) {
     reviewTools = false,
     reasoning = "default",
     modelId?: string,
+    capabilities?: CapabilitySelection,
   ) => {
     if (getToken() !== session) throw new Error("登录状态已改变，请重新登录。");
     conversation ??= (await createConversation(projectId)).id;
@@ -63,7 +85,7 @@ export function createDraftSender(projectId: string | null = null) {
     );
     if (preference.error) throw new Error("保存思考设置失败，请重试。");
     if (getToken() !== session) throw new Error("登录状态已改变，请重新登录。");
-    await sendPrompt(conversation, text, reviewTools);
+    await sendPrompt(conversation, text, reviewTools, capabilities);
     return conversation;
   };
 }

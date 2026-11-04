@@ -152,6 +152,13 @@ function page(archived = false) {
     const open = useDetails((state) => state.open);
     return (
       <>
+        <button
+          onClick={() =>
+            useDetails.getState().show({ conversationId: "conversation" })
+          }
+        >
+          详情
+        </button>
         <Chat
           id="conversation"
           ownerId="owner"
@@ -169,17 +176,15 @@ function page(archived = false) {
   );
 }
 
-test("opening and closing reply details preserves the live chat, draft and stop subscription", async () => {
+test("opening and closing header details preserves the live chat, draft and stop subscription", async () => {
   page();
   await screen.findByText("历史回复");
   fireEvent.change(screen.getByRole("textbox", { name: "草稿" }), {
     target: { value: "尚未发送的草稿" },
   });
-  fireEvent.click(screen.getAllByRole("button", { name: "查看本次详情" })[0]);
+  fireEvent.click(screen.getByRole("button", { name: "详情" }));
   expect(useDetails.getState().target).toEqual({
     conversationId: "conversation",
-    taskId: "task-old",
-    tab: "process",
   });
   expect(screen.getByRole("complementary", { name: "详情测试" })).toBeTruthy();
   expect(screen.getByRole("textbox", { name: "草稿" })).toHaveValue(
@@ -202,7 +207,7 @@ test("opening and closing reply details preserves the live chat, draft and stop 
     ),
   );
   await screen.findByText("继续收到的当前回复");
-  expect(useDetails.getState().target?.taskId).toBe("task-old");
+  expect(useDetails.getState().target?.conversationId).toBe("conversation");
   act(() => useDetails.getState().close());
   expect(screen.getByRole("textbox", { name: "草稿" })).toHaveValue(
     "尚未发送的草稿",
@@ -221,19 +226,21 @@ test("opening and closing reply details preserves the live chat, draft and stop 
   expect(send).not.toHaveBeenCalled();
 });
 
-test("sending another request keeps an explicitly selected historical detail target", async () => {
+test("sending another request keeps details open and the chat mounted", async () => {
   snapshot = { ...snapshot, status: "completed", run_id: null };
   page();
   await screen.findByText("历史回复");
-  fireEvent.click(screen.getAllByRole("button", { name: "查看本次详情" })[0]);
+  fireEvent.click(screen.getByRole("button", { name: "详情" }));
   fireEvent.change(screen.getByRole("textbox", { name: "草稿" }), {
     target: { value: "接着处理" },
   });
   fireEvent.click(screen.getByRole("button", { name: "发送测试" }));
   await waitFor(() =>
-    expect(send).toHaveBeenCalledWith("conversation", "接着处理"),
+    expect(send).toHaveBeenCalledWith("conversation", "接着处理", false, {
+      skills: [],
+    }),
   );
-  expect(useDetails.getState().target?.taskId).toBe("task-old");
+  expect(useDetails.getState().target?.conversationId).toBe("conversation");
   expect(useDetails.getState().open).toBe(true);
   expect(mounts.current).toBe(1);
   expect(connect).toHaveBeenCalledOnce();
@@ -243,8 +250,8 @@ test("archived chat can inspect provenanced replies while its composer remains a
   page(true);
   await screen.findByText("历史回复");
   expect(screen.queryByRole("textbox")).toBeNull();
-  fireEvent.click(screen.getAllByRole("button", { name: "查看本次详情" })[0]);
-  expect(useDetails.getState().target?.taskId).toBe("task-old");
+  fireEvent.click(screen.getByRole("button", { name: "详情" }));
+  expect(useDetails.getState().target?.conversationId).toBe("conversation");
   expect(screen.queryByRole("textbox")).toBeNull();
   expect(send).not.toHaveBeenCalled();
   expect(post).not.toHaveBeenCalled();

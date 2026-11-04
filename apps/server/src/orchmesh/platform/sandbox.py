@@ -4,16 +4,30 @@ import asyncio
 import hashlib
 import os
 import shlex
+import signal
 from pathlib import Path
 
 from ..config import Settings
 
 
-async def command(*args: str) -> str:
+async def command(*args: str, timeout: float = 30) -> str:
     process = await asyncio.create_subprocess_exec(
-        *args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
+        *args,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+        start_new_session=True,
     )
-    output, _ = await process.communicate()
+    try:
+        async with asyncio.timeout(timeout):
+            output, _ = await process.communicate()
+    except BaseException:
+        if process.returncode is None:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        await process.wait()
+        raise
     if process.returncode:
         raise RuntimeError(f"Sandbox command failed: {args[0]}")
     return output.decode().strip()
@@ -134,4 +148,4 @@ class Sandboxes:
             "docker", "ps", "-a", "--filter", f"name=^{name}$", "--format", "{{.Names}}"
         )
         if found:
-            await command("docker", "rm", "-f", name)
+            await command("docker", "rm", "-f", name, timeout=10)

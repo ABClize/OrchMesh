@@ -3,6 +3,7 @@
 import asyncio
 import copy
 import json
+import math
 from collections import Counter
 from collections.abc import AsyncIterable
 from typing import Annotated, Literal
@@ -205,6 +206,23 @@ def public_data(event: dict) -> dict | None:
     ):
         return None
     payload = {key: data[key] for key in FIELDS[kind] if key in data}
+    if kind in ("assistant/message", "assistant/attempt"):
+        # session-info derives this through the pinned SDK. Keep only scalars,
+        # never its raw stream, provider errors, or future timing envelope fields.
+        timing = data.get("timing")
+        if isinstance(timing, dict):
+            first = timing.get("firstTokenTime")
+            public_timing: dict[str, int | float | str | None] = {
+                "firstTokenTime": first
+                if isinstance(first, (int, float))
+                and not isinstance(first, bool)
+                and math.isfinite(first)
+                else None
+            }
+            reason = timing.get("finishReason")
+            if reason in ("stop", "tool-calls", "max-tokens", "aborted", "error"):
+                public_timing["finishReason"] = reason
+            payload["timing"] = public_timing
     if kind == "turn/end":
         payload["reason"] = {"kind": data.get("reason", {}).get("kind")}
     return payload

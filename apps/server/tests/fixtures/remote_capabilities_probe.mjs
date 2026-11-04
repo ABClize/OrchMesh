@@ -16,18 +16,26 @@ const { SshSandboxProvider } = await load("@deepseek-ai/dsh-sandbox-ssh");
 const { default: Bash } = await load("@deepseek-ai/dsh-bash-sandbox");
 const ToolBash = await load("@deepseek-ai/dsh-tool-bash");
 const ToolFs = await load("@deepseek-ai/dsh-tool-fs");
+const FileObservation = await load("@deepseek-ai/dsh-fs-observation-policy");
 for (const execution of [undefined, false, true]) {
   const mounted = [];
+  const options = new Map();
   await mountRemote(
     {
-      async plugin(plugin) {
+      async plugin(plugin, config) {
         mounted.push(plugin);
+        options.set(plugin, config);
       },
     },
     { helper: "/fixture/helper", hash: "fixture" },
     { execution },
   );
-  for (const plugin of [SandboxPolicyService, SshConnection, SshFileSystem])
+  for (const plugin of [
+    SandboxPolicyService,
+    SshConnection,
+    SshFileSystem,
+    FileObservation,
+  ])
     assert(mounted.includes(plugin));
   for (const plugin of [
     SshSubprocessRuntime,
@@ -37,6 +45,20 @@ for (const execution of [undefined, false, true]) {
     ToolFs,
   ])
     assert.equal(mounted.includes(plugin), execution === true);
-  if (!execution) assert.equal(mounted.length, 3);
+  if (!execution)
+    assert.deepEqual(
+      new Set(mounted),
+      new Set([
+        SandboxPolicyService,
+        SshConnection,
+        SshFileSystem,
+        FileObservation,
+      ]),
+    );
+  else
+    assert.deepEqual(options.get(ToolBash), {
+      enableRunInBackground: false,
+      promoteOnTimeout: false,
+    });
 }
 process.stdout.write("remote capability boundary passed\n");

@@ -8,14 +8,8 @@ import {
 } from "./AdminDataTable";
 import { useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import {
-  Bot,
-  BookOpen,
-  Gauge,
-  Settings2,
-  Users,
-  RefreshCw,
-} from "lucide-react";
+import { Gauge, Settings2, RefreshCw } from "lucide-react";
+import { EntityIcon } from "@/components/entity-icon";
 import { Button } from "@/components/ui/button";
 import { platformRequest } from "@/lib/platform";
 import { ModelSettings } from "@/features/models/ModelSettings";
@@ -25,12 +19,12 @@ import { DeleteRecordsDialog } from "./DeleteRecordsDialog";
 import type { Row, Overview } from "./types";
 
 const sections = [
-  ["overview", "概览", Gauge],
-  ["users", "用户", Users],
-  ["agents", "智能体", Bot],
-  ["models", "模型配置", Settings2],
-  ["prompts", "提示词", Settings2],
-  ["skills", "技能管理", BookOpen],
+  ["overview", "概览", <Gauge className="size-4" />],
+  ["users", "用户", <EntityIcon kind="users" />],
+  ["agents", "智能体", <EntityIcon kind="agent" />],
+  ["models", "模型配置", <EntityIcon kind="model" />],
+  ["prompts", "提示词", <Settings2 className="size-4" />],
+  ["skills", "技能管理", <EntityIcon kind="skill" />],
 ] as const;
 type Section = (typeof sections)[number][0];
 export function AdminPanel() {
@@ -106,7 +100,7 @@ export function AdminPanel() {
         <p className="hidden px-3 py-3 text-xs font-medium text-muted-foreground sm:block">
           平台管理
         </p>
-        {sections.map(([key, label, Icon]) => (
+        {sections.map(([key, label, icon]) => (
           <Button
             key={key}
             variant={section === key ? "selected" : "ghost"}
@@ -115,7 +109,7 @@ export function AdminPanel() {
             aria-label={label}
             onClick={() => navigate(key)}
           >
-            <Icon className="size-4" />
+            {icon}
             <span className="hidden sm:inline">{label}</span>
           </Button>
         ))}
@@ -178,25 +172,29 @@ export function AdminPanel() {
                           key: "users",
                           label: "用户",
                           destination: "users" as const,
+                          kind: "users" as const,
                         },
                         {
                           key: "agents",
                           label: "智能体",
                           destination: "agents" as const,
+                          kind: "agent" as const,
                         },
                         {
                           key: "skills",
                           label: "技能",
                           destination: "skills" as const,
+                          kind: "skill" as const,
                         },
-                      ].map(({ key, label, destination }) => (
+                      ].map(({ key, label, destination, kind }) => (
                         <button
                           key={key}
                           onClick={() => drill(destination)}
                           className="rounded-xl border bg-card p-5 text-left transition-colors hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring"
                           aria-label={`查看${label}`}
                         >
-                          <p className="text-sm text-muted-foreground">
+                          <p className="flex items-center gap-2 text-sm text-muted-foreground">
+                            <EntityIcon kind={kind} />
                             {label}
                           </p>
                           <p className="mt-3 text-3xl font-semibold tabular-nums">

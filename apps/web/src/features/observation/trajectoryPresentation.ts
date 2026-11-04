@@ -82,3 +82,12 @@ export function recordCaption(
 
 export const recordElementId = (id: string) =>
   `execution-record-${encodeURIComponent(id)}`;
+
+export const recordStatusTone = (item: SessionRecord, live = false) =>
+  item.state === "error"
+    ? "destructive"
+    : item.state === "complete"
+      ? "success"
+      : item.state === "open" && live
+        ? "info"
+        : "warning";

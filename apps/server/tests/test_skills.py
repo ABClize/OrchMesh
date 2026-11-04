@@ -12,7 +12,7 @@ from test_models import profiles
 from orchmesh.platform.catalog import freeze_definition
 from orchmesh.platform.skills import task_skills
 from orchmesh.platform.tools import definitions, invoke
-from orchmesh.storage import AgentDefinition, AgentVersion, Task
+from orchmesh.storage import AgentDefinition, AgentVersion, Skill, SkillRevision, Task
 
 
 def bundle(body="Return SKILL_V1.", name="business-proof"):
@@ -127,6 +127,96 @@ async def test_skill_permissions_binding_and_immutable_tasks(app, tmp_path):
         assert "import_skill" not in {t["name"] for t in definitions(True, False)}
         with pytest.raises(ValueError, match="Builder"):
             await invoke(app.state.manager, task, "list_skills", {}, "forged")
+
+
+async def test_skill_delete_permissions_conflicts_and_immutable_bundles(app, tmp_path):
+    client, _ = await admin(app)
+    other = await authenticated(app, "two@example.com")
+    async with aclosing(client), aclosing(other):
+        item = (
+            await client.post(
+                "/api/skills/upload", files={"file": ("proof.zip", bundle())}
+            )
+        ).json()
+        path = f"/api/skills/{item['id']}"
+        binding = {"id": item["id"], "revision": item["revision"]}
+        # Publication and admitted Tasks retain immutable bundles, not the catalog row.
+        async with app.state.db.sessions.begin() as session:
+            session.add(
+                AgentVersion(
+                    id="retained-version",
+                    agent_id="historical-agent",
+                    definition={"skills": [binding]},
+                )
+            )
+        assert (
+            await other.delete(path, params={"revision": item["revision"]})
+        ).status_code == 403
+        assert (
+            await client.delete(path, params={"revision": "stale"})
+        ).status_code == 409
+        assert (await client.get(path)).status_code == 200
+        removed = await client.delete(path, params={"revision": item["revision"]})
+        assert removed.status_code == 200, removed.text
+        assert (await client.get(path)).status_code == 404
+        assert (await client.get("/api/skills")).json() == []
+        assert (
+            await client.delete(path, params={"revision": item["revision"]})
+        ).status_code == 404
+        async with app.state.db.sessions() as session:
+            assert await session.get(Skill, item["id"]) is None
+            assert await session.get(SkillRevision, item["revision"]) is not None
+            version = await session.get(AgentVersion, "retained-version")
+            loaded = await task_skills(
+                session, version.definition["skills"], tmp_path / "after-delete"
+            )
+            assert loaded[0]["content"] == "Return SKILL_V1."
+        # The name is reusable without deleting or mutating the original bundle.
+        replacement = (
+            await client.post(
+                "/api/skills/upload", files={"file": ("proof.zip", bundle())}
+            )
+        ).json()
+        assert replacement["id"] != item["id"]
+        assert replacement["revision"] == item["revision"]
+
+
+async def test_skill_delete_requires_unbinding_active_drafts_including_other_owners(
+    app,
+):
+    client, _ = await admin(app)
+    other = await authenticated(app, "two@example.com")
+    async with aclosing(client), aclosing(other):
+        item = (
+            await client.post(
+                "/api/skills/upload", files={"file": ("proof.zip", bundle())}
+            )
+        ).json()
+        path = f"/api/skills/{item['id']}"
+        definition = {
+            "name": "Other owner's draft",
+            "instructions": "Use proof",
+            "skills": [{"id": item["id"], "revision": item["revision"]}],
+        }
+        agent = (await other.post("/api/agents", json=definition)).json()
+        blocked = await client.delete(path, params={"revision": item["revision"]})
+        assert blocked.status_code == 409
+        assert agent["name"] in blocked.json()["detail"]
+        assert (await client.get(path)).json()["used_by"] == [
+            {"id": agent["id"], "name": agent["name"]}
+        ]
+        assert (
+            await other.put(
+                f"/api/agents/{agent['id']}", json={**definition, "skills": []}
+            )
+        ).status_code == 200
+        archived = (await other.post("/api/agents", json=definition)).json()
+        assert (await other.delete(f"/api/agents/{archived['id']}")).status_code == 200
+        assert (await client.get(path)).json()["used_by"] == []
+        assert (
+            await client.delete(path, params={"revision": item["revision"]})
+        ).status_code == 200
+        assert (await other.post("/api/agents", json=definition)).status_code == 422
 
 
 async def test_skill_zip_paths_and_format(app):
