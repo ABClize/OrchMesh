@@ -34,8 +34,9 @@ from dbos import DBOS
 from sqlalchemy import delete, select
 
 from ..security import create_access_token
-from ..storage import Task, TaskWait
+from ..storage import AgentDefinition, Task, TaskWait
 from .engine import SETTLED
+from .tool_errors import PlatformToolError
 
 
 class Identity(ProtocolUser):
@@ -230,7 +231,13 @@ class Protocol:
                 for identifier in identifiers
             )
         ):
-            raise ValueError("Provide a non-empty list of task IDs")
+            raise PlatformToolError(
+                "TASK_IDS_REQUIRED",
+                (
+                    "Provide a non-empty list of task IDs from start_agent_task "
+                    "or list_agent_tasks."
+                ),
+            )
         identifiers = list(dict.fromkeys(identifiers))
         async with self.engine.db.sessions.begin() as session:
             await session.scalar(
@@ -259,16 +266,33 @@ class Protocol:
                     or target.owner_id != parent.owner_id
                     or target.root_id != parent.root_id
                 ):
-                    raise ValueError("Task is not in this owned collaboration")
+                    raise PlatformToolError(
+                        "TASK_UNAVAILABLE",
+                        (
+                            "Task is not in this owned collaboration; copy "
+                            "task_id from list_agent_tasks."
+                        ),
+                    )
                 if dependency in ancestors:
-                    raise ValueError(
-                        "Collaboration wait cycle rejected: ancestor or self"
+                    raise PlatformToolError(
+                        "COLLABORATION_WAIT_CYCLE",
+                        (
+                            "Collaboration wait cycle rejected: ancestor or "
+                            "self; wait only on independent descendant work."
+                        ),
                     )
                 pending, visited = [dependency], set()
                 while pending:
                     current = pending.pop()
                     if current == parent.id:
-                        raise ValueError("Collaboration wait cycle rejected")
+                        raise PlatformToolError(
+                            "COLLABORATION_WAIT_CYCLE",
+                            (
+                                "Collaboration wait cycle rejected; check "
+                                "collaboration_status and wait on independent "
+                                "work."
+                            ),
+                        )
                     if current not in visited:
                         visited.add(current)
                         pending.extend(graph.get(current, []))
@@ -297,7 +321,13 @@ class Protocol:
             )
         by_id = {row.id: row for row in rows}
         if identifiers is not None and any(i not in by_id for i in identifiers):
-            raise ValueError("Task is not in this owned collaboration")
+            raise PlatformToolError(
+                "TASK_UNAVAILABLE",
+                (
+                    "Task is not in this owned collaboration; copy task_id from "
+                    "list_agent_tasks."
+                ),
+            )
         selected = rows if identifiers is None else [by_id[i] for i in identifiers]
         return [
             {
@@ -311,7 +341,9 @@ class Protocol:
 
     async def collect(self, parent, identifiers, mode="all"):
         if mode not in ("any", "all"):
-            raise ValueError("Wait mode must be any or all")
+            raise PlatformToolError(
+                "INVALID_WAIT_MODE", "Wait mode must be any or all; the default is all."
+            )
         await self.attach_waits(parent, identifiers, mode)
         identifiers = list(dict.fromkeys(identifiers))
         states = await self.statuses(parent, identifiers)
@@ -343,9 +375,23 @@ class Protocol:
     async def start(self, parent, arguments):
         import json
 
+        for field in ("agent_id", "task", "work_key"):
+            value = arguments.get(field)
+            if not isinstance(value, str) or not value.strip():
+                raise PlatformToolError(
+                    "INVALID_DELEGATION_ARGUMENTS",
+                    f"Provide a non-empty string for {field}; "
+                    "copy agent_id from discover_agents.",
+                )
         work_key = arguments["work_key"].strip()
         if not work_key or len(work_key) > 70:
-            raise ValueError("A short stable work key is required")
+            raise PlatformToolError(
+                "INVALID_WORK_KEY",
+                (
+                    "A short stable work key is required: 1..70 characters, "
+                    "reused only for the same assignment."
+                ),
+            )
         key = f"a2a:{parent.root_id}:{work_key}"
         async with self.engine.db.sessions() as session:
             old = await session.scalar(
@@ -353,10 +399,26 @@ class Protocol:
                     Task.owner_id == parent.owner_id, Task.request_id == key
                 )
             )
+            if old is None:
+                agent = await session.get(AgentDefinition, arguments["agent_id"])
+                if not agent or agent.archived or not agent.published_version:
+                    raise PlatformToolError(
+                        "AGENT_UNAVAILABLE",
+                        (
+                            "Published agent unavailable; call discover_agents "
+                            "and copy an available agent id."
+                        ),
+                    )
             cursor = parent
             while old and cursor:
                 if cursor.id == old.id:
-                    raise ValueError("Delegation cannot wait on an ancestor")
+                    raise PlatformToolError(
+                        "COLLABORATION_WAIT_CYCLE",
+                        (
+                            "Delegation cannot wait on an ancestor; use a "
+                            "distinct work_key for independent work."
+                        ),
+                    )
                 cursor = (
                     await session.get(Task, cursor.parent_id)
                     if cursor.parent_id
@@ -394,7 +456,14 @@ class Protocol:
                 child.agent_id != arguments["agent_id"]
                 or child.prompt != arguments["task"]
             ):
-                raise ValueError("Work key already identifies a different assignment")
+                raise PlatformToolError(
+                    "WORK_KEY_CONFLICT",
+                    (
+                        "Work key already identifies a different assignment; "
+                        "reuse the original agent and task text, or choose a new "
+                        "key for new work."
+                    ),
+                )
             return {"task_id": child.id, "status": child.status, "accepted": True}
 
     async def wait_status(self, task_id, owner):
@@ -409,14 +478,26 @@ class Protocol:
         async with self.engine.db.sessions() as session:
             child = await session.get(Task, task_id)
             if not child or child.owner_id != owner:
-                raise ValueError("Delegation ownership mismatch")
+                raise PlatformToolError(
+                    "TASK_UNAVAILABLE",
+                    (
+                        "Delegation ownership mismatch; use a task_id from "
+                        "list_agent_tasks."
+                    ),
+                )
         return {"task_id": child.id, "status": child.status}
 
     async def result(self, task_id, owner):
         async with self.engine.db.sessions() as session:
             child = await session.get(Task, task_id)
             if not child or child.owner_id != owner:
-                raise ValueError("Delegation ownership mismatch")
+                raise PlatformToolError(
+                    "TASK_UNAVAILABLE",
+                    (
+                        "Delegation ownership mismatch; use a task_id from "
+                        "list_agent_tasks."
+                    ),
+                )
         await self.project(child.id)
         token = create_access_token(owner, self.auth.secret, 60)
         async with httpx.AsyncClient(

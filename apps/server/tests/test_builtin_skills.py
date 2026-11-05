@@ -38,6 +38,8 @@ async def test_current_agent_creator_round_trips_the_official_dsh_parser(tmp_pat
         "agent-creator-v2.json",
         "agent-creator-v3.json",
         "agent-creator-v4.json",
+        "agent-creator-v6.json",
+        "agent-creator-v7.json",
     ],
 )
 async def test_agent_creator_upgrade_keeps_previous_bindings_and_catalog_identity(
@@ -186,9 +188,14 @@ async def test_new_deployment_migration_and_packaged_resources_work_without_down
     )
     db = Database(settings)
     try:
+        # Reconstruct the pre-migration schema. create_all reflects current
+        # models, so later columns must not masquerade as already migrated.
         async with db.engine.begin() as connection:
             await connection.run_sync(Base.metadata.create_all)
             await connection.execute(text("ALTER TABLE skill DROP COLUMN builtin"))
+            await connection.execute(
+                text("ALTER TABLE task DROP COLUMN workspace_cleaned_at")
+            )
         await alembic(settings, "stamp", "m20261104_agent_creator")
         await alembic(settings, "upgrade", "head")
         async with db.sessions.begin() as session:

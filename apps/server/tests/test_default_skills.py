@@ -116,3 +116,12 @@ async def test_vendored_bundle_uses_the_official_dsh_parser_and_preserves_resour
     assert len([path for path in directory.rglob("*") if path.is_file()]) == len(
         bundle["files"]
     )
+
+
+async def test_agent_creator_mcp_bundle_matches_the_official_parser(tmp_path):
+    from orchmesh.platform.builtin_skills import bundles
+
+    bundle = bundles()["agent-creator"]
+    unpack(bundle["files"], tmp_path / "agent-creator")
+    parsed = await parse_bundle(Settings(_env_file=None), tmp_path / "agent-creator")
+    assert parsed == bundle["definition"]

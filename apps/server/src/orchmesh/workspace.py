@@ -16,6 +16,7 @@ from .auth import Auth
 from .config import Settings
 from .projects import owned_project, workspace_path
 from .storage import Artifact, Database, User
+from .workspace_access import open_confined
 
 MAX_FILE = 20 * 1024 * 1024
 
@@ -47,31 +48,10 @@ class Listing(BaseModel):
 
 
 def open_path(root: Path, path: str, *, directory=False) -> int:
-    parts = path.split("/") if path else []
-    if (
-        len(path) > 4096
-        or any(p in ("", ".", "..") for p in parts)
-        or "\\" in path
-        or "\x00" in path
-    ):
-        raise HTTPException(400, "Invalid workspace path")
-    fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
-        for index, part in enumerate(parts):
-            flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
-            if index < len(parts) - 1 or directory:
-                flags |= os.O_DIRECTORY
-            child = os.open(part, flags, dir_fd=fd)
-            os.close(fd)
-            fd = child
-        info = os.fstat(fd)
-        valid = stat.S_ISDIR(info.st_mode) if directory else stat.S_ISREG(info.st_mode)
-        if not valid or (not directory and info.st_nlink != 1):
-            raise HTTPException(404, "Not an accessible workspace file")
-        return fd
-    except BaseException:
-        os.close(fd)
-        raise
+        return open_confined(root, path, directory=directory)
+    except ValueError as error:
+        raise HTTPException(400, str(error)) from error
 
 
 def router(settings: Settings, auth: Auth, db: Database) -> APIRouter:

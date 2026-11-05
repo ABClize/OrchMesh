@@ -20,7 +20,10 @@ afterEach(() => {
 });
 
 const surfaces = [
-  ["agent library", <Library onStart={vi.fn()} />],
+  [
+    "agent library",
+    <Library ownerId="alice" onUnauthorized={vi.fn()} onStart={vi.fn()} />,
+  ],
   ["model settings", <ModelSettings />],
   ["prompt settings", <PromptSettings />],
   ["observation", <LoadingObservation />],

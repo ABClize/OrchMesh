@@ -11,8 +11,8 @@ from test_model_settings import admin
 from test_models import profiles
 from test_skills import bundle
 
-from orchmesh.platform.skill_authoring import copy_workspace_bundle
 from orchmesh.platform.skills import task_skills
+from orchmesh.platform.tool_errors import PlatformToolError
 from orchmesh.platform.tools import definitions, invoke
 from orchmesh.storage import (
     Conversation,
@@ -343,6 +343,7 @@ async def test_existing_private_trial_keeps_frozen_resources_and_history(app, tm
 
 async def test_tool_saves_actual_bundle_idempotently_and_survives_workspace_removal(
     app,
+    monkeypatch,
 ):
     author = await authenticated(app)
     manager = app.state.manager
@@ -360,9 +361,55 @@ async def test_tool_saves_actual_bundle_idempotently_and_survives_workspace_remo
         (folder / "SKILL.md").write_text(content())
         (folder / "assets").mkdir()
         (folder / "assets/raw.bin").write_bytes(b"\x00\xff\x80")
+        from orchmesh.workspace_access import read_tree
+
+        async def export_directory(task_id, relative, limit):
+            assert task_id == tid
+            return read_tree(manager.sandboxes.root(tid) / "work", relative, limit)
+
+        monkeypatch.setattr(manager.sandboxes, "read_directory", export_directory)
         result = await invoke(
             manager, task, "save_skill_draft", {"path": "/workspace/proof"}, "save"
         )
+        preview = await invoke(
+            manager, task, "inspect_skill", {"id": result["draft_id"]}, "preview"
+        )
+        assert preview["version"] == result["version"]
+        with pytest.raises(PlatformToolError) as missing_version:
+            await invoke(
+                manager,
+                task,
+                "save_skill_draft",
+                {"path": "/workspace/proof", "id": result["draft_id"]},
+                "no-version",
+            )
+        assert missing_version.value.code == "SKILL_DRAFT_VERSION_REQUIRED"
+        (folder / "SKILL.md").write_text(content("UPDATED"))
+        updated = await invoke(
+            manager,
+            task,
+            "save_skill_draft",
+            {
+                "path": "/workspace/proof",
+                "id": result["draft_id"],
+                "version": preview["version"],
+            },
+            "update",
+        )
+        assert updated["version"] == preview["version"] + 1
+        with pytest.raises(PlatformToolError) as conflict:
+            await invoke(
+                manager,
+                task,
+                "save_skill_draft",
+                {
+                    "path": "/workspace/proof",
+                    "id": result["draft_id"],
+                    "version": preview["version"],
+                },
+                "stale-update",
+            )
+        assert conflict.value.code == "SKILL_DRAFT_CONFLICT"
         shutil.rmtree(folder)
         assert (
             await invoke(
@@ -387,19 +434,24 @@ async def test_tool_saves_actual_bundle_idempotently_and_survives_workspace_remo
 
 
 def test_workspace_package_rejects_symlinks_hardlinks_and_special_files(tmp_path):
-    source, destination = tmp_path / "source", tmp_path / "destination"
+    from orchmesh.workspace_access import read_tree
+
+    source = tmp_path / "source"
     source.mkdir()
-    destination.mkdir()
     (source / "SKILL.md").write_text(content())
     (source / "leak").symlink_to("/etc/passwd")
     with pytest.raises(OSError):
-        copy_workspace_bundle(tmp_path, "source", destination)
+        read_tree(tmp_path, "source", 1024)
     (source / "leak").unlink()
     import os
 
     os.link(source / "SKILL.md", source / "hardlink")
-    with pytest.raises(ValueError, match="普通文件"):
-        copy_workspace_bundle(tmp_path, "source", destination)
+    with pytest.raises(ValueError, match="regular"):
+        read_tree(tmp_path, "source", 1024)
+    (source / "hardlink").unlink()
+    os.mkfifo(source / "pipe")
+    with pytest.raises(ValueError, match="regular"):
+        read_tree(tmp_path, "source", 1024)
 
 
 async def test_review_migration_preserves_old_catalog_and_public_history(tmp_path):

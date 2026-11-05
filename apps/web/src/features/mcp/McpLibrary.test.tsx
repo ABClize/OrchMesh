@@ -18,7 +18,7 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 test.each(["streamable-http", "sse"] as const)(
-  "adding %s keeps fields visible and auto-enables the connection",
+  "adding %s keeps fields visible and leaves OrchMesh enablement off",
   async (transport) => {
     let saved = false;
     vi.mocked(platformRequest).mockImplementation(
@@ -39,7 +39,7 @@ test.each(["streamable-http", "sse"] as const)(
                 name: "example-com",
                 url: "https://example.com/mcp",
                 transport,
-                enabled: true,
+                enabled: false,
                 has_credentials: false,
                 probe: null,
               },
@@ -75,7 +75,9 @@ test.each(["streamable-http", "sse"] as const)(
     });
     fireEvent.click(screen.getByRole("button", { name: "保存" }));
     expect(await screen.findByText("example-com")).toBeVisible();
-    expect(screen.getByText("已启用")).toBeVisible();
+    expect(
+      screen.getByRole("switch", { name: "在 OrchMesh 中启用 example-com" }),
+    ).not.toBeChecked();
     expect(screen.queryByText(/未检测|草稿|版本/)).not.toBeInTheDocument();
   },
 );
@@ -148,6 +150,40 @@ function library() {
   );
 }
 
+test("MCP name rules are visible and the browser pattern rejects unsupported characters", async () => {
+  vi.mocked(platformRequest).mockResolvedValue([]);
+  library();
+  fireEvent.click(screen.getByRole("button", { name: "添加 MCP" }));
+  const name = screen.getByRole<HTMLInputElement>("textbox", {
+    name: "名称（可选）",
+  });
+  const pattern = new RegExp(`^(?:${name.pattern})$`, "v");
+  for (const value of [
+    "Amap",
+    "高德",
+    "amap tools",
+    "amap_tools",
+    "1amap",
+    "a".repeat(33),
+  ])
+    expect(pattern.test(value)).toBe(false);
+  for (const value of ["amap", "amap-tools", "tools-2"])
+    expect(pattern.test(value)).toBe(true);
+  expect(name).toHaveAccessibleDescription(
+    /不能使用汉字、大写字母、空格、下划线/,
+  );
+  fireEvent.change(name, { target: { value: "Amap" } });
+  fireEvent.invalid(name);
+  expect(name.validationMessage).toContain("小写英文字母");
+  fireEvent.change(name, { target: { value: "amap" } });
+  expect(name.validity.valid).toBe(true);
+  expect(
+    vi
+      .mocked(platformRequest)
+      .mock.calls.some(([, method]) => method === "POST"),
+  ).toBe(false);
+});
+
 test.each([false, true])(
   "card switch updates enabled=%s directly and blocks duplicate changes while saving",
   async (initial) => {
@@ -170,7 +206,7 @@ test.each([false, true])(
     );
     library();
     const toggle = await screen.findByRole("switch", {
-      name: "启用 example-com",
+      name: "在 OrchMesh 中启用 example-com",
     });
     expect(toggle).toHaveAttribute("aria-checked", String(initial));
     fireEvent.click(toggle);
@@ -193,7 +229,7 @@ test("failed switch updates retain the actual state and allow retry", async () =
   });
   library();
   const toggle = await screen.findByRole("switch", {
-    name: "启用 example-com",
+    name: "在 OrchMesh 中启用 example-com",
   });
   fireEvent.click(toggle);
   expect(await screen.findByText("连接状态更新失败")).toBeVisible();

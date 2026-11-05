@@ -1,3 +1,38 @@
+.diagram-viewport {
+  width: 100%;
+  min-width: 0;
+}
+.diagram-viewport-controls {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 2px;
+  padding: 8px 14px;
+}
+.diagram-viewport-scroll {
+  height: clamp(360px, 55dvh, 620px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+}
+.diagram-viewport-scroll:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+.diagram-viewport-stage {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.diagram-viewport-scaled {
+  position: relative;
+  flex: none;
+}
+.diagram-viewport-content {
+  position: absolute;
+  inset: 0 auto auto 0;
+  transform-origin: 0 0;
+}
 .relationship-diagram-scroll {
   overflow-x: auto;
   padding: 3px;

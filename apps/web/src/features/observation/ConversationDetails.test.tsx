@@ -559,23 +559,39 @@ test("Gantt and relation ranges remain independent and historical associations n
   expect(
     screen.getByRole("button", { name: /^审阅者，1 个任务/ }),
   ).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: /^规划者，2 个任务/ }));
-  const tasks = screen.getByRole("region", { name: "关联任务" });
+  const sourceNode = screen.getByRole("button", { name: /^规划者，2 个任务/ });
+  sourceNode.focus();
+  fireEvent.click(sourceNode);
+  expect(
+    screen
+      .getByRole("region", { name: "关系详情" })
+      .contains(document.activeElement),
+  ).toBe(true);
+  const tasks = screen.getByRole("region", { name: "任务内容" });
   expect(
     within(tasks)
-      .getAllByRole("button")
+      .getAllByText(/请求 [48] · 规划者/)
       .map((item) => item.textContent),
   ).toEqual([
     expect.stringContaining("请求 4"),
     expect.stringContaining("请求 8"),
   ]);
-  fireEvent.click(within(tasks).getAllByRole("button")[0]);
+  fireEvent.click(within(tasks).getByText("请求 4 · 规划者"));
   expect(
-    screen.getByRole("region", { name: "历史任务详情" }),
+    within(
+      within(tasks).getByText("请求 4 · 规划者").closest("details")!,
+    ).getByRole("region", { name: "任务输入" }),
   ).toHaveTextContent("第一项请求");
+  expect(screen.queryByRole("region", { name: "历史任务详情" })).toBeNull();
+  expect(screen.getByRole("tab", { name: "协作关系" })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
   expect(screen.getByRole("group", { name: "当前请求" })).toHaveTextContent(
     "第二项请求",
   );
+  fireEvent.click(screen.getByRole("button", { name: "关闭关系详情" }));
+  expect(sourceNode).toHaveFocus();
   tab("甘特图");
   expect(
     within(screen.getByRole("radiogroup", { name: "甘特图范围" })).getByRole(
@@ -788,21 +804,76 @@ test("seeks the exact paged tool ID, expands inputs and results, and repeated na
   );
 });
 
-test("a child has its own Session and returns to the selected parent tool record", async () => {
+test("agent tabs select their own process and prompt while preserving the active view", async () => {
   onlyFirstRoot();
+  addGraphIdentities();
+  mount();
+  await screen.findByRole("button", { name: "查看记录：start_agent_task" });
+  const selectAgent = (name: string) =>
+    fireEvent.click(
+      within(screen.getByRole("radiogroup", { name: "查看智能体" })).getByRole(
+        "radio",
+        { name },
+      ),
+    );
+  selectAgent("审阅者");
+  expect(
+    await screen.findByRole("button", { name: "查看记录：read" }),
+  ).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "返回上级请求" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "查看记录：bash" })).toBeNull();
+  tab("提示词");
+  await waitFor(() =>
+    expect(platformRequest).toHaveBeenCalledWith(
+      `/tasks/${child.id}/effective-prompt`,
+      "GET",
+      undefined,
+      expect.any(AbortSignal),
+    ),
+  );
+  selectAgent("规划者");
+  expect(screen.getByRole("tab", { name: "提示词" })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+  await waitFor(() =>
+    expect(platformRequest).toHaveBeenCalledWith(
+      `/tasks/${first.id}/effective-prompt`,
+      "GET",
+      undefined,
+      expect.any(AbortSignal),
+    ),
+  );
+  selectAgent("审阅者");
+  expect(screen.getByRole("tab", { name: "提示词" })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+  expect(screen.getByRole("group", { name: "当前请求" })).toHaveTextContent(
+    "协作核对",
+  );
+});
+
+test("a child has its own Session and agent tabs restore the selected parent tool record", async () => {
+  onlyFirstRoot();
+  addGraphIdentities();
   mount({
     conversationId: "conversation",
     taskId: first.id,
     toolCallId: "delegate",
   });
   fireEvent.click(await screen.findByRole("button", { name: "查看关联任务" }));
-  expect(
-    await screen.findByRole("button", { name: "返回上级请求" }),
-  ).toBeTruthy();
+  await screen.findByRole("button", { name: "查看记录：read" });
+  expect(screen.queryByRole("button", { name: "返回上级请求" })).toBeNull();
   expect(screen.queryByRole("button", { name: "上一个请求" })).toBeNull();
   expect(screen.queryByText("EXACT_RESULT")).toBeNull();
   expect(screen.getByRole("button", { name: "查看记录：read" })).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "返回上级请求" }));
+  fireEvent.click(
+    within(screen.getByRole("radiogroup", { name: "查看智能体" })).getByRole(
+      "radio",
+      { name: "规划者" },
+    ),
+  );
   const parent = await screen.findByRole("button", {
     name: "查看记录：start_agent_task",
   });
@@ -821,7 +892,7 @@ test("all views follow the latest request and nonadmins can read their prompt co
   expect(screen.queryByText("仅管理员可查看提示词。")).toBeNull();
   fireEvent.click(await screen.findByRole("button", { name: "全部展开" }));
   expect(await screen.findByText('"ADMIN_INSTRUCTION"')).toBeTruthy();
-  expect(screen.getByText(/最近一次 DSH llm\/stream 输入/)).toBeTruthy();
+  expect(screen.queryByText(/最近一次 DSH llm\/stream 输入/)).toBeNull();
   expect(platformRequest).toHaveBeenCalledWith(
     `/tasks/${first.id}/effective-prompt`,
     "GET",
@@ -988,6 +1059,7 @@ test("the owner can answer the selected child Task question through its authorit
 
 test("read-only questions stay disabled and switching Tasks cannot retain the prior question", async () => {
   onlyFirstRoot();
+  addGraphIdentities();
   taskOverrides[child.id] = {
     status: "waiting",
     activity: "waiting_user",
@@ -998,7 +1070,12 @@ test("read-only questions stay disabled and switching Tasks cannot retain the pr
     await screen.findByRole("button", { name: "提交回答" }),
   ).toBeDisabled();
   expect(screen.getByRole("radio", { name: "中文" })).toBeDisabled();
-  fireEvent.click(screen.getByRole("button", { name: "返回上级请求" }));
+  fireEvent.click(
+    within(screen.getByRole("radiogroup", { name: "查看智能体" })).getByRole(
+      "radio",
+      { name: "规划者" },
+    ),
+  );
   await waitFor(() => expect(screen.queryByText("使用哪种语言？")).toBeNull());
   expect(
     vi
@@ -1028,8 +1105,9 @@ test("task-feed errors and pending collaboration links survive independently of 
   );
   fireEvent.click(screen.getByRole("button", { name: "审阅者" }));
   expect(
-    await screen.findByRole("button", { name: "返回上级请求" }),
+    await screen.findByRole("button", { name: "查看记录：read" }),
   ).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "返回上级请求" })).toBeNull();
   expect(screen.queryByText("AUTHORITATIVE_TASK_ERROR")).toBeNull();
 });
 

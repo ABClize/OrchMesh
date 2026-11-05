@@ -6,7 +6,6 @@ import os
 import uuid
 
 from ..storage import Artifact
-from ..workspace import MAX_FILE, open_path
 
 
 async def capture(engine, session, task, messages):
@@ -32,11 +31,7 @@ async def capture(engine, session, task, messages):
                 )
                 record = await session.get(Artifact, identifier)
                 if record is None:
-                    fd = open_path(engine.sandboxes.root(task.id) / "work", relative)
-                    with os.fdopen(fd, "rb") as stream:
-                        data = stream.read(MAX_FILE + 1)
-                    if len(data) > MAX_FILE:
-                        raise ValueError("Deliverable exceeds size limit")
+                    data = await engine.sandboxes.read_file(task.id, relative)
                     directory = (
                         engine.sandboxes.root(task.id) / "artifacts" / identifier
                     )

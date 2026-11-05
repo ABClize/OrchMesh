@@ -30,7 +30,9 @@ async def model_server(tool="probe_wait"):
             )
             request = json.loads(await reader.readexactly(length))
             requests.append(request)
-            first = not any(m["role"] == "tool" for m in request["messages"])
+            first = tool is not None and not any(
+                m["role"] == "tool" for m in request["messages"]
+            )
             delta = (
                 {
                     "tool_calls": [
@@ -79,7 +81,9 @@ async def model_server(tool="probe_wait"):
         yield f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}/v1", requests
 
 
-async def worker_probe(root, url, spec, reply=None, model_capacity=None):
+async def worker_probe(
+    root, url, spec, reply=None, model_capacity=None, mcps=None, task_id="policy-task"
+):
     runtime = Settings(_env_file=None).runtime_dir
     environment = {
         k: v
@@ -98,13 +102,14 @@ async def worker_probe(root, url, spec, reply=None, model_capacity=None):
     )
     packets = []
     config = {
-        "task": "policy-task",
+        "task": task_id,
         "sessionId": "policy-session",
         "root": str(root),
         "version": "policy-probe",
         "prompt": "Run the probe",
         "promptParts": [],
         "skills": [],
+        "mcps": mcps or [],
         "tools": [spec],
         "reasoning": "default",
         "web": False,
@@ -298,6 +303,47 @@ async def test_platform_handler_receives_worker_cancellation(app, monkeypatch):
     assert task_id not in manager.live
 
 
+@pytest.mark.parametrize("expected_failure", [True, False])
+async def test_platform_tool_error_details_reach_the_model_safely(
+    app, monkeypatch, expected_failure
+):
+    from orchmesh.platform import tools
+    from orchmesh.platform.tool_errors import PlatformToolError
+
+    marker = "private-internal-error-detail"
+
+    async def fail(*_args):
+        if expected_failure:
+            raise PlatformToolError(
+                "SKILL_NOT_FOUND_IN_SCOPE", "请核对完整 ID，或用 name 指定准确名称。"
+            )
+        raise RuntimeError(marker)
+
+    monkeypatch.setattr(
+        tools,
+        "definitions",
+        lambda *_a, **_k: [
+            {"name": "probe_wait", "description": "Error probe", "parameters": {}}
+        ],
+    )
+    monkeypatch.setattr(tools, "invoke", fail)
+    async with model_server() as (url, requests):
+        manager, task_id = await admitted(app, url)
+        monkeypatch.setattr(manager.sandboxes, "release", no_release)
+        async with asyncio.timeout(5):
+            result = await manager.run(task_id, False, None)
+    assert result["phase"] == "completed"
+    reply = next(m for m in requests[1]["messages"] if m["role"] == "tool")
+    if expected_failure:
+        assert "SKILL_NOT_FOUND_IN_SCOPE" in reply["content"]
+        assert "核对完整 ID" in reply["content"]
+    else:
+        assert "Platform operation failed" in reply["content"]
+    assert marker not in json.dumps(requests)
+    log = (manager.settings.data_dir / "logs/orchmesh.log").read_text()
+    assert "task.tool_failed" in log and marker not in log
+
+
 async def test_explicit_model_capacity_reaches_the_native_request(tmp_path):
     capacity = {"context_window": 8192, "max_output_tokens": 1024}
     profile = ModelProfile(
@@ -408,5 +454,12 @@ async def test_external_deadline_kills_a_blocked_node_loop(app, tmp_path, monkey
     assert marker.exists()
     with pytest.raises(ProcessLookupError):
         os.kill(int(marker.read_text()), 0)
+    assert released == []  # A failed worker segment can still be recovered.
+    import inspect
+
+    import orchmesh.platform.engine as engine_module
+
+    monkeypatch.setattr(engine_module, "_engine", manager)
+    await inspect.unwrap(engine_module.mark_failed)(task_id, timed_out=True)
     assert released == [task_id]
     assert task_id not in manager.live

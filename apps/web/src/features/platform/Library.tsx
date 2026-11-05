@@ -1,5 +1,5 @@
 import { DeleteAgentDialog } from "./DeleteAgentDialog";
-import { useState } from "react";
+import { lazy, Suspense, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { platformRequest } from "@/lib/platform";
 import { Button } from "@/components/ui/button";
@@ -22,13 +22,24 @@ import { Alert, AlertDescription } from "@/components/ui/alert";
 import { AgentEditor } from "./AgentEditor";
 import { AgentComments } from "./AgentComments";
 import { useCatalogAction, type Agent } from "./catalog";
+const AgentTrial = lazy(() =>
+  import("./AgentTrial").then((m) => ({ default: m.AgentTrial })),
+);
 export function Library({
   onStart,
   initialDraftId,
+  ownerId,
+  onUnauthorized,
 }: {
   onStart: (agent: string) => Promise<void>;
   initialDraftId?: string | null;
+  ownerId: string;
+  onUnauthorized: () => void;
 }) {
+  const [trial, setTrial] = useState<{
+    agent: Agent;
+    conversationId: string;
+  } | null>(null);
   const [opening, setOpening] = useState(initialDraftId ?? null);
   const detail = useQuery({
     queryKey: ["agents", "draft", opening],
@@ -59,6 +70,21 @@ export function Library({
     `${agent.name} ${agent.description} ${agent.id}`
       .toLowerCase()
       .includes(search.trim().toLowerCase());
+  if (trial)
+    return (
+      <Suspense fallback={<LoadingNotice label="正在准备草稿试运行…" />}>
+        <AgentTrial
+          agent={trial.agent}
+          conversationId={trial.conversationId}
+          ownerId={ownerId}
+          onUnauthorized={onUnauthorized}
+          onClose={() => setTrial(null)}
+          onRestarted={(conversationId) =>
+            setTrial({ ...trial, conversationId })
+          }
+        />
+      </Suspense>
+    );
   return (
     <section className="platform-page">
       {opening && !editor && (
@@ -184,7 +210,18 @@ export function Library({
                             busy={busy}
                             onStart={(draft) =>
                               void action(() =>
-                                onStart(draft ? `draft:${agent.id}` : agent.id),
+                                draft
+                                  ? platformRequest<{ id: string }>(
+                                      "/conversations",
+                                      "POST",
+                                      { agent_id: `draft:${agent.id}` },
+                                    ).then((conversation) => {
+                                      setTrial({
+                                        agent,
+                                        conversationId: conversation.id,
+                                      });
+                                    })
+                                  : onStart(agent.id),
                               )
                             }
                             onEdit={() => {
@@ -273,6 +310,14 @@ export function Library({
             <p className="whitespace-pre-wrap break-words text-sm">
               {publishing?.draft.instructions}
             </p>
+            {!!publishing?.draft.mcps?.length && (
+              <Alert>
+                <AlertDescription>
+                  已绑定 {publishing.draft.mcps.length} 个
+                  MCP。发布后，所有使用者将共用这些连接，并使用连接账户的权限。
+                </AlertDescription>
+              </Alert>
+            )}
             {error && (
               <Alert variant="destructive">
                 <AlertDescription>{error}</AlertDescription>

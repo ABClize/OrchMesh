@@ -15,7 +15,14 @@ export type Agent = {
     tools?: string[];
     knowledge_ids?: string[];
     skills?: { id: string; revision: string }[];
+    mcps?: { id: string; name?: string }[];
   };
+};
+export type AgentMcpChoice = {
+  id: string;
+  name: string;
+  orchmesh_enabled: boolean;
+  tools: { name: string; description: string }[];
 };
 export type ContextItem = {
   id: string;
@@ -42,6 +49,7 @@ export function useCatalogAction() {
             "memory-settings",
             "knowledge",
             "comments",
+            "mcps",
           ].includes(String(q.queryKey[0])),
       });
       return true;

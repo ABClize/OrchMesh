@@ -148,7 +148,7 @@ async def test_terminal_range_includes_disposal_events_after_child_exit(
 
         async def release(identifier):
             assert identifier == task_id and process.returncode == 0
-            assert task_id in manager.live
+            assert task_id not in manager.live
 
         monkeypatch.setattr(manager.sandboxes, "release", release)
         result = await manager.run(task_id, False, None)
@@ -235,6 +235,7 @@ async def test_failed_stop_seal_blocks_followup_until_successful_reconciliation(
             stopped = await session.get(Task, task_id)
             following = await session.get(Task, accepted.json()["id"])
             assert stopped.status == "stopped" and stopped.session_end_seq == 10
+            assert stopped.workspace_cleaned_at
             assert following.session_id == session_id
         assert manager.client.enqueue_in_transaction.call_count == 2
 

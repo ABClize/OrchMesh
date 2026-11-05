@@ -1,5 +1,4 @@
 import { useState } from "react";
-import { Button } from "@/components/ui/button";
 import { useConversationDetailsContext } from "./ConversationDetailsContext";
 import { ChartScopeControl } from "./ChartScopeControl";
 import { ChartTaskDetails } from "./ChartTaskDetails";
@@ -10,6 +9,9 @@ import { durationLabel } from "@/components/trace-waterfall/TraceWaterfall";
 import { requestLabel, requestPreview } from "./detailsModel";
 import { scopeGraph, type Call } from "./model";
 import type { CollaborationSpan } from "./fullTraceModel";
+import { mcpRelations } from "./mcpRelations";
+import { RelationMapDetails } from "./RelationMapDetails";
+import { useTraceHistory } from "./useTraceHistory";
 
 export function ConversationGantt({
   conversationId,
@@ -130,22 +132,30 @@ export function ConversationRelations({
     kind: "node" | "edge";
     id: string;
   } | null>(null);
-  const [taskId, setTaskId] = useState<string | null>(null);
   const scoped =
     chartScopes.relations === "conversation"
       ? graph.data
       : scopeGraph(graph.data, latestRoot?.id ?? null);
-  const associated =
+  const mcps = mcpRelations(scoped);
+  const mcpSelection =
     selection?.kind === "node"
+      ? mcps.nodes.find((node) => node.id === selection.id)
+      : mcps.edges.find((edge) => edge.id === selection?.id);
+  const associated =
+    mcpSelection ??
+    (selection?.kind === "node"
       ? scoped.nodes.find((node) => node.id === selection.id)
-      : scoped.edges.find((edge) => edge.id === selection?.id);
+      : scoped.edges.find((edge) => edge.id === selection?.id));
   const associatedCalls = details.roots.flatMap((root) =>
     scoped.calls.filter(
       (item) =>
         item.root_id === root.id && associated?.task_ids.includes(item.id),
     ),
   );
-  const selectedTask = associatedCalls.find((item) => item.id === taskId);
+  const { histories, retry } = useTraceHistory(
+    associatedCalls,
+    new Set(associatedCalls.map((call) => call.id)),
+  );
   const rootFor = (item: Call) =>
     details.roots.find((root) => root.id === item.root_id) ?? item;
   return (
@@ -156,7 +166,6 @@ export function ConversationRelations({
         onChange={(scope) => {
           details.changeChartScope("relations", scope);
           setSelection(null);
-          setTaskId(null);
         }}
       />
       <AgentRelations
@@ -164,37 +173,36 @@ export function ConversationRelations({
         selected={selection?.id ?? null}
         onSelect={(kind, id) => {
           setSelection(selection?.id === id ? null : { kind, id });
-          setTaskId(null);
         }}
-      />
-      {associated && (
-        <section className="session-related-tasks" aria-label="关联任务">
-          {associatedCalls.map((item) => (
-            <Button
-              key={item.id}
-              variant="outline"
-              className="w-full min-w-0 justify-start"
-              onClick={() => {
-                if (item.root_id === latestRoot?.id)
-                  details.chooseTask(item.id, true);
-                else setTaskId(item.id);
+        details={
+          associated && (
+            <RelationMapDetails
+              graph={scoped}
+              agent={
+                selection?.kind === "node"
+                  ? scoped.nodes.find((node) => node.id === selection.id)
+                  : undefined
+              }
+              mcp={mcpSelection}
+              edge={
+                selection?.kind === "edge"
+                  ? scoped.edges.find((edge) => edge.id === selection.id)
+                  : undefined
+              }
+              calls={associatedCalls}
+              histories={histories}
+              onRetry={retry}
+              taskLabel={(item) => requestLabel(rootFor(item), metadata)}
+              onNode={(id) => {
+                setSelection({ kind: "node", id });
               }}
-            >
-              <span className="truncate">
-                {requestLabel(rootFor(item), metadata)} · {item.name} ·{" "}
-                {requestPreview(item)}
-              </span>
-            </Button>
-          ))}
-        </section>
-      )}
-      {selectedTask && (
-        <ChartTaskDetails
-          call={selectedTask}
-          label={requestLabel(rootFor(selectedTask), metadata)}
-          onClose={() => setTaskId(null)}
-        />
-      )}
+              onClose={() => {
+                setSelection(null);
+              }}
+            />
+          )
+        }
+      />
     </section>
   );
 }

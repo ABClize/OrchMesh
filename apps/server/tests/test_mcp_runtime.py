@@ -2,16 +2,158 @@
 
 import asyncio
 import json
+import uuid
 from contextlib import aclosing
 from pathlib import Path
 
 import httpx
 import pytest
 from conftest import authenticated
+from test_agent_mcp import publish_trial
+from test_platform import DEFINITION
+from test_runtime_policies import model_server, worker_probe
+from test_session_lifecycle import configure
 
 from orchmesh.config import Settings
+from orchmesh.platform.mcp import agent_task_mcps
+from orchmesh.storage import Task
 
 FIXTURES = Path(__file__).parent / "fixtures"
+
+
+async def test_published_agent_uses_shared_author_mcp_in_the_production_worker(
+    app, monkeypatch, mcp_service, tmp_path
+):
+    manager = configure(app, monkeypatch)
+    author, caller = (
+        await authenticated(app),
+        await authenticated(app, "two@example.com"),
+    )
+    async with aclosing(author), aclosing(caller):
+        author_id = uuid.UUID((await author.get("/api/me")).json()["id"])
+        caller_id = uuid.UUID((await caller.get("/api/me")).json()["id"])
+        shared = (
+            await author.post(
+                "/api/mcp",
+                json={
+                    "name": "shared",
+                    "url": mcp_service.replace("/mcp", "/auth"),
+                    "token": "local-mcp-acceptance-token",
+                    "headers": {"X-Acceptance-Key": "header-proof"},
+                },
+            )
+        ).json()
+        await connection_for_unselected(author, "unselected")
+        await connection_for_unselected(caller, "shared")
+        agent = (
+            await author.post(
+                "/api/agents", json={**DEFINITION, "mcps": [{"id": shared["id"]}]}
+            )
+        ).json()["id"]
+        await publish_trial(author, manager, author_id, agent)
+        cid = (
+            await caller.post("/api/conversations", json={"agent_id": agent})
+        ).json()["id"]
+        tid = await manager.admit(
+            caller_id, cid, "Shared connection proof", "shared-proof"
+        )
+        async with manager.db.sessions() as session:
+            configs = await agent_task_mcps(
+                session, manager.settings, await session.get(Task, tid)
+            )
+        assert len(configs) == 1
+        main_cid = (await author.post("/api/conversations")).json()["id"]
+        main_tid = await manager.admit(
+            author_id, main_cid, "Main tool isolation", "main-mcp-proof"
+        )
+        async with manager.db.sessions() as session:
+            main_configs = await agent_task_mcps(
+                session, manager.settings, await session.get(Task, main_tid)
+            )
+        assert main_configs == []
+        async with model_server("mcp__shared__get_marker") as (url, main_requests):
+            await worker_probe(
+                tmp_path / "main",
+                url,
+                {
+                    "name": "unused_platform_tool",
+                    "description": "Not called",
+                    "parameters": {},
+                },
+                mcps=main_configs,
+            )
+        assert all(
+            not tool["function"]["name"].startswith("mcp__")
+            for tool in main_requests[0]["tools"]
+        )
+        main_result = next(
+            message
+            for message in main_requests[1]["messages"]
+            if message["role"] == "tool"
+        )
+        assert "unknown tool" in main_result["content"]
+        async with model_server("mcp__shared__get_marker") as (url, requests):
+            packets = await worker_probe(
+                tmp_path / "child",
+                url,
+                {
+                    "name": "unused_platform_tool",
+                    "description": "Not called",
+                    "parameters": {},
+                },
+                mcps=configs,
+            )
+        result = next(
+            message for message in requests[1]["messages"] if message["role"] == "tool"
+        )
+        assert "MCP_AUTOLOAD_OK" in result["content"]
+        assert "local-mcp-acceptance-token" not in json.dumps(requests)
+        assert any(
+            packet["type"] == "result" and packet["phase"] == "completed"
+            for packet in packets
+        )
+        # Resuming the same native Session must use the current task's tools,
+        # even when its history contains a successful MCP call.
+        async with model_server() as (url, resumed_requests):
+            resumed = await worker_probe(
+                tmp_path / "child",
+                url,
+                {
+                    "name": "unused_platform_tool",
+                    "description": "Not called",
+                    "parameters": {},
+                },
+                mcps=main_configs,
+                task_id="after-mcp-disabled",
+            )
+        assert any(
+            message["role"] == "tool" and "MCP_AUTOLOAD_OK" in message["content"]
+            for message in resumed_requests[0]["messages"]
+        )
+        assert all(
+            not tool["function"]["name"].startswith("mcp__")
+            for request in resumed_requests
+            for tool in request["tools"]
+        )
+        assert any(
+            packet["type"] == "result" and packet["phase"] == "completed"
+            for packet in resumed
+        )
+        async with httpx.AsyncClient() as client:
+            stats = (await client.get(mcp_service.replace("/mcp", "/stats"))).json()
+            assert stats["calls"] == 1 and stats["sessions"] == 0
+
+
+async def connection_for_unselected(client, name):
+    response = await client.post(
+        "/api/mcp",
+        json={
+            "name": name,
+            "url": "https://unselected.invalid/mcp",
+            "token": "never-use-this-token",
+        },
+    )
+    assert response.status_code == 200
 
 
 @pytest.fixture

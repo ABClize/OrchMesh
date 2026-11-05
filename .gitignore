@@ -10,6 +10,7 @@
 **/playwright-report/
 **/test-results/
 .playwright-cli/
+**/.design-canvas.state.json
 .env
 .env.*
 !.env.example

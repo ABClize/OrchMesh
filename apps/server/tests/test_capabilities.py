@@ -25,7 +25,7 @@ async def test_mcp_is_private_direct_settings_and_automatically_available(app):
         )
         assert created.status_code == 200, created.text
         item = created.json()
-        assert item["enabled"] and item["has_credentials"]
+        assert not item["enabled"] and item["has_credentials"]
         assert item["transport"] == "streamable-http"
         assert "revision" not in item and "draft" not in item
         assert "private-token" not in created.text
@@ -39,6 +39,9 @@ async def test_mcp_is_private_direct_settings_and_automatically_available(app):
                 await two.request(method, f"/api/mcp/{item['id']}{suffix}", json=body)
             ).status_code == 404
         assert (await two.delete(f"/api/mcp/{item['id']}")).status_code == 404
+        await one.put(
+            f"/api/mcp/{item['id']}/state", json={"id": item["id"], "enabled": True}
+        )
         uid = uuid.UUID((await one.get("/api/me")).json()["id"])
         async with app.state.db.sessions() as s:
             stored = await s.get(McpServer, item["id"])

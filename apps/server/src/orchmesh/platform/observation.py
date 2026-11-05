@@ -4,13 +4,14 @@ import asyncio
 import copy
 import json
 import math
+import re
 from collections import Counter
 from collections.abc import AsyncIterable
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from fastapi.sse import EventSourceResponse, ServerSentEvent
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import select, true
 
 from ..auth import bearer
@@ -63,10 +64,21 @@ class AgentCallEdge(BaseModel):
     status_counts: dict[str, int]
 
 
+class McpCall(BaseModel):
+    id: str
+    task_id: str
+    agent_node_id: str
+    mcp_id: str
+    server_name: str
+    tool_name: str
+    status: Literal["executing", "completed", "failed", "stopped", "unknown"]
+
+
 class AgentGraph(BaseModel):
     nodes: list[AgentNode]
     edges: list[AgentCallEdge]
     calls: list[TaskNode]
+    mcp_calls: list[McpCall] = Field(default_factory=list)
 
 
 def agent_key(task: Task) -> str:
@@ -76,6 +88,61 @@ def agent_key(task: Task) -> str:
         return "builtin:" + task.version_id.removesuffix("-v1")
     # Unknown historical identity must not merge unrelated agents by display name.
     return "unknown:" + task.id
+
+
+def observe_mcps(task: Task, messages: list[dict], *, attached: bool) -> list[McpCall]:
+    """Reuse the task-local chat projection; never read credentials or full logs."""
+    bindings = {
+        binding["name"]: binding["id"]
+        for binding in task.definition.get("mcps", [])
+        if isinstance(binding.get("name"), str) and isinstance(binding.get("id"), str)
+    }
+    results = {
+        message.get("toolCallId"): message
+        for message in messages
+        if message.get("role") == "toolResult"
+    }
+    calls: dict[str, McpCall] = {}
+    for message in messages:
+        if message.get("role") != "assistant":
+            continue
+        for block in message.get("content", []):
+            if block.get("type") != "toolCall":
+                continue
+            name, call_id = block.get("name"), block.get("id")
+            if not isinstance(name, str) or not isinstance(call_id, str):
+                continue
+            match = re.fullmatch(r"mcp__([a-z][a-z0-9-]{0,31})__(.+)", name)
+            if not match:
+                continue
+            server, tool = match.groups()
+            # Frozen bindings identify a shared connection across agents. Older
+            # tasks without that snapshot cannot safely merge by namespace alone.
+            mcp_id = (
+                "mcp:" + bindings[server]
+                if server in bindings
+                else "mcp:task:" + task.id + ":" + server
+            )
+            result = results.get(call_id)
+            status = (
+                ("failed" if result.get("isError") else "completed")
+                if result is not None
+                else "executing"
+                if attached and task.status in ACTIVE
+                else "stopped"
+                if task.status == "stopped"
+                else "unknown"
+            )
+            calls[call_id] = McpCall(
+                id=task.id + ":" + call_id,
+                task_id=task.id,
+                agent_node_id=agent_key(task),
+                mcp_id=mcp_id,
+                server_name=server,
+                tool_name=tool,
+                status=status,
+            )
+    return list(calls.values())
 
 
 def aggregate_graph(tasks: list[Task], calls: list[TaskNode]) -> AgentGraph:
@@ -334,13 +401,25 @@ class Observation:
                 if ids
                 else []
             )
-        return aggregate_graph(
+        graph = aggregate_graph(
             tasks,
             [
                 self.node(t, [w.dependency_id for w in waits if w.waiter_id == t.id])
                 for t in tasks
             ],
         )
+        graph.mcp_calls = [
+            call
+            for task in tasks
+            for call in observe_mcps(
+                task,
+                self.manager.live[task.id].messages
+                if task.id in self.manager.live
+                else task.messages,
+                attached=task.id in self.manager.live,
+            )
+        ]
+        return graph
 
     async def detail(self, task_id: str, user: User) -> TaskDetail:
         task = await self.owned_task(task_id, user)

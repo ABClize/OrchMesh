@@ -180,7 +180,8 @@ class McpServer(Base):
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
     owner_id: Mapped[uuid.UUID] = mapped_column(index=True)
     name: Mapped[str] = mapped_column(String(32))
-    enabled: Mapped[bool] = mapped_column(default=True)
+    # Only controls the default OrchMesh assistant; agent bindings are independent.
+    enabled: Mapped[bool] = mapped_column(default=False)
     encrypted_config: Mapped[str] = mapped_column(Text)
     last_probe: Mapped[dict | None] = mapped_column(JSON)
 
@@ -224,6 +225,7 @@ class Task(Base):
     questions: Mapped[list] = mapped_column(JSON, default=list)
     finished_at: Mapped[str | None] = mapped_column(String(64))
     sandbox: Mapped[bool] = mapped_column(default=False)
+    workspace_cleaned_at: Mapped[str | None] = mapped_column(String(64))
     a2a_id: Mapped[str | None] = mapped_column(String(128))
     a2a_context: Mapped[str | None] = mapped_column(String(128))
     error: Mapped[str | None] = mapped_column(Text)

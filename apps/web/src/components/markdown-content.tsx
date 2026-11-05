@@ -1,27 +1,33 @@
-import ReactMarkdown, { type Components } from "react-markdown";
-import remarkGfm from "remark-gfm";
-import { markdownBodyComponents } from "@/components/assistant-ui/elements/markdown-text";
+import { useMemo } from "react";
+import { Streamdown, type Components } from "streamdown";
+import { markdownOptions, preprocessMarkdown } from "./markdown-options";
+import { markdownComponents } from "./markdown-components";
 
-// Native history and file previews share the chat renderer's typography. They
-// don't have a live message-part runtime and must not resolve remote images.
-const components: Components = {
-  ...markdownBodyComponents,
-  img: () => <span>（图片请从交付文件打开）</span>,
-  a: ({ children }) => <span>{children}</span>,
-  pre: ({ children }) => (
-    <pre className="my-3 overflow-auto rounded-xl border bg-muted/30 p-3.5 text-[13px] leading-relaxed">
-      {children}
-    </pre>
-  ),
-  code: ({ children, className }) => (
-    <code className={className}>{children}</code>
-  ),
-};
-
-export function MarkdownContent({ text }: { text: string }) {
+// Historical records and file previews share the live renderer. Their links
+// remain plain text and images never resolve remote resources.
+export function MarkdownContent({
+  text,
+  imagePlaceholder = "（图片请从交付文件打开）",
+}: {
+  text: string;
+  imagePlaceholder?: string;
+}) {
+  const components = useMemo<Components>(
+    () => ({
+      ...markdownComponents,
+      img: () => <span>{imagePlaceholder}</span>,
+      a: ({ children }) => <span>{children}</span>,
+    }),
+    [imagePlaceholder],
+  );
   return (
-    <ReactMarkdown remarkPlugins={[remarkGfm]} components={components}>
-      {text}
-    </ReactMarkdown>
+    <Streamdown
+      {...markdownOptions}
+      mode="static"
+      components={components}
+      className="aui-md min-w-0"
+    >
+      {preprocessMarkdown(text)}
+    </Streamdown>
   );
 }

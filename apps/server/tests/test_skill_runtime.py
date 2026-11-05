@@ -95,11 +95,23 @@ async def test_skill_environment_is_ready_without_granting_execution(
     assert captured["skills"] == ([skill] if bound else [])
     assert bool(captured["remote"]) is (bound or executing)
     assert captured["execution"] is executing
+    discovery = next(
+        part
+        for part in captured["promptParts"]
+        if part["name"] == "orchmesh-agent-discovery"
+    )
+    discovery_state = json.loads(discovery["text"])
+    assert discovery_state["discovery_tool"] == "discover_agents"
+    assert discovery_state["delegation_enabled"] == (not bound or executing)
+    assert discovery_state["catalog_included"]
+    assert discovery_state["agents"] == [] and discovery_state["total"] == 0
     if bound or executing:
-        start.assert_awaited_once_with(task_id)
+        start.assert_awaited_once_with(task_id, inputs=[])
     else:
         start.assert_not_awaited()
     if bound and not executing:
+        assert "request_execution" not in {tool["name"] for tool in captured["tools"]}
+    if executing:
         assert "request_execution" not in {tool["name"] for tool in captured["tools"]}
 
 

@@ -543,6 +543,23 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/agents/{agent_id}/mcp": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** Agent Mcps */
+    get: operations["agent_mcps_api_agents__agent_id__mcp_get"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/agents/{agent_id}/publish": {
     parameters: {
       query?: never;
@@ -1201,6 +1218,8 @@ export interface components {
       edges: components["schemas"]["AgentCallEdge"][];
       /** Calls */
       calls: components["schemas"]["TaskNode"][];
+      /** Mcp Calls */
+      mcp_calls?: components["schemas"]["McpCall"][];
     };
     /** AgentNode */
     AgentNode: {
@@ -1359,6 +1378,8 @@ export interface components {
       knowledge_ids?: string[];
       /** Skills */
       skills?: components["schemas"]["SkillBinding"][];
+      /** Mcps */
+      mcps?: components["schemas"]["McpBinding"][];
     };
     /** DeleteAgents */
     DeleteAgents: {
@@ -1456,6 +1477,26 @@ export interface components {
     McpBinding: {
       /** Id */
       id: string;
+    };
+    /** McpCall */
+    McpCall: {
+      /** Id */
+      id: string;
+      /** Task Id */
+      task_id: string;
+      /** Agent Node Id */
+      agent_node_id: string;
+      /** Mcp Id */
+      mcp_id: string;
+      /** Server Name */
+      server_name: string;
+      /** Tool Name */
+      tool_name: string;
+      /**
+       * Status
+       * @enum {string}
+       */
+      status: "executing" | "completed" | "failed" | "stopped" | "unknown";
     };
     /** McpState */
     McpState: {
@@ -3570,6 +3611,39 @@ export interface operations {
     };
   };
   agent_knowledge_api_agents__agent_id__knowledge_get: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        agent_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": {
+            [key: string]: unknown;
+          }[];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["HTTPValidationError"];
+        };
+      };
+    };
+  };
+  agent_mcps_api_agents__agent_id__mcp_get: {
     parameters: {
       query?: never;
       header?: never;

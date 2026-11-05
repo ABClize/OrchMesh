@@ -63,31 +63,19 @@ export function EffectivePrompt({
     query.data?.available && isSnapshot(query.data.snapshot)
       ? query.data.snapshot
       : null;
+  const refresh = (
+    <Button
+      variant="outline"
+      size="sm"
+      disabled={query.isFetching}
+      onClick={() => void query.refetch()}
+    >
+      刷新
+    </Button>
+  );
   return (
     <section aria-label="模型输入" className="flex min-w-0 flex-col gap-3">
-      <div className="flex flex-wrap items-start justify-between gap-2">
-        <div className="min-w-0">
-          {snapshot && (
-            <p className="text-xs text-muted-foreground">
-              model: {snapshot.model} · captured_at:{" "}
-              <time dateTime={snapshot.captured_at}>
-                {new Date(snapshot.captured_at).toLocaleString()}
-              </time>
-            </p>
-          )}
-          <p className="text-xs text-muted-foreground">
-            最近一次 DSH llm/stream 输入；提供商适配器仍会转换请求。
-          </p>
-        </div>
-        <Button
-          variant="outline"
-          size="sm"
-          disabled={query.isFetching}
-          onClick={() => void query.refetch()}
-        >
-          刷新记录
-        </Button>
-      </div>
+      {!snapshot && <div className="flex justify-end">{refresh}</div>}
       {query.isPending && <p role="status">正在读取模型输入…</p>}
       {query.error && (
         <Alert variant="destructive">
@@ -101,7 +89,7 @@ export function EffectivePrompt({
             : "未保存本次模型输入，请重新运行任务后查看。"}
         </p>
       )}
-      {snapshot && <JsonTree key={taskId} data={snapshot} />}
+      {snapshot && <JsonTree key={taskId} data={snapshot} actions={refresh} />}
     </section>
   );
 }

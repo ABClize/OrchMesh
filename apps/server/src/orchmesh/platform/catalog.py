@@ -18,6 +18,7 @@ from ..storage import (
     Task,
     User,
 )
+from .mcp import McpBinding, agent_mcp_choices, freeze_agent_mcps
 
 
 class SkillBinding(BaseModel):
@@ -35,6 +36,7 @@ class Definition(BaseModel):
     )
     knowledge_ids: list[str] = Field(default_factory=list)
     skills: list[SkillBinding] = Field(default_factory=list, max_length=50)
+    mcps: list[McpBinding] = Field(default_factory=list, max_length=50)
 
 
 class MemorySettings(BaseModel):
@@ -56,9 +58,34 @@ class ContextBody(BaseModel):
     agent_id: str | None = None
 
 
+async def published_agent_catalog(session: AsyncSession) -> list[dict]:
+    """Public capability summaries come from the callable published version."""
+    rows = await session.execute(
+        select(AgentDefinition.id, AgentVersion.definition)
+        .join(
+            AgentVersion,
+            (AgentVersion.id == AgentDefinition.published_version)
+            & (AgentVersion.agent_id == AgentDefinition.id),
+        )
+        .where(AgentDefinition.archived.is_(False))
+    )
+    return sorted(
+        [
+            {
+                "id": identifier,
+                "name": definition.get("name", "Agent"),
+                "description": definition.get("description", ""),
+            }
+            for identifier, definition in rows
+        ],
+        key=lambda item: (item["name"], item["id"]),
+    )
+
+
 async def freeze_definition(session, agent):
     definition = Definition.model_validate(agent.draft)
     frozen = definition.model_dump()
+    frozen["mcps"] = await freeze_agent_mcps(session, agent.owner_id, frozen["mcps"])
     from .skills import freeze_skills
 
     try:
@@ -78,7 +105,13 @@ def definition_with_resource_defaults(
     definition: dict[str, object],
 ) -> dict[str, object]:
     """Missing optional resources and explicitly empty resources behave alike."""
-    return {"knowledge_ids": [], "knowledge": [], "skills": [], **definition}
+    return {
+        "knowledge_ids": [],
+        "knowledge": [],
+        "skills": [],
+        "mcps": [],
+        **definition,
+    }
 
 
 async def draft_publication_state(
@@ -92,7 +125,9 @@ async def draft_publication_state(
             raise
         return {
             "has_unpublished_changes": True,
-            "draft_error": "草稿中的资料或技能暂不可用，请在编辑页检查并重新选择。",
+            "draft_error": (
+                "草稿中的资料、技能或 MCP 不可用，请在编辑页检查并重新选择。"
+            ),
         }
     except ValidationError:
         return {
@@ -197,6 +232,14 @@ def router(auth, db):
                 for item in items
             ]
 
+    @api.get("/agents/{agent_id}/mcp")
+    async def agent_mcps(
+        agent_id: str, user: Annotated[User, Depends(auth.current_user)]
+    ) -> list[dict]:
+        async with db.sessions() as session:
+            agent = await editable(session, agent_id, user)
+            return await agent_mcp_choices(session, agent.owner_id)
+
     @api.post("/agents", status_code=201)
     async def create(
         body: Definition, user: Annotated[User, Depends(auth.current_user)]
@@ -208,6 +251,9 @@ def router(auth, db):
                 await freeze_skills(session, [b.model_dump() for b in body.skills])
             except ValueError as e:
                 raise HTTPException(422, str(e)) from None
+            await freeze_agent_mcps(
+                session, user.id, [b.model_dump() for b in body.mcps]
+            )
             agent = AgentDefinition(
                 owner_id=user.id,
                 name=body.name,
@@ -233,6 +279,9 @@ def router(auth, db):
                 await freeze_skills(session, [b.model_dump() for b in body.skills])
             except ValueError as e:
                 raise HTTPException(422, str(e)) from None
+            await freeze_agent_mcps(
+                session, agent.owner_id, [b.model_dump() for b in body.mcps]
+            )
             for identifier in body.knowledge_ids:
                 item = await session.get(Knowledge, identifier)
                 if not item or item.owner_id != agent.owner_id:

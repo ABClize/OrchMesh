@@ -121,12 +121,12 @@ async def test_skill_permissions_binding_and_immutable_tasks(app, tmp_path):
             published = await s.get(AgentVersion, record.published_version)
             assert record.draft["skills"][0]["revision"] == changed.json()["revision"]
             assert published.definition["skills"][0]["revision"] == skill["revision"]
-        assert not {"list_skills", "import_skill", "edit_skill_file"} & {
+        assert not {"find_skill", "import_skill", "edit_skill_file"} & {
             t["name"] for t in definitions(False, True)
         }
         assert "import_skill" not in {t["name"] for t in definitions(True, False)}
         with pytest.raises(ValueError, match="authoring unavailable"):
-            await invoke(app.state.manager, task, "list_skills", {}, "forged")
+            await invoke(app.state.manager, task, "find_skill", {}, "forged")
 
 
 async def test_skill_delete_permissions_conflicts_and_immutable_bundles(app, tmp_path):
@@ -262,7 +262,9 @@ async def test_disabled_skills_and_builder_admin_boundary(app):
         async with app.state.db.sessions() as s:
             task = await s.get(Task, tid)
             assert (await s.get(Conversation, cid)).creator
-        assert (await invoke(manager, task, "list_skills", {}, "list"))["skills"]
+        assert (
+            await invoke(manager, task, "find_skill", {"query": "business"}, "list")
+        )["skills"]
         with pytest.raises(ValueError, match="Administrator"):
             await invoke(
                 manager,

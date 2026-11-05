@@ -12,7 +12,7 @@ from ..storage import Skill, SkillInstallation, SkillRevision, User
 
 RESOURCES = {
     "skill-creator": "skill-creator-ca45fc49.json",
-    "agent-creator": "agent-creator-v5.json",
+    "agent-creator": "agent-creator-v8.json",
 }
 PROTECTED = "系统内置技能随应用提供，不能修改、停用、删除或移除。"
 

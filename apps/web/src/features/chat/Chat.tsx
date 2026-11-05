@@ -41,6 +41,16 @@ const components = {
   AssistantMessageFooter: RequestTiming,
 };
 
+function TrialWelcome() {
+  return (
+    <div className="chat-welcome">
+      <h2 className="text-2xl font-medium">用一个实际任务测试草稿</h2>
+      <p>检查回答、工具调用和技能是否符合预期，再继续修改草稿。</p>
+    </div>
+  );
+}
+const trialComponents = { ...components, Welcome: TrialWelcome };
+
 export function Chat({
   id,
   ownerId,
@@ -48,6 +58,7 @@ export function Chat({
   archived = false,
   reasoning = "default",
   modelId,
+  trial = false,
 }: {
   id: string;
   ownerId: string;
@@ -56,6 +67,7 @@ export function Chat({
   archived?: boolean;
   reasoning?: string;
   modelId?: string | null;
+  trial?: boolean;
 }) {
   const capabilities = useCapabilityChoices(id);
   const [skillSelection, setSkillSelection] = useSkillSelection(ownerId, id);
@@ -150,7 +162,7 @@ export function Chat({
 
   const runtime = useExternalStoreRuntime({
     messages,
-    suggestions: messages.length === 0 ? suggestions : [],
+    suggestions: messages.length === 0 && !trial ? suggestions : [],
     convertMessage: (message) => message,
     isRunning: state.status === "running",
     isLoading: loading,
@@ -258,7 +270,7 @@ export function Chat({
               )}
               <div className="chat-conversation-view flex min-h-0 flex-1 flex-col">
                 <Thread
-                  components={components}
+                  components={trial ? trialComponents : components}
                   readOnly={readOnly}
                   messagesFooter={<PendingChatQuestions messages={messages} />}
                   composerActions={

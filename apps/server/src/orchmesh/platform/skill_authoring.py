@@ -1,8 +1,5 @@
 """Owner-scoped authoring and review; publication always uses a frozen bundle."""
 
-import asyncio
-import os
-import stat
 import tempfile
 import uuid
 import zipfile
@@ -25,7 +22,6 @@ from ..storage import (
     ToolReceipt,
     User,
 )
-from ..workspace import open_path
 from .skills import (
     MAX_BYTES,
     extract_upload,
@@ -34,6 +30,7 @@ from .skills import (
     snapshot,
     unpack,
 )
+from .tool_errors import PlatformToolError
 
 
 class DraftCreate(BaseModel):
@@ -177,64 +174,6 @@ async def save_directory(
     return item
 
 
-def copy_workspace_bundle(work: Path, relative: str, target: Path):
-    """Pin every path component using the existing no-follow file boundary."""
-    total, count = 0, 0
-    root_fd = open_path(work, relative, directory=True)
-
-    def copy(directory_fd, destination, depth=0):
-        nonlocal total, count
-        if depth > 64:
-            raise ValueError("技能目录层级过深")
-        with os.scandir(directory_fd) as entries:
-            for entry in entries:
-                safe_path(entry.name)
-                count += 1
-                if count > 1000:
-                    raise ValueError("技能包超过 1000 个文件或目录")
-                info = entry.stat(follow_symlinks=False)
-                if stat.S_ISDIR(info.st_mode):
-                    fd = os.open(
-                        entry.name,
-                        os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
-                        dir_fd=directory_fd,
-                    )
-                    try:
-                        child = destination / entry.name
-                        child.mkdir()
-                        copy(fd, child, depth + 1)
-                    finally:
-                        os.close(fd)
-                else:
-                    fd = os.open(
-                        entry.name,
-                        os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
-                        dir_fd=directory_fd,
-                    )
-                    with os.fdopen(fd, "rb") as stream:
-                        before = os.fstat(stream.fileno())
-                        if not stat.S_ISREG(before.st_mode) or before.st_nlink != 1:
-                            raise ValueError(
-                                "技能包只能包含普通文件，不支持链接或特殊文件"
-                            )
-                        data = stream.read(MAX_BYTES - total + 1)
-                        after = os.fstat(stream.fileno())
-                    total += len(data)
-                    if total > MAX_BYTES:
-                        raise ValueError("技能包超过 25 MiB")
-                    if (before.st_size, before.st_mtime_ns) != (
-                        after.st_size,
-                        after.st_mtime_ns,
-                    ):
-                        raise ValueError("文件正在写入，请写完后重试保存")
-                    (destination / entry.name).write_bytes(data)
-
-    try:
-        copy(root_fd, target)
-    finally:
-        os.close(root_fd)
-
-
 async def save_from_task(engine, task, args, key):
     async with engine.db.sessions.begin() as session:
         # Receipt + draft commit atomically; a lost tool response never re-reads
@@ -257,23 +196,40 @@ async def save_from_task(engine, task, args, key):
             or saved.agent_id
             or conversation.skill_trial
         ):
-            raise ValueError("仅本人默认 OrchMesh 任务可以保存技能草稿")
+            raise PlatformToolError(
+                "SKILL_AUTHORING_UNAVAILABLE",
+                "仅本人默认 OrchMesh 任务可以保存技能草稿。",
+            )
         if not saved.sandbox:
-            raise ValueError("请先申请任务执行环境并在工作目录创建完整技能包")
+            raise PlatformToolError(
+                "EXECUTION_REQUIRED",
+                (
+                    "请先调用 request_execution，再在 /workspace/ "
+                    "创建完整技能包，然后保存草稿。"
+                ),
+            )
         path = args["path"]
         if not isinstance(path, str) or not path.startswith("/workspace/"):
-            raise ValueError("只能保存当前任务 /workspace/ 下的技能目录")
+            raise PlatformToolError(
+                "INVALID_SKILL_PATH", "只能保存当前任务 /workspace/ 下的技能目录。"
+            )
+        if bool(args.get("id")) != (args.get("version") is not None):
+            raise PlatformToolError(
+                "SKILL_DRAFT_VERSION_REQUIRED",
+                (
+                    "更新时须同时提供 id 和整数 version；用 "
+                    "inspect_skill(scope=mine) 读取。新建时两项都省略。"
+                ),
+            )
         relative = path[len("/workspace/") :]
-        safe_path(relative)
         try:
+            safe_path(relative)
             with tempfile.TemporaryDirectory() as temporary:
                 root = Path(temporary)
-                await asyncio.to_thread(
-                    copy_workspace_bundle,
-                    engine.sandboxes.root(saved.id) / "work",
-                    relative,
-                    root,
+                archive = await engine.sandboxes.read_directory(
+                    saved.id, relative, MAX_BYTES
                 )
+                root = extract_upload(archive, "bundle.zip", root)
                 item = await save_directory(
                     session,
                     engine.settings,
@@ -295,10 +251,39 @@ async def save_from_task(engine, task, args, key):
                 }
                 session.add(ToolReceipt(id=key, task_id=saved.id, result=result))
                 return result
-        except (OSError, HTTPException) as error:
-            raise ValueError(
-                "技能包不可访问或草稿版本冲突，请检查文件和本人草稿版本"
-            ) from error
+        except HTTPException as error:
+            if error.status_code == 404:
+                raise PlatformToolError(
+                    "SKILL_DRAFT_NOT_FOUND",
+                    "本人技能草稿不存在或已删除，请重新核对 id。",
+                ) from None
+            if error.status_code == 409:
+                raise PlatformToolError(
+                    "SKILL_DRAFT_CONFLICT",
+                    (
+                        "草稿版本或发布状态已改变；用 inspect_skill(scope=mine) "
+                        "重新读取版本后再更新，原草稿未被覆盖。"
+                    ),
+                ) from None
+            raise
+        except OSError:
+            raise PlatformToolError(
+                "SKILL_DIRECTORY_UNAVAILABLE",
+                (
+                    "技能目录不可访问；请确认完整技能包已写入当前任务的 "
+                    "/workspace/ 子目录，文件应为普通文件。"
+                ),
+            ) from None
+        except PlatformToolError:
+            raise
+        except ValueError:
+            raise PlatformToolError(
+                "INVALID_SKILL_BUNDLE",
+                (
+                    "技能包检查未通过；确认 SKILL.md "
+                    "格式有效、文件已写完，且不超过 25 MiB 和 1000 个文件或目录。"
+                ),
+            ) from None
 
 
 def router(settings, auth, db):

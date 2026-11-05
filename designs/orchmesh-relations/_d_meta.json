@@ -1,0 +1,23 @@
+{
+  "type": "design",
+  "designSystems": [],
+  "primaryDesignSystem": null,
+  "assets": {
+    "协作关系交互设计": {
+      "versions": [
+        {
+          "path": "index.html",
+          "createdAt": "2026-11-05T20:51:12.757Z",
+          "status": "approved",
+          "subtitle": "已选择关系地图，接入主应用",
+          "viewport": {
+            "width": 1440,
+            "height": 1024
+          }
+        }
+      ]
+    }
+  },
+  "createdAt": "2026-11-05T20:51:12.757Z",
+  "updatedAt": "2026-11-05T21:09:55.206Z"
+}

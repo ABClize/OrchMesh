@@ -45,11 +45,13 @@ export function SessionRecordDetail({
   hasMore,
   onSelectTask,
   availableTaskIds,
+  labels = "protocol",
 }: {
   item: SessionRecord | ExecutionSpan;
   hasMore: boolean;
-  onSelectTask: (id: string) => void;
-  availableTaskIds: ReadonlySet<string>;
+  onSelectTask?: (id: string) => void;
+  availableTaskIds?: ReadonlySet<string>;
+  labels?: "protocol" | "friendly";
 }) {
   const call = item.events.find((event) => event.type === "tool/call");
   const result = item.events.find((event) => event.type === "tool/result");
@@ -75,14 +77,20 @@ export function SessionRecordDetail({
       {item.kind === "model" && <ModelTiming item={item} />}
       {call && Object.keys(args).length > 0 && (
         <section>
-          <h4>arguments</h4>
+          <h4>{labels === "friendly" ? "调用参数" : "arguments"}</h4>
           <Value value={args} />
         </section>
       )}
       {output && (
         <section>
           <h4>
-            {output.isError ? "tool/result · isError: true" : "tool/result"}
+            {labels === "friendly"
+              ? output.isError
+                ? "返回结果 · 调用失败"
+                : "返回结果"
+              : output.isError
+                ? "tool/result · isError: true"
+                : "tool/result"}
           </h4>
           {contentText(output.content) ? (
             <pre className="session-readable-text">
@@ -121,22 +129,23 @@ export function SessionRecordDetail({
       {!call && !message && summary && (
         <p className="text-sm text-muted-foreground">{summary}</p>
       )}
-      {relatedTasks.map((id, index) =>
-        availableTaskIds.has(id) ? (
-          <Button
-            key={id}
-            variant="outline"
-            size="sm"
-            onClick={() => onSelectTask(id)}
-          >
-            查看关联任务{relatedTasks.length > 1 ? ` ${index + 1}` : ""}
-          </Button>
-        ) : (
-          <p key={id} className="text-xs text-muted-foreground">
-            关联任务不在当前对话中。
-          </p>
-        ),
-      )}
+      {onSelectTask &&
+        relatedTasks.map((id, index) =>
+          availableTaskIds?.has(id) ? (
+            <Button
+              key={id}
+              variant="outline"
+              size="sm"
+              onClick={() => onSelectTask(id)}
+            >
+              查看关联任务{relatedTasks.length > 1 ? ` ${index + 1}` : ""}
+            </Button>
+          ) : (
+            <p key={id} className="text-xs text-muted-foreground">
+              关联任务不在当前对话中。
+            </p>
+          ),
+        )}
     </section>
   );
 }

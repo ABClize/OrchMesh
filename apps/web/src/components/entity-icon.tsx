@@ -43,7 +43,9 @@ export type EntityKind = keyof typeof icons;
 const toolKinds: Readonly<Record<string, EntityKind>> = {
   skill: "skill",
   inspect_skill: "skill",
+  find_skill: "skill",
   list_skills: "skill",
+  list_mcp_servers: "mcp",
   import_skill: "skill",
   edit_skill_file: "skill",
   search_knowledge: "knowledge",

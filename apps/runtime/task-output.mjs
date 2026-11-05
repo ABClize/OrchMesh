@@ -133,16 +133,17 @@ export async function mountTaskOutput(ctx, root) {
     defineTool({
       name: "read_tool_output",
       description:
-        "Read a page of a saved tool result authorized in this Session. Use its opaque locator, never a filesystem path.",
+        "Read a page of a saved tool result authorized in this Session. Copy its opaque locator, never a filesystem path. Continue at next_offset_bytes until complete is true.",
       parameters: {
         locator: { type: "string", required: true },
         offset_bytes: {
           type: "integer",
-          description: "Byte offset, at least zero",
+          description:
+            "Byte offset, at least zero; defaults to 0. Copy next_offset_bytes from the previous page.",
         },
         limit_bytes: {
           type: "integer",
-          description: "Page size, 16..16384 bytes",
+          description: "Page size, 16..16384 bytes; defaults to 8192.",
         },
       },
       timeoutMs: 10000,

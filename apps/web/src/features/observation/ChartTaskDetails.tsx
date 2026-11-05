@@ -1,4 +1,4 @@
-import { useEffect, useRef, type ReactNode } from "react";
+import { type ReactNode } from "react";
 import { X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
@@ -11,6 +11,7 @@ import {
 } from "@/components/ui/card";
 import { ObservationStatus } from "./ObservationStatus";
 import { formatTime, type Call } from "./model";
+import { useSelectionPanelFocus } from "./useSelectionPanelFocus";
 
 /** Chart selection stays read-only and never replaces the current request. */
 export function ChartTaskDetails({
@@ -28,16 +29,9 @@ export function ChartTaskDetails({
   children?: ReactNode;
   historical?: boolean;
 }) {
-  const element = useRef<HTMLDivElement>(null);
-  const opener = useRef<HTMLElement | null>(null);
-  useEffect(() => {
-    const active = document.activeElement;
-    // StrictMode replays this effect after the card has already received focus.
-    if (active instanceof HTMLElement && !element.current?.contains(active))
-      opener.current = active;
-    element.current?.scrollIntoView?.({ block: "nearest" });
-    element.current?.focus({ preventScroll: true });
-  }, [call.id, recordId]);
+  const { element, restoreFocus } = useSelectionPanelFocus(
+    JSON.stringify([call.id, recordId]),
+  );
   return (
     <Card
       size="sm"
@@ -61,8 +55,7 @@ export function ChartTaskDetails({
             aria-label={historical ? "关闭历史任务详情" : "关闭执行记录详情"}
             onClick={() => {
               onClose();
-              if (opener.current?.isConnected)
-                opener.current.focus({ preventScroll: true });
+              restoreFocus();
             }}
           >
             <X />

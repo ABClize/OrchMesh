@@ -17,7 +17,7 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
-from ..storage import McpServer, User
+from ..storage import AgentDefinition, AgentVersion, McpServer, User
 
 
 class McpBinding(BaseModel):
@@ -120,7 +120,54 @@ async def probe_connection(settings, config):
     return json.loads(output)
 
 
-async def task_mcps(session, settings, owner):
+async def agent_mcp_choices(session, owner):
+    """Configuration metadata is safe to show to the agent's editors and model."""
+    rows = await session.scalars(
+        select(McpServer).where(McpServer.owner_id == owner).order_by(McpServer.name)
+    )
+    return [
+        {
+            "id": item.id,
+            "name": item.name,
+            "orchmesh_enabled": item.enabled,
+            "tools": [
+                {"name": tool["name"], "description": tool.get("description", "")}
+                for tool in (item.last_probe or {}).get("tools", [])
+            ],
+        }
+        for item in rows
+    ]
+
+
+async def bound_servers(session, owner, bindings):
+    identifiers = [binding["id"] for binding in bindings]
+    if len(identifiers) != len(set(identifiers)):
+        raise HTTPException(422, "不能重复绑定同一个 MCP 连接。")
+    result = []
+    for identifier in identifiers:
+        item = await session.get(McpServer, identifier, populate_existing=True)
+        if not item or item.owner_id != owner:
+            raise HTTPException(
+                422, "智能体绑定的 MCP 不存在或已删除，请由作者检查并重新选择。"
+            )
+        result.append(item)
+    return result
+
+
+async def freeze_agent_mcps(session, owner, bindings):
+    return [
+        {"id": item.id, "name": item.name}
+        for item in await bound_servers(session, owner, bindings)
+    ]
+
+
+async def task_mcps(session, settings, owner, bindings=None):
+    if bindings is not None:
+        rows = await bound_servers(session, owner, bindings)
+        return [
+            {**decrypt(settings, item), "serverName": binding.get("name", item.name)}
+            for item, binding in zip(rows, bindings, strict=True)
+        ]
     rows = await session.scalars(
         select(McpServer)
         .where(
@@ -130,6 +177,27 @@ async def task_mcps(session, settings, owner):
         .order_by(McpServer.name)
     )
     return [decrypt(settings, item) for item in rows]
+
+
+async def agent_task_mcps(session, settings, task):
+    if not task.agent_id:
+        return await task_mcps(session, settings, task.owner_id)
+    bindings = task.definition.get("mcps", [])
+    if not bindings:
+        return []
+    # Only a trusted immutable agent version grants cross-user connection use.
+    # A Task owner or a matching connection name never grants access by itself.
+    version = await session.get(AgentVersion, task.version_id)
+    if (
+        not version
+        or version.agent_id != task.agent_id.removeprefix("draft:")
+        or version.definition.get("mcps", []) != bindings
+    ):
+        raise HTTPException(422, "MCP 绑定与智能体的执行版本不一致。")
+    agent = await session.get(AgentDefinition, version.agent_id)
+    if not agent:
+        raise HTTPException(422, "MCP 连接所属智能体不存在。")
+    return await task_mcps(session, settings, agent.owner_id, bindings)
 
 
 def router(settings, auth, db):
@@ -198,7 +266,7 @@ def router(settings, auth, db):
                         name = name[:24] + "-" + uuid.uuid4().hex[:6]
                 if not item:
                     item = McpServer(
-                        id=str(uuid.uuid4()), owner_id=user.id, name=name, enabled=True
+                        id=str(uuid.uuid4()), owner_id=user.id, name=name, enabled=False
                     )
                     session.add(item)
                 item.name = name

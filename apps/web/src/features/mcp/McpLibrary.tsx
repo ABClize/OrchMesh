@@ -11,6 +11,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Switch } from "@/components/ui/switch";
 import {
   Field,
+  FieldDescription,
   FieldGroup,
   FieldLabel,
   FieldTitle,
@@ -43,6 +44,9 @@ import {
   AlertDialogAction,
 } from "@/components/ui/alert-dialog";
 import { LoadingNotice } from "@/components/loading-notice";
+
+const NAME_RULES =
+  "只能使用小写英文字母 a–z、数字 0–9 和短横线（-），以小写英文字母开头，最多 32 个字符。不能使用汉字、大写字母、空格、下划线或其他符号。留空自动命名。";
 
 export type McpServer = {
   id: string;
@@ -126,7 +130,7 @@ export function McpLibrary() {
         <PageHeader
           kind="mcp"
           title="MCP"
-          description="添加你的工具服务地址，启用后会在对话中自动加载。连接仅供本人使用。"
+          description="在此管理 MCP 连接。「在 OrchMesh 中启用」只控制主智能体，其他智能体在编辑页单独绑定。"
           actions={
             <Button onClick={() => edit()}>
               <Plus data-icon="inline-start" />
@@ -149,7 +153,7 @@ export function McpLibrary() {
           <ResourceEmpty
             kind="mcp"
             title="还没有 MCP 连接"
-            description="添加工具服务地址，启用后即可在对话中自动加载"
+            description="添加工具服务地址后，可分别选择在主智能体中启用，或绑定给其他智能体。"
             action={
               <Button variant="outline" onClick={() => edit()}>
                 添加连接
@@ -173,11 +177,11 @@ export function McpLibrary() {
                       className="w-auto shrink-0 gap-2"
                     >
                       <FieldLabel htmlFor={`mcp-enabled-${item.id}`}>
-                        {item.enabled ? "已启用" : "已停用"}
+                        在 OrchMesh 中启用
                       </FieldLabel>
                       <Switch
                         id={`mcp-enabled-${item.id}`}
-                        aria-label={`启用 ${item.name}`}
+                        aria-label={`在 OrchMesh 中启用 ${item.name}`}
                         checked={item.enabled}
                         disabled={busy}
                         onCheckedChange={(enabled) =>
@@ -265,7 +269,7 @@ export function McpLibrary() {
             <DialogHeader>
               <DialogTitle>{editor?.id ? "编辑 MCP" : "添加 MCP"}</DialogTitle>
               <DialogDescription>
-                选择服务提供的传输方式，保存后自动加载。
+                保存到连接库。主智能体需要单独启用，其他智能体需要分别绑定。
               </DialogDescription>
             </DialogHeader>
             {editor && (
@@ -299,14 +303,29 @@ export function McpLibrary() {
                       id="mcp-name"
                       value={editor.name}
                       placeholder="留空自动命名"
-                      pattern="[a-z][a-z0-9-]{0,31}"
+                      pattern={"[a-z][a-z0-9\\-]{0,31}"}
                       maxLength={32}
-                      title="以小写字母开头，可包含数字和短横线，最多 32 个字符"
-                      disabled={busy}
-                      onChange={(e) =>
-                        setEditor({ ...editor, name: e.target.value })
+                      title={NAME_RULES}
+                      aria-describedby="mcp-name-rules"
+                      autoCapitalize="none"
+                      spellCheck={false}
+                      onInvalid={(e) =>
+                        e.currentTarget.setCustomValidity(NAME_RULES)
                       }
+                      disabled={busy}
+                      onChange={(e) => {
+                        e.currentTarget.setCustomValidity("");
+                        setError("");
+                        setEditor({ ...editor, name: e.target.value });
+                      }}
                     />
+                    <FieldDescription id="mcp-name-rules">
+                      {NAME_RULES}
+                      <span className="mt-1 block">
+                        例如：<code>amap</code>、<code>amap-tools</code>、
+                        <code>tools-2</code>。
+                      </span>
+                    </FieldDescription>
                   </Field>
                   <Field>
                     <FieldTitle id="mcp-transport-label">传输方式</FieldTitle>
@@ -421,7 +440,8 @@ export function McpLibrary() {
             <AlertDialogHeader>
               <AlertDialogTitle>删除 MCP 连接？</AlertDialogTitle>
               <AlertDialogDescription>
-                {deleting?.name} 将从你的连接中移除。
+                {deleting?.name}{" "}
+                将从你的连接中移除。绑定此连接的智能体也将无法继续使用它；已发布智能体的其他使用者同样会受影响。
               </AlertDialogDescription>
             </AlertDialogHeader>
             <AlertDialogFooter>

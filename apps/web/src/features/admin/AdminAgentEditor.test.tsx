@@ -13,11 +13,13 @@ import { AdminAgentEditor } from "./AdminAgentEditor";
 import { LeaveConfirmation } from "@/components/LeaveConfirmation";
 import { platformRequest } from "@/lib/platform";
 import { useLeaveConfirmation } from "@/lib/unsavedChanges";
+import type { AgentMcpChoice } from "@/features/platform/catalog";
 vi.mock("@/lib/platform", () => ({ platformRequest: vi.fn() }));
 vi.mock("@/features/skills/catalog", () => ({
   useSkills: () => ({ data: [], error: null }),
 }));
 const save = vi.fn();
+let mcps: AgentMcpChoice[] = [];
 const agent = {
   id: "sample",
   name: "业务助手",
@@ -32,9 +34,11 @@ const agent = {
     tools: [],
     skills: [],
     knowledge_ids: [],
+    mcps: [],
   },
 };
 beforeEach(() => {
+  mcps = [];
   vi.stubGlobal(
     "ResizeObserver",
     class {
@@ -54,6 +58,7 @@ async function page() {
   vi.mocked(platformRequest).mockImplementation(async (path, method, body) => {
     if (method === "PUT") return save(body);
     if (path.endsWith("/knowledge")) return [];
+    if (path.endsWith("/mcp")) return mcps;
     return agent;
   });
   const onClose = vi.fn();
@@ -163,5 +168,45 @@ test("page navigation remains available while loading and after a read failure",
   expect(await screen.findByRole("alert")).toHaveTextContent("读取失败");
   fireEvent.click(screen.getByRole("button", { name: "返回技能详情" }));
   expect(onClose).toHaveBeenCalledOnce();
+  query.clear();
+});
+
+test("agent editors select MCP connections and explain that callers share them", async () => {
+  mcps = [
+    {
+      id: "research",
+      name: "research-mcp",
+      orchmesh_enabled: true,
+      tools: [{ name: "search", description: "Search research sources" }],
+    },
+    {
+      id: "child-only",
+      name: "child-only-mcp",
+      orchmesh_enabled: false,
+      tools: [],
+    },
+  ];
+  save.mockResolvedValue(agent);
+  const { onClose, query } = await page();
+  fireEvent.mouseDown(screen.getByRole("tab", { name: "MCP" }), {
+    button: 0,
+    ctrlKey: false,
+  });
+  expect(screen.getByText(/所有使用者共用这些连接/)).toBeVisible();
+  fireEvent.click(await screen.findByRole("button", { name: "添加MCP" }));
+  fireEvent.click(screen.getByRole("button", { name: "添加 research-mcp" }));
+  fireEvent.click(screen.getByRole("button", { name: "添加 child-only-mcp" }));
+  expect(
+    screen.getByRole("button", { name: "移除 research-mcp" }),
+  ).toBeVisible();
+  fireEvent.submit(
+    screen.getByRole("button", { name: "保存草稿" }).closest("form")!,
+  );
+  await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+  expect(save).toHaveBeenCalledWith({
+    ...agent.draft,
+    mcps: [{ id: "research" }, { id: "child-only" }],
+  });
+  expect(screen.queryByText(/Bearer/)).toBeNull();
   query.clear();
 });

@@ -37,6 +37,9 @@ const { openTaskAgent, driveTaskSession, readRawSession } = await import(
 const { mountTaskQuestions, QUESTION_TIMEOUT_SECONDS } = await import(
   pathToFileURL(`${runtime}/task-questions.mjs`)
 );
+const { mountTaskOutput } = await import(
+  pathToFileURL(`${runtime}/task-output.mjs`)
+);
 
 function deferred() {
   let resolve;
@@ -182,9 +185,11 @@ async function composition(config, model) {
     await ctx.plugin(Checkpoint);
     let policy;
     if (config.questionPolicyTest) {
+      await mountTaskOutput(ctx, `${root}/tool-output`);
       policy = await mountTaskQuestions(
         ctx,
         async (_name, _args, _id, signal) => {
+          if (config.questionAnswer) return config.questionAnswer;
           if (scenario === "question-policy-seed") {
             await ctx.sessions.flush(taskScopeAgent.session);
             process.stdout.write(
@@ -601,6 +606,17 @@ async function questionPolicy() {
     Date.now() - started >= 900,
     "model timeout:-1 must still wait for the platform deadline",
   );
+  const timeoutResult = model.requests[1].find(
+    (message) =>
+      message.role === "tool" && message.source.callId === "question-call",
+  );
+  assert.ok(timeoutResult, "model must receive the question timeout result");
+  assert.equal(
+    timeoutResult.isError,
+    false,
+    `question timeout must not become a tool error: ${JSON.stringify(timeoutResult.content)}`,
+  );
+  assert.equal(JSON.parse(timeoutResult.content[0].text).pending, true);
   assert.equal(first.result.phase, "waiting_message");
   assert.deepEqual(first.result.questions, []);
   assert.equal(model.requests.length, 2);
@@ -645,6 +661,29 @@ async function questionPolicy() {
   assert.ok(
     next.schemas[0].some((tool) => tool.name === "ask_user_question"),
     "a fresh user request gets its own question capability",
+  );
+  const answer = { answers: [{ id: "format", selected: ["Markdown"] }] };
+  const answered = new Model("question-policy");
+  const submitted = await run(
+    {
+      ...configuration("answered-question", "answered-session"),
+      questionPolicyTest: true,
+      questionTimeoutSeconds: 1,
+      questionAnswer: answer,
+    },
+    answered,
+  );
+  assert.equal(submitted.result.phase, "completed");
+  assert.deepEqual(submitted.result.questions, []);
+  const answerResult = answered.requests[1].find(
+    (message) =>
+      message.role === "tool" && message.source.callId === "question-call",
+  );
+  assert.equal(answerResult.isError, false);
+  assert.deepEqual(JSON.parse(answerResult.content[0].text), answer);
+  assert.ok(
+    answered.schemas[1].some((tool) => tool.name === "ask_user_question"),
+    "an answered question must not expire the task's question capability",
   );
 }
 

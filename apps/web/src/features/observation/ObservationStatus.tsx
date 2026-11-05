@@ -31,6 +31,7 @@ export function leadingActivity(counts: Record<string, number>) {
       "resuming_or_transitioning",
       "queued",
       "stopped",
+      "unknown",
       "completed",
     ].find((key) => counts[key] > 0) ?? "unknown"
   );

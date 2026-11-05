@@ -2204,6 +2204,58 @@
         }
       }
     },
+    "/api/agents/{agent_id}/mcp": {
+      "get": {
+        "tags": [
+          "platform"
+        ],
+        "summary": "Agent Mcps",
+        "operationId": "agent_mcps_api_agents__agent_id__mcp_get",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "agent_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Agent Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": true
+                  },
+                  "title": "Response Agent Mcps Api Agents  Agent Id  Mcp Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/agents/{agent_id}/publish": {
       "post": {
         "tags": [
@@ -4760,6 +4812,13 @@
             },
             "type": "array",
             "title": "Calls"
+          },
+          "mcp_calls": {
+            "items": {
+              "$ref": "#/components/schemas/McpCall"
+            },
+            "type": "array",
+            "title": "Mcp Calls"
           }
         },
         "type": "object",
@@ -5228,6 +5287,14 @@
             "type": "array",
             "maxItems": 50,
             "title": "Skills"
+          },
+          "mcps": {
+            "items": {
+              "$ref": "#/components/schemas/McpBinding"
+            },
+            "type": "array",
+            "maxItems": 50,
+            "title": "Mcps"
           }
         },
         "additionalProperties": false,
@@ -5517,6 +5584,56 @@
           "id"
         ],
         "title": "McpBinding"
+      },
+      "McpCall": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "task_id": {
+            "type": "string",
+            "title": "Task Id"
+          },
+          "agent_node_id": {
+            "type": "string",
+            "title": "Agent Node Id"
+          },
+          "mcp_id": {
+            "type": "string",
+            "title": "Mcp Id"
+          },
+          "server_name": {
+            "type": "string",
+            "title": "Server Name"
+          },
+          "tool_name": {
+            "type": "string",
+            "title": "Tool Name"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "executing",
+              "completed",
+              "failed",
+              "stopped",
+              "unknown"
+            ],
+            "title": "Status"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "task_id",
+          "agent_node_id",
+          "mcp_id",
+          "server_name",
+          "tool_name",
+          "status"
+        ],
+        "title": "McpCall"
       },
       "McpState": {
         "properties": {

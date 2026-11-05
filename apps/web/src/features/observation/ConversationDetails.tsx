@@ -1,6 +1,5 @@
 import { Maximize2, Minimize2, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { BackButton } from "@/components/back-button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import {
@@ -16,6 +15,7 @@ import { RequestProcess } from "./RequestProcess";
 import { RequestFeedback } from "./RequestFeedback";
 import { ConversationGantt, ConversationRelations } from "./ConversationCharts";
 import { EffectivePrompt } from "./EffectivePrompt";
+import { AgentViewControl } from "./AgentViewControl";
 import { ObservationStatus } from "./ObservationStatus";
 import { FeedNotice, LoadingObservation } from "./Feedback";
 import { formatTime, scopeGraph } from "./model";
@@ -112,14 +112,6 @@ export function ConversationDetails({
                 {readOnly && <span>只读</span>}
               </div>
             )}
-            {call?.parent_id && (
-              <BackButton
-                size="sm"
-                onClick={() => details.chooseTask(call.parent_id!, true)}
-              >
-                返回上级请求
-              </BackButton>
-            )}
           </div>
           {!call ? (
             <div className="conversation-details-body">
@@ -151,6 +143,13 @@ export function ConversationDetails({
                 tabIndex={0}
                 className="conversation-details-body"
               >
+                {["process", "prompt"].includes(details.tab) && (
+                  <AgentViewControl
+                    graph={scoped}
+                    taskId={call.id}
+                    onSelect={details.chooseTask}
+                  />
+                )}
                 <TabsContent value="process">
                   <div className="conversation-details-process">
                     <RequestFeedback

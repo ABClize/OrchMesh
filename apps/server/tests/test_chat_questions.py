@@ -143,16 +143,18 @@ async def test_timeout_seals_request_releases_resources_and_allows_normal_messag
         }
         monkeypatch.setattr(manager, "_run", AsyncMock(return_value=result))
         await manager.run("bounded-question", False, None)
-        manager.sandboxes.release.assert_awaited_once_with("bounded-question")
+        manager.sandboxes.release.assert_not_awaited()
         assert "bounded-question" not in manager.live
         published = await inspect.unwrap(engine_module.publish)(
             "bounded-question", result
         )
         assert published["phase"] == "waiting_message"
+        manager.sandboxes.release.assert_awaited_once_with("bounded-question")
         async with manager.db.sessions() as session:
             old = await session.get(Task, "bounded-question")
             assert old.status == "waiting_message" and old.questions == []
             assert old.session_end_seq == 12 and old.finished_at
+            assert old.workspace_cleaned_at
         assert (await client.get(f"/api/conversations/{cid}")).json()[
             "status"
         ] == "waiting_message"

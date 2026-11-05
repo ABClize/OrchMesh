@@ -360,7 +360,7 @@ async def test_agent_graph_aggregates_calls_versions_and_keeps_details(app):
         empty = (
             await one.get(f"/api/conversations/{cid}/graph?root_id=missing")
         ).json()
-        assert empty == {"nodes": [], "edges": [], "calls": []}
+        assert empty == {"nodes": [], "edges": [], "calls": [], "mcp_calls": []}
 
 
 async def test_running_worker_with_other_pending_questions_remains_executing(app):

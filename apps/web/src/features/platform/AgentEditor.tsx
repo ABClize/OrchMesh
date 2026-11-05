@@ -23,7 +23,12 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Textarea } from "@/components/ui/textarea";
 import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { platformRequest } from "@/lib/platform";
-import { useCatalogAction, type Agent, type ContextItem } from "./catalog";
+import {
+  useCatalogAction,
+  type Agent,
+  type AgentMcpChoice,
+  type ContextItem,
+} from "./catalog";
 export function AgentEditor({
   agent,
   onClose,
@@ -47,12 +52,24 @@ export function AgentEditor({
     revision: string;
   } | null>(null);
   const [bindings, setBindings] = useState(agent.draft.skills ?? []);
+  const [mcpBindings, setMcpBindings] = useState(agent.draft.mcps ?? []);
+  const mcps = useQuery({
+    queryKey: ["mcps", "agent", agent.id],
+    queryFn: ({ signal }) =>
+      platformRequest<AgentMcpChoice[]>(
+        `/agents/${agent.id}/mcp`,
+        "GET",
+        undefined,
+        signal,
+      ),
+  });
   const [knowledgeIds, setKnowledgeIds] = useState(
     agent.draft.knowledge_ids ?? [],
   );
   const dirty =
     JSON.stringify(draft) !== JSON.stringify(agent.draft) ||
     JSON.stringify(bindings) !== JSON.stringify(agent.draft.skills ?? []) ||
+    JSON.stringify(mcpBindings) !== JSON.stringify(agent.draft.mcps ?? []) ||
     JSON.stringify(knowledgeIds) !==
       JSON.stringify(agent.draft.knowledge_ids ?? []);
   useUnsavedChanges(dirty);
@@ -146,6 +163,7 @@ export function AgentEditor({
                   (name) => data.get(name) === "on",
                 ),
                 skills: bindings,
+                mcps: mcpBindings.map(({ id }) => ({ id })),
                 knowledge_ids: knowledgeIds,
               });
               onSaved?.();
@@ -167,6 +185,10 @@ export function AgentEditor({
               <TabsTrigger value="tools">
                 <EntityIcon kind="tool" />
                 工具
+              </TabsTrigger>
+              <TabsTrigger value="mcp">
+                <EntityIcon kind="mcp" />
+                MCP
               </TabsTrigger>
               <TabsTrigger value="knowledge">
                 <EntityIcon kind="knowledge" />
@@ -309,6 +331,59 @@ export function AgentEditor({
                   onRemove={(id) =>
                     setKnowledgeIds(knowledgeIds.filter((k) => k !== id))
                   }
+                />
+              </FieldGroup>
+            </div>
+            <div hidden={tab !== "mcp"}>
+              <FieldGroup>
+                <p className="text-sm text-muted-foreground">
+                  选择此智能体使用的 MCP
+                  连接。发布后，所有使用者共用这些连接，并使用连接账户的权限。
+                </p>
+                <p className="text-sm text-muted-foreground">
+                  在侧栏「MCP」中管理连接。此处的绑定与主智能体 OrchMesh
+                  的启用开关互不影响；未绑定时，此智能体不使用 MCP。
+                </p>
+                {mcps.error && (
+                  <p role="alert">
+                    {mcps.error.message}
+                    <Button type="button" onClick={() => void mcps.refetch()}>
+                      重新加载 MCP
+                    </Button>
+                  </p>
+                )}
+                <ResourcePicker
+                  title="MCP"
+                  pending={mcps.isPending}
+                  items={(mcps.data ?? []).map((item) => ({
+                    id: item.id,
+                    name: item.name,
+                    description:
+                      item.tools.map((tool) => tool.name).join(" · ") ||
+                      "尚未检测工具",
+                  }))}
+                  selected={mcpBindings.map((binding) => binding.id)}
+                  disabled={busy || readOnly || !mcps.data}
+                  onAdd={(id) => setMcpBindings([...mcpBindings, { id }])}
+                  onRemove={(id) =>
+                    setMcpBindings(
+                      mcpBindings.filter((binding) => binding.id !== id),
+                    )
+                  }
+                  extra={(id) => {
+                    const item = mcps.data?.find(
+                      (connection) => connection.id === id,
+                    );
+                    return (
+                      <p className="mt-1 text-xs text-muted-foreground">
+                        {item
+                          ? item.tools.length
+                            ? `${item.tools.length} 个工具 · ${item.tools.map((tool) => tool.name).join("、")}`
+                            : "尚未检测工具，可在 MCP 页面测试连接。"
+                          : "连接已不可用，请移除或重新选择。"}
+                      </p>
+                    );
+                  }}
                 />
               </FieldGroup>
             </div>

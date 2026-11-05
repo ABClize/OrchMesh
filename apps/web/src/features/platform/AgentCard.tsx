@@ -81,6 +81,11 @@ export function AgentCard({
             .map((t) => agentToolNames[t] ?? t)
             .join(" · ") || "专注对话"}
         </p>
+        {!!agent.draft.mcps?.length && (
+          <p className="text-xs text-muted-foreground">
+            已配置 {agent.draft.mcps.length} 个 MCP
+          </p>
+        )}
         {changed && (
           <p className="text-xs text-muted-foreground">
             这里显示当前草稿；已发布版本尚未更新。

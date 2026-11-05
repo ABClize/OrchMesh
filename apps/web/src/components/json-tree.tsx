@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { type ReactNode, useCallback, useState } from "react";
 import { JsonView, defaultStyles } from "react-json-view-lite";
 import { Button } from "@/components/ui/button";
 import { useCopyToClipboard } from "@/hooks/use-copy-to-clipboard";
@@ -27,7 +27,13 @@ const treeStyles = {
 };
 
 /** Read the original object directly; no field projection or string parsing. */
-export function JsonTree({ data }: { data: Record<string, unknown> }) {
+export function JsonTree({
+  data,
+  actions,
+}: {
+  data: Record<string, unknown>;
+  actions?: ReactNode;
+}) {
   const { isCopied, copyToClipboard } = useCopyToClipboard();
   const [expansion, setExpansion] = useState({ depth: 4 });
   const shouldExpandNode = useCallback(
@@ -36,7 +42,12 @@ export function JsonTree({ data }: { data: Record<string, unknown> }) {
   );
   return (
     <div className="flex min-w-0 flex-col gap-2">
-      <div className="flex flex-wrap justify-end gap-2">
+      <div
+        role="group"
+        aria-label="JSON 操作"
+        className="flex flex-wrap items-center justify-end gap-2"
+      >
+        {actions}
         <Button
           variant="outline"
           size="sm"

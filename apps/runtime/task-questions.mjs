@@ -18,6 +18,7 @@ export async function mountTaskQuestions(
   const official = ctx.tools.get("ask_user_question");
   const registrations = new WeakMap();
   const expired = new WeakSet();
+  const timedOut = new WeakSet();
   function expire(agent) {
     if (expired.has(agent)) return;
     expired.add(agent);
@@ -25,6 +26,12 @@ export async function mountTaskQuestions(
     // The global official definition is inherited after the scoped wrapper is removed.
     agent.ctx.tools.restrict({ deny: ["ask_user_question"] });
   }
+  // Post-execute policies may still resolve the definition to render its value.
+  // Remove it only after the timeout result has been fully finalized.
+  ctx.on("tools/result", (exec) => {
+    if (exec.name === "ask_user_question" && timedOut.delete(exec.agent))
+      expire(exec.agent);
+  });
   ctx.on(
     "user-questions/request",
     (question) =>
@@ -55,7 +62,7 @@ export async function mountTaskQuestions(
             exec,
           );
           if (value.pending === true) {
-            expire(exec.agent);
+            timedOut.add(exec.agent);
             return { ...value, message: questionTimeoutNotice(timeoutSeconds) };
           }
           return value;

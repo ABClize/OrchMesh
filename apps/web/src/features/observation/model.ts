@@ -73,6 +73,7 @@ export function scopeGraph(
   };
   return {
     calls,
+    mcp_calls: graph.mcp_calls?.filter((call) => byId.has(call.task_id)),
     nodes: graph.nodes.flatMap((node) => {
       const { items, ...summary } = summarize(node.task_ids);
       return items.length

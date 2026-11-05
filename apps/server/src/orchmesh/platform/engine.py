@@ -17,7 +17,7 @@ from sqlalchemy import delete, or_, select
 from ..config import Settings
 from ..dsh.events import Adapter, history
 from ..dsh.messages import Messages
-from ..logging import logger
+from ..logging import failure, logger
 from ..prompt_settings import DEFAULTS, read_prompts
 from ..storage import (
     AgentDefinition,
@@ -36,6 +36,8 @@ from ..storage import (
 from .sandbox import Sandboxes
 from .sessions import binding
 from .sessions import read as read_session
+from .task_workspace import TaskWorkspaces
+from .tool_errors import tool_error_message
 
 if TYPE_CHECKING:
     from .protocol import Protocol
@@ -127,6 +129,7 @@ async def publish(task_id: str, result: dict) -> dict:
                 await session.execute(
                     delete(TaskWait).where(TaskWait.waiter_id == task.id)
                 )
+    await engine().workspaces.reclaim(task_id)
     protocol = engine().protocol
     if protocol is not None:
         await protocol.project(task_id)
@@ -144,10 +147,14 @@ async def mark_failed(task_id: str, timed_out: bool = False):
             task.error = (
                 "平台操作取消尚未确认，已保留执行占用；请核对操作状态。"
                 if task_id in engine().cleanup_pending
-                else "执行超时，已保留会话与文件；重试前请核对工具及沙盒状态。"
+                else "执行超时，已保留会话与已交付产物；重试前请核对工具状态。"
                 if timed_out
-                else "Task execution failed. Saved session and files are retained."
+                else (
+                    "Task execution failed. "
+                    "Saved session and submitted artifacts are retained."
+                )
             )
+    await engine().workspaces.reclaim(task_id)
     protocol = engine().protocol
     if protocol is not None:
         await protocol.project(task_id)
@@ -190,10 +197,17 @@ class Engine:
         self.protocol: Protocol | None = None
         self.live = {}
         self.cleanup_pending: set[str] = set()
+        self.workspaces = TaskWorkspaces(
+            db,
+            self.sandboxes,
+            lambda task_id: task_id in self.live or task_id in self.cleanup_pending,
+        )
+        self.storage_finalizers: set[asyncio.Task[bool]] = set()
 
     async def start(self):
         global _engine
         _engine = self
+        await self.workspaces.reclaim_terminal()
         DBOS(
             config={
                 "name": "orchmesh",
@@ -210,6 +224,8 @@ class Engine:
 
     async def close(self):
         await asyncio.to_thread(DBOS.destroy, workflow_completion_timeout_sec=0)
+        if self.storage_finalizers:
+            await asyncio.gather(*self.storage_finalizers, return_exceptions=True)
         if self.client:
             self.client.destroy()
 
@@ -229,6 +245,7 @@ class Engine:
     ) -> str:
         from .capabilities import request_identity, select_capabilities
 
+        reconciled: list[str] = []
         skills = skills or []
         capability_prompt = prompt
         if quote:
@@ -311,6 +328,7 @@ class Engine:
                         previous.messages = await capture(
                             self, session, previous, history(sealed["events"])[0]
                         )
+                    reconciled.append(previous.id)
             prompts = read_prompts(self.settings)
             definition: dict
             version_id, definition = (
@@ -343,6 +361,11 @@ class Engine:
                         session, AgentVersion, agent.published_version
                     )
                     version_id, definition = version.id, version.definition
+                from .mcp import freeze_agent_mcps
+
+                await freeze_agent_mcps(
+                    session, agent.owner_id, definition.get("mcps", [])
+                )
             if not selected:
                 from .skills import default_assistant_skills
 
@@ -375,8 +398,13 @@ class Engine:
                         definition["skill_authoring"] = True
                         definition["agent_authoring"] = True
                         definition["agent_authoring_instructions"] = (
+                            "回答当前可用技能时，以原生会话技能目录和本任务注册范围为准。"
+                            "预览已知技能时，inspect_skill 可用准确 name 查询。"
                             "创建或修改可复用智能体时，按需加载 agent-creator Skill，"
-                            "用 list_agent_drafts、list_skills、inspect_skill 检查，"
+                            "用 list_agent_drafts 检查已有草稿，"
+                            "用 find_skill 搜索公共技能市场，"
+                            "用 inspect_skill 的 scope=catalog 预览绑定候选；"
+                            "公共目录预览不代表当前任务已注册或加载这些技能。"
                             "通过 save_agent_draft 保存本人草稿并核对返回结果。"
                             "普通任务不需要创建智能体。试运行与发布由用户在界面发起。"
                         )
@@ -492,7 +520,9 @@ class Engine:
                     task_id,
                 )
             )
-            return task_id
+        for previous_id in reconciled:
+            await self.workspaces.reclaim(previous_id)
+        return task_id
 
     async def run(self, task_id: str, continuation: bool, answer: dict | None) -> dict:
         # Retain exclusive admission ownership until the actual writer exits,
@@ -513,10 +543,10 @@ class Engine:
                     task = await require_record(session, Task, task_id)
                 if task.status == "stopped":
                     await self.seal_terminal(task_id)
-                await self.sandboxes.release(task_id)
             finally:
                 if task_id not in self.cleanup_pending:
                     self.live.pop(task_id, None)
+                    await self.workspaces.reclaim(task_id)
 
     async def final_events(self, task_id: str, result: dict) -> None:
         """Read only this Task's physical suffix after its worker has exited."""
@@ -554,6 +584,7 @@ class Engine:
                     task.messages = await capture(
                         self, session, task, history(result["events"])[0]
                     )
+        await self.workspaces.reclaim(task_id)
 
     async def _run(self, task_id: str, continuation: bool, answer: dict | None) -> dict:
         from .tools import definitions, invoke
@@ -620,9 +651,9 @@ class Engine:
 
         async with self.db.sessions() as session:
             skills = await task_skills(session, task.definition.get("skills", []), root)
-            from .mcp import task_mcps
+            from .mcp import agent_task_mcps
 
-            mcp_configs = await task_mcps(session, self.settings, task.owner_id)
+            mcp_configs = await agent_task_mcps(session, self.settings, task)
             owner = await session.get(User, task.owner_id)
             skill_admin = bool(owner and owner.is_superuser)
         remote = None
@@ -632,8 +663,6 @@ class Engine:
         if task.sandbox or skills:
             # Inputs are immutable, owner-authorized snapshots. Only task-local
             # copies are exposed to the official SSH tools.
-            import shutil
-
             async with self.db.sessions() as session:
                 inputs = (
                     await session.scalars(
@@ -650,12 +679,13 @@ class Engine:
                         )
                     )
                 ).all()
-            for item in inputs:
-                target = root / "work" / "inputs" / item.id / item.name
-                if not target.exists():
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copyfile(item.path, target)
-            remote, overrides = await self.sandboxes.start(task_id)
+            remote, overrides = await self.sandboxes.start(
+                task_id,
+                inputs=[
+                    (Path(item.path), f"inputs/{item.id}/{item.name}")
+                    for item in inputs
+                ],
+            )
             environment.update(overrides)
         system_data = {
             "definition": task.definition,
@@ -711,7 +741,7 @@ class Engine:
             for spec in specs
             if not (
                 spec["name"] == "request_execution"
-                and "execution" not in permissions
+                and ("execution" not in permissions or task.sandbox)
                 or spec["name"]
                 in (
                     "start_agent_task",
@@ -722,6 +752,48 @@ class Engine:
                 and "collaboration" not in permissions
             )
         ]
+        available_tools = {spec["name"] for spec in specs}
+        if "discover_agents" in available_tools:
+            preload_catalog = (
+                task.version_id in ("assistant-v1", "builder-v1")
+                and not task.agent_id
+                and not task.parent_id
+                and not conversation.skill_trial
+            )
+            discovery_state = {
+                "discovery_tool": "discover_agents",
+                "delegation_enabled": "start_agent_task" in available_tools,
+                "catalog_included": preload_catalog,
+                "guidance": (
+                    "本次提示词已包含当前已发布智能体的名称、用途和调用 ID。"
+                    "可直接根据目录判断有哪些助手、是否适合委派；"
+                    "执行中需要最新目录时用 discover_agents 刷新。"
+                    if preload_catalog
+                    else "需要了解可用智能体时，用 discover_agents 查询当前目录。"
+                ),
+                "catalog_notice": (
+                    "目录条目只描述可用能力，按用户目标和本次工具权限决定是否调用。"
+                    "目录只包含已发布版本；已有协作分工用 collaboration_status 查询。"
+                ),
+                "delegation_guidance": (
+                    "发现合适助手后，在已授权范围内用 start_agent_task "
+                    "委派，随后 wait_for_tasks 等待，用 get_task_result 取结果。"
+                    if "start_agent_task" in available_tools
+                    else "本次只有目录查询能力，没有发起智能体委派的工具。"
+                ),
+            }
+            if preload_catalog:
+                from .catalog import published_agent_catalog
+
+                async with self.db.sessions() as session:
+                    agents = await published_agent_catalog(session)
+                discovery_state.update({"agents": agents, "total": len(agents)})
+            prompt_parts.append(
+                {
+                    "name": "orchmesh-agent-discovery",
+                    "text": json.dumps(discovery_state, ensure_ascii=False),
+                }
+            )
         config = {
             "task": task_id,
             "sessionId": task.session_id or task.id,
@@ -794,12 +866,11 @@ class Engine:
                         self, task, packet["name"], packet["args"], packet["id"]
                     )
                 reply = {"id": packet["id"], "result": response}
-            except Exception:
+            except Exception as error:
+                failure("task.tool_failed", error, task_id=task.id, tool=packet["name"])
                 reply = {
                     "id": packet["id"],
-                    "error": (
-                        "Platform operation failed; inspect state before retrying"
-                    ),
+                    "error": tool_error_message(error),
                 }
             if proc.returncode is None:
                 try:
@@ -930,6 +1001,11 @@ class Engine:
                         if all(handler.done() for handler in pending):
                             self.cleanup_pending.discard(task_id)
                             self.live.pop(task_id, None)
+                            finalizer = asyncio.create_task(
+                                self.workspaces.reclaim(task_id)
+                            )
+                            self.storage_finalizers.add(finalizer)
+                            finalizer.add_done_callback(self.storage_finalizers.discard)
 
                     for handler in pending:
                         handler.add_done_callback(settled)
@@ -1014,7 +1090,7 @@ class Engine:
                 await DBOS.cancel_workflow_async(task.id)
                 if task.id in reserved:
                     await self.seal_terminal(task.id)
-                await self.sandboxes.release(task.id)
             finally:
                 if task.id in reserved:
                     self.live.pop(task.id, None)
+                await self.workspaces.reclaim(task.id)

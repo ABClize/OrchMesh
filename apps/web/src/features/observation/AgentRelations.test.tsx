@@ -3,6 +3,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { AgentRelations } from "./AgentRelations";
 import type { AgentGraph } from "./model";
+import { fixture } from "./graphFixture";
 vi.mock("@/components/ui/button-clean", () => ({
   Button: ({
     children,
@@ -18,7 +19,16 @@ vi.mock("@/components/ui/button-clean", () => ({
     </button>
   ),
 }));
-beforeEach(() => vi.stubGlobal("matchMedia", () => ({ matches: true })));
+beforeEach(() => {
+  vi.stubGlobal("matchMedia", () => ({ matches: true }));
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      disconnect() {}
+    },
+  );
+});
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
@@ -51,6 +61,64 @@ const graph: AgentGraph = {
   })),
   calls: [],
 };
+
+test("MCP nodes show observed failures and clickable dashed calls without changing agent colors", () => {
+  const select = vi.fn();
+  const sample: AgentGraph = {
+    ...fixture,
+    mcp_calls: [
+      {
+        id: "m1",
+        task_id: "child",
+        agent_node_id: "opaque-node",
+        mcp_id: "mcp:maps",
+        server_name: "maps",
+        tool_name: "route",
+        status: "failed",
+      },
+      {
+        id: "m2",
+        task_id: "r1",
+        agent_node_id: "opaque-node",
+        mcp_id: "mcp:maps",
+        server_name: "maps",
+        tool_name: "weather",
+        status: "completed",
+      },
+    ],
+  };
+  const { container, rerender } = render(
+    <AgentRelations graph={fixture} selected={null} onSelect={select} />,
+  );
+  const agentColor = screen
+    .getByRole("button", { name: /^latest，/ })
+    .style.getPropertyValue("--agent-color");
+  rerender(
+    <AgentRelations graph={sample} selected="mcp:maps" onSelect={select} />,
+  );
+  const mcp = screen.getByRole("button", { name: /^MCP maps，2 次调用/ });
+  expect(mcp.getAttribute("aria-expanded")).toBe("true");
+  expect(mcp.textContent).toContain("失败");
+  fireEvent.click(mcp);
+  expect(select).toHaveBeenLastCalledWith("node", "mcp:maps");
+  fireEvent.click(
+    screen.getByRole("button", {
+      name: /查看 latest 调用 MCP maps 的 2 次记录/,
+    }),
+  );
+  expect(select).toHaveBeenLastCalledWith(
+    "edge",
+    'mcp-call:["opaque-node","mcp:maps"]',
+  );
+  expect(
+    container.querySelector('.relationship-line[stroke-dasharray="5 5"]'),
+  ).not.toBeNull();
+  expect(
+    screen
+      .getByRole("button", { name: /^latest，/ })
+      .style.getPropertyValue("--agent-color"),
+  ).toBe(agentColor);
+});
 
 test("single and multiple agents keep the same identity color without avatar dots or duplicate legends", () => {
   const single = { ...graph, nodes: [graph.nodes[0]], edges: [] };
@@ -117,7 +185,8 @@ test("cycles, self calls and isolated agents remain finite and direction buttons
       details={<div>唯一详情</div>}
     />,
   );
-  expect(screen.getAllByRole("region")).toHaveLength(1);
+  expect(screen.getByRole("region", { name: "智能体协作关系" })).toBeTruthy();
+  expect(screen.getByRole("region", { name: "关系详情" })).toBeTruthy();
   expect(screen.getAllByRole("button", { name: /，2 个任务，/ })).toHaveLength(
     3,
   );
@@ -189,9 +258,7 @@ test("real agent identity colors stay stable across reordering, renaming and new
   expect(colorA).toMatch(/^var\(--agent-identity-[1-8]\)$/);
   expect(colorA).not.toBe(colorB);
   expect(screen.queryByRole("list", { name: "智能体颜色" })).toBeNull();
-  expect(
-    screen.getByText("箭头指向接收任务的智能体，连线与接收方同色。"),
-  ).toBeTruthy();
+  expect(screen.getByText("任务委派")).toBeTruthy();
   const line = container.querySelector(
     '[data-edge-id="A-B"] .relationship-line',
   )!;
@@ -201,8 +268,8 @@ test("real agent identity colors stay stable across reordering, renaming and new
     document
       .getElementById(marker)!
       .querySelector("path")!
-      .getAttribute("fill"),
-  ).toBe(colorB);
+      .getAttribute("stroke"),
+  ).toContain(colorB);
   rerender(
     <AgentRelations
       graph={{
@@ -258,7 +325,7 @@ test("status markers retain actual running, waiting, failed and completed counts
       name: new RegExp(`^成员${index}，`),
     });
     expect(
-      node.querySelector(".observation-status")!.getAttribute("data-tone"),
+      node.querySelector(".relation-map-symbol")!.getAttribute("data-tone"),
     ).toBe(tone);
   });
   rerender(
@@ -281,6 +348,6 @@ test("status markers retain actual running, waiting, failed and completed counts
   expect(mixed.textContent).toContain("1 失败");
   expect(mixed.textContent).toContain("1 执行中");
   expect(
-    mixed.querySelector(".observation-status")!.getAttribute("data-tone"),
+    mixed.querySelector(".relation-map-symbol")!.getAttribute("data-tone"),
   ).toBe("failed");
 });

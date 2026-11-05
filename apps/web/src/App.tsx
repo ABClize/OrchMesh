@@ -178,7 +178,7 @@ function Workspace() {
     : projectId;
   useEffect(() => {
     useFiles.getState().setProject(workspaceId);
-  }, [workspaceId]);
+  }, [workspaceId, page]);
   useEffect(
     () =>
       watchSession(() => {
@@ -492,6 +492,8 @@ function Workspace() {
               <Library
                 key={agentDraftId ?? "catalog"}
                 initialDraftId={agentDraftId}
+                ownerId={me.data.id}
+                onUnauthorized={clearSession}
                 onStart={async (agent) => {
                   const value = await platformRequest<{ id: string }>(
                     "/conversations",
@@ -539,50 +541,50 @@ function Workspace() {
               />
             )}
             {page === "admin" && me.data?.is_superuser && <AdminPanel />}
-            <div
-              hidden={page !== "chat"}
-              className="chat-page min-h-0 flex-1 flex-col"
-            >
-              {restoring && !conversations.error ? (
-                <p className="p-6">正在恢复对话…</p>
-              ) : id ? (
-                <Suspense fallback={<p className="p-6">正在加载对话…</p>}>
-                  <Chat
-                    key={
-                      id +
-                      String(
-                        conversations.data?.find((c) => c.id === id)?.archived,
-                      )
-                    }
-                    id={id}
-                    ownerId={me.data.id}
-                    reasoning={currentConversation?.reasoning ?? "default"}
-                    modelId={currentConversation?.model_id}
-                    archived={!!currentConversation?.archived}
-                    active={page === "chat"}
-                    onUnauthorized={clearSession}
-                  />
-                </Suspense>
-              ) : (
-                <Suspense fallback={<p className="p-6">正在准备工作空间…</p>}>
-                  <DraftChat
-                    key={`${me.data.id}:${projectId ?? "default"}:${creatorSkill ? `${creatorSkill}:${creatorInvocation}` : "ordinary"}`}
-                    ownerId={me.data.id}
-                    projectId={projectId}
-                    creatorSkill={creatorSkill}
-                    onBusyChange={setStarting}
-                    onStarted={(conversationId) => {
-                      setCreatorSkill(null);
-                      setId(conversationId);
-                      setShowConversations(false);
-                      void query.invalidateQueries({
-                        queryKey: ["conversations"],
-                      });
-                    }}
-                  />
-                </Suspense>
-              )}
-            </div>
+            {page === "chat" && (
+              <div className="chat-page min-h-0 flex-1 flex-col">
+                {restoring && !conversations.error ? (
+                  <p className="p-6">正在恢复对话…</p>
+                ) : id ? (
+                  <Suspense fallback={<p className="p-6">正在加载对话…</p>}>
+                    <Chat
+                      key={
+                        id +
+                        String(
+                          conversations.data?.find((c) => c.id === id)
+                            ?.archived,
+                        )
+                      }
+                      id={id}
+                      ownerId={me.data.id}
+                      reasoning={currentConversation?.reasoning ?? "default"}
+                      modelId={currentConversation?.model_id}
+                      archived={!!currentConversation?.archived}
+                      active={page === "chat"}
+                      onUnauthorized={clearSession}
+                    />
+                  </Suspense>
+                ) : (
+                  <Suspense fallback={<p className="p-6">正在准备工作空间…</p>}>
+                    <DraftChat
+                      key={`${me.data.id}:${projectId ?? "default"}:${creatorSkill ? `${creatorSkill}:${creatorInvocation}` : "ordinary"}`}
+                      ownerId={me.data.id}
+                      projectId={projectId}
+                      creatorSkill={creatorSkill}
+                      onBusyChange={setStarting}
+                      onStarted={(conversationId) => {
+                        setCreatorSkill(null);
+                        setId(conversationId);
+                        setShowConversations(false);
+                        void query.invalidateQueries({
+                          queryKey: ["conversations"],
+                        });
+                      }}
+                    />
+                  </Suspense>
+                )}
+              </div>
+            )}
           </main>
         </Workbench>
       </SidebarLayout>

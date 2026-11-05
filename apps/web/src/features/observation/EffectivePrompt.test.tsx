@@ -116,6 +116,10 @@ test("the single JSON tree directly shows the complete snapshot without duplicat
   });
   page();
   const tree = await jsonTree();
+  expect(screen.getByRole("group", { name: "JSON 操作" }).textContent).toBe(
+    "刷新复制 JSON全部展开全部折叠",
+  );
+  expect(screen.queryByText(/model:|captured_at:|最近一次 DSH/)).toBeNull();
   expect(screen.getAllByRole("tree")).toHaveLength(1);
   expect(screen.queryByRole("tablist", { name: "模型输入格式" })).toBeNull();
   expect(screen.queryByLabelText("原始 JSON")).toBeNull();
@@ -221,7 +225,7 @@ test("the JSON tree refreshes and switches Task without retaining previous input
   await jsonTree();
   fireEvent.click(screen.getByRole("button", { name: "全部展开" }));
   expect(JSON.parse(screen.getByRole("tree").textContent!)).toEqual(first);
-  fireEvent.click(screen.getByRole("button", { name: "刷新记录" }));
+  fireEvent.click(screen.getByRole("button", { name: "刷新" }));
   expect(await screen.findByText(/REFRESHED/)).toBeTruthy();
   expect(JSON.parse(screen.getByRole("tree").textContent!)).toEqual(updated);
   fireEvent.click(screen.getByRole("button", { name: "复制 JSON" }));
@@ -267,7 +271,7 @@ test("refresh keeps the same Task endpoint and updates an expanded message", asy
   await jsonTree();
   fireEvent.click(screen.getByRole("button", { name: "全部展开" }));
   expect(screen.getByText('"HELPFUL_INSTRUCTION"')).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "刷新记录" }));
+  fireEvent.click(screen.getByRole("button", { name: "刷新" }));
   expect(await screen.findByText('"UPDATED_INPUT"')).toBeTruthy();
   expect(platformRequest).toHaveBeenCalledTimes(2);
   for (const [path] of vi.mocked(platformRequest).mock.calls)

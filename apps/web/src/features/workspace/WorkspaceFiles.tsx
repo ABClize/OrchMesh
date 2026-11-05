@@ -1,7 +1,6 @@
 import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import ReactMarkdown from "react-markdown";
-import remarkGfm from "remark-gfm";
+import { MarkdownContent } from "@/components/markdown-content";
 import { ArrowLeft, Folder, FileText, RefreshCw, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
@@ -146,15 +145,10 @@ function Preview({ path }: { path: string }) {
       )}
       {resource?.type === "markdown" && (
         <div className="aui-md overflow-auto">
-          <ReactMarkdown
-            remarkPlugins={[remarkGfm]}
-            components={{
-              img: () => <span>（图片请从工作区打开）</span>,
-              a: ({ children }) => <span>{children}</span>,
-            }}
-          >
-            {resource.text}
-          </ReactMarkdown>
+          <MarkdownContent
+            text={resource.text}
+            imagePlaceholder="（图片请从工作区打开）"
+          />
         </div>
       )}
       {resource?.type === "text" && (
