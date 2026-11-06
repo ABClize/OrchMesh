@@ -27,8 +27,35 @@ from ..storage import (
     SkillRevision,
     User,
 )
+from .tool_errors import PlatformToolError
 
 MAX_BYTES = 25 * 1024 * 1024
+
+# Messages are owned by the platform. Never echo parser logs, paths or YAML.
+VALIDATION_MESSAGES = {
+    "SKILL_FRONTMATTER_REQUIRED": (
+        "SKILL.md 缺少 YAML 元信息；请在文件开头用两行 --- "
+        "包围 name 和 description 字段，再保存。"
+    ),
+    "SKILL_METADATA_REQUIRED": (
+        "SKILL.md 的 YAML 元信息需要 name 和 description 两个非空字符串；"
+        "请补齐缺少的字段或修正其类型，再保存。"
+    ),
+    "SKILL_YAML_INVALID": (
+        "SKILL.md 的 YAML 元信息语法无效；请检查 --- 之间的缩进、"
+        "冒号、引号和列表是否完整，再保存。"
+    ),
+    "SKILL_NAME_INVALID": (
+        "SKILL.md 的 name 格式无效；只使用小写英文字母或数字，"
+        "可用单个连字符 - 连接；不能含汉字、大写、下划线或空格，"
+        "首尾不能是连字符。"
+    ),
+    "SKILL_INVOCATION_INVALID": (
+        "SKILL.md 的调用配置无效；user-invocable 和 "
+        "disable-model-invocation 必须使用 true/false 布尔值，"
+        "字段名使用上述横线写法。"
+    ),
+}
 
 
 class SourceImport(BaseModel):
@@ -80,6 +107,19 @@ async def subprocess_json(settings, script: str, *args: str, cwd=None):
         await process.wait()
         raise
     if process.returncode:
+        if script == "skill-probe.mjs" and process.returncode == 2:
+            try:
+                diagnostic = json.loads(output)
+            except (ValueError, UnicodeError):
+                diagnostic = None
+            if isinstance(diagnostic, dict):
+                code = diagnostic.get("code")
+                if (
+                    diagnostic.get("kind") == "orchmesh.skill-validation-error"
+                    and isinstance(code, str)
+                    and code in VALIDATION_MESSAGES
+                ):
+                    raise PlatformToolError(code, VALIDATION_MESSAGES[code])
         raise ValueError("Skill 导入或解析失败，请检查来源、名称和 SKILL.md 格式。")
     return json.loads(output)
 
