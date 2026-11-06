@@ -134,7 +134,9 @@ DBOS workflow 只包任务推进与持久等待；模型调用在 step 中，DSH
 
 ## 7. 按需代码沙盒
 
-首选方案是官方 SSH provider 全套：`ssh`、`fs-ssh`、`subprocess-ssh`、`sandbox-ssh`。平台通过 Docker 官方机制提供临时执行环境；远程工具保留 DSH 官方文件编辑、Shell、取消和输出语义。`/workspace` 统一使用容器可写层，授权输入复制进去；只读挂载技能、运行依赖与 SSH 公钥，不挂整棵用户目录、平台数据库、DSH 私人 Session 或模型密钥，也不暴露 Docker socket。不保留宿主工作目录执行模式，已有 `/workspace` 挂载的容器拒绝继续使用。
+当前目录、挂载、工具配置与 Skill/MCP 执行范围的完整对照见[执行目录与权限](execution-directories-and-permissions.md)。
+
+首选方案是官方 SSH provider 全套：`ssh`、`fs-ssh`、`subprocess-ssh`、`sandbox-ssh`。平台通过 Docker 官方机制提供任务执行环境；远程工具保留 DSH 官方文件编辑、Shell、取消和输出语义。`/workspace` 持久绑定受控宿主目录：同一主对话后续 Task 复用工作文件，并行委派的子 Task 各有独立目录。只读挂载绑定技能、运行依赖与 SSH 公钥，不挂整棵用户目录、平台数据库、DSH 私人 Session 或模型密钥，也不暴露 Docker socket。授权输入通过非 root、无链接跟随的原子导入进入工作区，已有编辑副本不覆盖。
 
 不直接使用默认 `sdk` 或 `sdk-minimal` 在宿主运行，因为它们仍包含本地代码执行。普通任务 composition 只注册审查过的模型工具；用户发布的是结构化能力定义，不是任意插件代码/YAML。宿主的 DSH 进程不是沙盒，不允许模型通过工具访问宿主文件或启动进程。
 
@@ -148,7 +150,7 @@ SSH 方案比完整 DSH 放容器多出连接与 helper 装配，但可让模型
 
 若该接入门槛无法通过，再比较“独立代码任务中运行完整 DSH 容器”的备选方案；它可复用现有镜像但改变任务语义，而且要解决代码读取模型凭据/Session 的边界。不能静默降级为每用户常驻容器，也不同时维护两条执行链路。
 
-任务结束先提交成果再回收。同一 Task 的执行能力切换、提问、依赖等待与恢复保留原容器；不能在 worker 分段退出时销毁。终态日志和成果提交成功、写入者退出后，统一删除容器及临时 SSH/技能目录，依赖、缓存和中间文件随容器释放。已提交成果、上传文件和可信侧 `dsh/sessions` 独立保留，Session 不挂进执行容器。不批量搬迁或删除历史文件。详细状态及失败策略见[任务工作区生命周期](../development/task-workspace-lifecycle.md)。
+任务结束先提交成果再回收。同一 Task 的执行能力切换、提问、依赖等待与恢复保留原容器；不能在 worker 分段退出时销毁。终态日志和成果提交成功、写入者退出后，统一删除容器及临时 SSH/技能目录。持久 `/workspace` 的脚本、依赖、缓存和中间文件保留；系统层及 `/tmp` 随容器释放。已提交成果、上传文件和可信侧 `dsh/sessions` 独立保留，Session 不挂进执行容器。不批量搬迁或删除历史文件。详细归属、状态及失败策略见[工作区生命周期](../development/task-workspace-lifecycle.md)。
 
 ### 原生会话接线（2026-11-02）
 

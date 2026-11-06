@@ -485,6 +485,26 @@ class Engine:
             task_id = str(uuid.uuid4())
             if not parent and conversation.session_id is None:
                 conversation.session_id = str(uuid.uuid4())
+            execution_enabled = False
+            if not parent and "execution" in definition.get(
+                "tools", ["execution", "collaboration"]
+            ):
+                # Native history and workspace continue across main Tasks. Keep
+                # already-activated tools available while current permissions
+                # allow them; a child, fork, or revoked capability cannot grant it.
+                execution_enabled = bool(
+                    await session.scalar(
+                        select(Task.sandbox)
+                        .where(
+                            Task.owner_id == owner,
+                            Task.conversation_id == conversation_id,
+                            Task.session_id == conversation.session_id,
+                            Task.parent_id.is_(None),
+                        )
+                        .order_by(Task.created_at.desc(), Task.id.desc())
+                        .limit(1)
+                    )
+                )
             task = Task(
                 id=task_id,
                 owner_id=owner,
@@ -501,6 +521,7 @@ class Engine:
                 prompt=prompt,
                 context=context,
                 model=model_snapshot,
+                sandbox=execution_enabled,
                 a2a_id=a2a_id,
                 a2a_context=a2a_context,
             )
@@ -619,7 +640,11 @@ class Engine:
             peers = list(
                 (
                     await session.scalars(
-                        select(Task).where(Task.root_id == task.root_id)
+                        select(Task).where(
+                            Task.owner_id == task.owner_id,
+                            Task.root_id == task.root_id,
+                            Task.id != task.id,
+                        )
                     )
                 ).all()
             )
@@ -647,10 +672,14 @@ class Engine:
                     "NO_PROXY": self.settings.no_proxy,
                 }
             )
+        from .skill_runtime import skill_runtime_guidance
         from .skills import task_skills
 
         async with self.db.sessions() as session:
             skills = await task_skills(session, task.definition.get("skills", []), root)
+            skill_guidance = await skill_runtime_guidance(
+                session, task.definition.get("skills", [])
+            )
             from .mcp import agent_task_mcps
 
             mcp_configs = await agent_task_mcps(session, self.settings, task)
@@ -661,7 +690,7 @@ class Engine:
         # needs a real filesystem. Bind that task filesystem before the first
         # model request; execution tools still require explicit admission.
         if task.sandbox or skills:
-            # Inputs are immutable, owner-authorized snapshots. Only task-local
+            # Inputs are immutable, owner-authorized snapshots. Only workspace
             # copies are exposed to the official SSH tools.
             async with self.db.sessions() as session:
                 inputs = (
@@ -679,8 +708,9 @@ class Engine:
                         )
                     )
                 ).all()
+            await self.workspaces.prepare(task)
             remote, overrides = await self.sandboxes.start(
-                task_id,
+                task,
                 inputs=[
                     (Path(item.path), f"inputs/{item.id}/{item.name}")
                     for item in inputs
@@ -689,6 +719,33 @@ class Engine:
             environment.update(overrides)
         system_data = {
             "definition": task.definition,
+            "execution_environment": {
+                "task_id": task.id,
+                "workspace": "/workspace",
+                "workspace_scope": "task" if task.parent_id else "conversation",
+                "workspace_persistent": True,
+                "filesystem_ready": remote is not None,
+                "filesystem_read_tools_ready": remote is not None,
+                "execution_tools_ready": task.sandbox,
+                "container_scope": "task",
+                "skills": {"path": "/skills", "writable": False},
+                "guidance": (
+                    "本任务拥有独立的持久工作目录，不与主智能体或其他委派任务共用。"
+                    if task.parent_id
+                    else "本对话的后续任务沿用同一个 /workspace，"
+                    "已有工作文件可以直接继续使用。"
+                )
+                + "容器按任务回收；仅 /workspace 内的文件保留，"
+                "系统安装和 /tmp 不保留。"
+                "绑定 Skill 的完整资源位于只读 /skills；"
+                "有文件服务时可直接用 read 查看技能参考文件和脚本，无需先启用执行。"
+                "只读不妨碍解释器运行脚本；执行工具就绪后可直接运行原脚本，"
+                "把输出写到 /workspace，无需为读取或运行而复制整个技能包。"
+                "需要额外 Python 依赖时，在 /workspace 创建虚拟环境，"
+                "用该环境的 python -m pip 安装并运行；不要修改系统 Python。"
+                "新写的技能目录可留在 /workspace，"
+                "文件保留不代表已加入技能库，正式文件交付仍需 present。",
+            },
             "input_files"
             if task.session_id is not None
             else "conversation_history": task.context,
@@ -704,6 +761,8 @@ class Engine:
                 for t in peers
             ],
         }
+        if skill_guidance:
+            system_data["skill_runtime_guidance"] = skill_guidance
         if task.session_id is None:
             system_data["task_prompt"] = task.prompt
         prompt_parts = [
@@ -741,7 +800,7 @@ class Engine:
             for spec in specs
             if not (
                 spec["name"] == "request_execution"
-                and ("execution" not in permissions or task.sandbox)
+                and "execution" not in permissions
                 or spec["name"]
                 in (
                     "start_agent_task",

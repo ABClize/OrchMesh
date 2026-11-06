@@ -1,4 +1,4 @@
-"""Retire container scratch only after the Task's durable output is sealed."""
+"""Retire task containers after output is sealed, retaining persistent workspaces."""
 
 import asyncio
 import hashlib
@@ -22,6 +22,27 @@ class TaskWorkspaces:
     def __init__(self, db: Database, sandboxes: Sandboxes, busy: Callable[[str], bool]):
         self.db, self.sandboxes, self.busy = db, sandboxes, busy
 
+    async def prepare(self, task: Task) -> None:
+        """Finish prior container cleanup before rebinding a conversation directory."""
+        if task.parent_id:
+            return
+        async with self.db.sessions() as session:
+            previous = list(
+                await session.scalars(
+                    select(Task.id).where(
+                        Task.conversation_id == task.conversation_id,
+                        Task.owner_id == task.owner_id,
+                        Task.parent_id.is_(None),
+                        Task.id != task.id,
+                        Task.workspace_cleaned_at.is_(None),
+                        Task.status.in_(TERMINAL),
+                        Task.session_end_seq.is_not(None),
+                    )
+                )
+            )
+        for task_id in previous:
+            await self.reclaim(task_id)
+
     async def reclaim(self, task_id: str) -> bool:
         if self.busy(task_id):
             return False
@@ -39,7 +60,7 @@ class TaskWorkspaces:
                 ):
                     return False
                 # Sealing and artifact registration commit together. Validate the
-                # durable copies before deleting the last execution filesystem.
+                # durable copies before retiring the task execution container.
                 artifacts = list(
                     await session.scalars(
                         select(Artifact).where(Artifact.task_id == task_id)

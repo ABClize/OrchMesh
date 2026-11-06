@@ -107,6 +107,8 @@ uv run --directory apps/server orchmesh create-user friend@example.com
 
 在「智能体库 → 编辑草稿」选择 Skill 快照；库更新不会自动升级已有绑定。试运行通过后再发布。内容和资源保存在 PostgreSQL，不可变版本与任务引用同一快照；恢复时重新装配原内容。任务容器中的 `/skills` 只读，脚本输出应写到 `/workspace`。导入不自动安装脚本依赖；其他 Harness 的 hooks、fork 等配置会提示未映射。纯文本指令无需执行容器，文件与脚本仍需要相应执行能力。
 
+`/workspace` 持久挂载：同一主对话的后续 Task 沿用工作文件和放在其中的依赖；并行子任务使用独立目录。容器仍按 Task 回收，工作文件保留。正式下载继续用 `present`，技能入库继续用 `save_skill_draft` 和现有审核流程。文件归属及磁盘保留规则见[工作区生命周期](docs/development/task-workspace-lifecycle.md)。
+
 Builder 继承当前用户权限：可查询并给自己的草稿绑定现有 Skill，只有管理员身份可通过管理工具导入和编辑库。普通执行 Agent 没有管理工具；本轮不额外限制 bash 与网络，不能把这项权限边界理解成禁止所有下载。
 
 四份代码默认提示词在 `apps/server/src/orchmesh/prompts/`：`assistant.md`、`builder.md`、`platform.md`、`continuation.md`。管理员保存的覆盖仍优先，升级代码不会覆盖自定义内容；「恢复默认」读取上述文件。调用详情的「最终提示词」显示实际模型请求的分段来源、绑定 Skill 快照及已加载内容。

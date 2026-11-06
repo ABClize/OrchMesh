@@ -225,6 +225,7 @@ class Task(Base):
     questions: Mapped[list] = mapped_column(JSON, default=list)
     finished_at: Mapped[str | None] = mapped_column(String(64))
     sandbox: Mapped[bool] = mapped_column(default=False)
+    # Container/SSH/skill staging cleanup, not deletion of the persistent workspace.
     workspace_cleaned_at: Mapped[str | None] = mapped_column(String(64))
     a2a_id: Mapped[str | None] = mapped_column(String(128))
     a2a_context: Mapped[str | None] = mapped_column(String(128))

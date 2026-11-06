@@ -35,6 +35,7 @@ for (const execution of [undefined, false, true]) {
     SshConnection,
     SshFileSystem,
     FileObservation,
+    ToolFs,
   ])
     assert(mounted.includes(plugin));
   for (const plugin of [
@@ -42,9 +43,12 @@ for (const execution of [undefined, false, true]) {
     SshSandboxProvider,
     Bash,
     ToolBash,
-    ToolFs,
   ])
     assert.equal(mounted.includes(plugin), execution === true);
+  assert.deepEqual(options.get(ToolFs), {
+    write: execution === true,
+    edit: execution === true,
+  });
   if (!execution)
     assert.deepEqual(
       new Set(mounted),
@@ -53,6 +57,7 @@ for (const execution of [undefined, false, true]) {
         SshConnection,
         SshFileSystem,
         FileObservation,
+        ToolFs,
       ]),
     );
   else

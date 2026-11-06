@@ -18,7 +18,7 @@ from test_session_lifecycle import admit, configure, persisted_events
 from orchmesh.platform import artifacts
 from orchmesh.platform import engine as engine_module
 from orchmesh.storage import Artifact, Task
-from orchmesh.workspace_access import read_file, read_tree
+from orchmesh.workspace_access import read_file, read_tree, stage_input
 
 
 async def terminal(app, monkeypatch, status="completed"):
@@ -41,6 +41,11 @@ async def test_committed_artifact_download_and_future_input_survive_scratch_clea
     app, monkeypatch
 ):
     manager, owner, cid, tid, root = await terminal(app, monkeypatch)
+    async with manager.db.sessions() as session:
+        workspace = manager.sandboxes.workspace(await session.get(Task, tid))
+    (workspace / "draft-skill/scripts").mkdir(parents=True)
+    (workspace / "draft-skill/SKILL.md").write_text("persistent skill draft")
+    (workspace / "draft-skill/scripts/run.py").write_text("print('persistent script')")
     historical = root / "work/old.txt"
     historical.parent.mkdir()
     historical.write_text("historical file")
@@ -76,6 +81,7 @@ async def test_committed_artifact_download_and_future_input_survive_scratch_clea
     assert not (root / "skills").exists()
     assert historical.read_text() == "historical file"
     assert path.read_bytes() == data
+    assert (workspace / "draft-skill/SKILL.md").read_text() == "persistent skill draft"
     assert (root / "effective-prompt.json").read_text() == "retained trace"
     assert not await manager.workspaces.reclaim(tid)
     manager.sandboxes.release.assert_awaited_once_with(tid)
@@ -93,8 +99,96 @@ async def test_committed_artifact_download_and_future_input_survive_scratch_clea
         )
     async with manager.db.sessions() as session:
         task = await session.get(Task, following)
+        assert manager.sandboxes.workspace(task) == workspace
+        assert (
+            manager.sandboxes.workspace(task) / "draft-skill/scripts/run.py"
+        ).is_file()
         assert artifact_id in [item["id"] for item in task.context]
         assert (await session.get(Task, tid)).workspace_cleaned_at
+
+
+async def test_workspace_scope_separates_conversations_owners_and_concurrent_children(
+    app, monkeypatch
+):
+    manager, owner, cid, tid, _ = await terminal(app, monkeypatch)
+    async with manager.db.sessions() as session:
+        parent = await session.get(Task, tid)
+    original = manager.sandboxes.workspace(parent)
+    original.mkdir(parents=True)
+    (original / "private.txt").write_text("parent private")
+    for changes in (
+        {"conversation_id": cid + "-other"},
+        {"owner_id": uuid.uuid4()},
+        {"id": "child-one", "parent_id": tid},
+        {"id": "child-two", "parent_id": tid},
+    ):
+        separate = Task(
+            id=changes.get("id", tid),
+            owner_id=changes.get("owner_id", owner),
+            conversation_id=changes.get("conversation_id", cid),
+            parent_id=changes.get("parent_id"),
+        )
+        path = manager.sandboxes.workspace(separate)
+        assert path != original
+        path.mkdir(parents=True)
+        assert not (path / "private.txt").exists()
+    # Untrusted conversation identifiers never become filesystem path segments.
+    parent.conversation_id = "../../elsewhere"
+    assert manager.sandboxes.workspace(parent).is_relative_to(
+        manager.settings.data_dir / "workspaces" / str(owner)
+    )
+
+
+async def test_followup_retries_previous_container_cleanup_and_keeps_workfiles(
+    app, monkeypatch
+):
+    manager, owner, cid, tid, root = await terminal(app, monkeypatch)
+    async with manager.db.sessions() as session:
+        previous = await session.get(Task, tid)
+    work = manager.sandboxes.workspace(previous)
+    work.mkdir(parents=True)
+    (work / "progress.txt").write_text("saved progress")
+    manager.sandboxes.release.side_effect = RuntimeError("Docker unavailable")
+    assert not await manager.workspaces.reclaim(tid)
+    manager.sandboxes.release.side_effect = None
+    following = Task(id="following", owner_id=owner, conversation_id=cid)
+    await manager.workspaces.prepare(following)
+    assert not (root / "skills").exists()
+    assert (work / "progress.txt").read_text() == "saved progress"
+    async with manager.db.sessions() as session:
+        assert (await session.get(Task, tid)).workspace_cleaned_at
+
+
+def test_input_staging_retains_edits_adds_inputs_and_rejects_linked_paths(tmp_path):
+    root = tmp_path / "workspace"
+    root.mkdir()
+    stage_input(root, "inputs/one/report.txt", b"original", 100)
+    target = root / "inputs/one/report.txt"
+    assert target.read_bytes() == b"original" and target.stat().st_nlink == 1
+    target.write_text("edited")
+    stage_input(root, "inputs/one/report.txt", b"original", 100)
+    stage_input(root, "inputs/two/new.txt", b"new input", 100)
+    assert target.read_text() == "edited"
+    assert (root / "inputs/two/new.txt").read_bytes() == b"new input"
+    assert not list(root.rglob(".input-*"))
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (root / "inputs/link").symlink_to(outside)
+    (root / "inputs/one/link").symlink_to(outside / "file")
+    os.link(target, root / "inputs/one/hardlink")
+    for path in (
+        "inputs/link/file",
+        "inputs/one/link",
+        "inputs/one/hardlink",
+        "../outside/file",
+        "inputs/../file",
+    ):
+        with pytest.raises((OSError, ValueError)):
+            stage_input(root, path, b"forbidden", 100)
+    with pytest.raises(ValueError, match="size limit"):
+        stage_input(root, "inputs/three/large", b"too big", 1)
+    assert not list(outside.iterdir())
+    assert not list(root.rglob(".input-*"))
 
 
 @pytest.mark.parametrize("status", ["queued", "running", "waiting"])

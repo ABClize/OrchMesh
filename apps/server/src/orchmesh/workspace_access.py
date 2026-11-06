@@ -8,6 +8,7 @@ import io
 import os
 import stat
 import sys
+import uuid
 import zipfile
 from pathlib import Path
 
@@ -57,6 +58,63 @@ def read_file(root: Path, relative: str, limit: int) -> bytes:
     return _read(open_confined(root, relative), limit)
 
 
+def stage_input(root: Path, relative: str, data: bytes, limit: int) -> None:
+    """Atomically add an authorized input, retaining an existing editable copy."""
+    parts = relative.split("/")
+    if (
+        len(parts) != 3
+        or parts[0] != "inputs"
+        or any(part in ("", ".", "..") for part in parts)
+        or any(c in relative for c in ("\\", "\x00"))
+    ):
+        raise ValueError("Invalid task input path")
+    if len(data) > limit:
+        raise ValueError("Task input exceeds size limit")
+    fd = open_confined(root, "", directory=True)
+    temporary = ".input-" + uuid.uuid4().hex
+    try:
+        for part in parts[:-1]:
+            try:
+                os.mkdir(part, mode=0o755, dir_fd=fd)
+            except FileExistsError:
+                pass
+            child = os.open(
+                part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd
+            )
+            os.close(fd)
+            fd = child
+        target = os.open(
+            temporary,
+            os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+            0o644,
+            dir_fd=fd,
+        )
+        with os.fdopen(target, "wb") as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        try:
+            os.link(
+                temporary,
+                parts[-1],
+                src_dir_fd=fd,
+                dst_dir_fd=fd,
+                follow_symlinks=False,
+            )
+        except FileExistsError:
+            # Validate an existing copy without reading it or overwriting edits.
+            existing = open_confined(root, relative)
+            os.close(existing)
+        os.unlink(temporary, dir_fd=fd)
+        os.fsync(fd)
+    finally:
+        try:
+            os.unlink(temporary, dir_fd=fd)
+        except FileNotFoundError:
+            pass
+        os.close(fd)
+
+
 def read_tree(root: Path, relative: str, limit: int) -> bytes:
     total, count = 0, 0
     output = io.BytesIO()
@@ -99,5 +157,13 @@ def read_tree(root: Path, relative: str, limit: int) -> bytes:
 
 if __name__ == "__main__":
     action, relative, maximum = sys.argv[1:]
-    reader = read_tree if action == "tree" else read_file
-    sys.stdout.buffer.write(reader(Path("/workspace"), relative, int(maximum)))
+    if action == "stage":
+        stage_input(
+            Path("/workspace"),
+            relative,
+            sys.stdin.buffer.read(int(maximum) + 1),
+            int(maximum),
+        )
+    else:
+        reader = read_tree if action == "tree" else read_file
+        sys.stdout.buffer.write(reader(Path("/workspace"), relative, int(maximum)))

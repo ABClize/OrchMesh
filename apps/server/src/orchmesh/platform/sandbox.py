@@ -10,27 +10,21 @@ from pathlib import Path
 
 from .. import workspace_access
 from ..config import Settings
+from ..storage import Task
 from ..workspace import MAX_FILE
 
 
-def sync_directory(path: Path) -> None:
-    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
-    try:
-        os.fsync(fd)
-    finally:
-        os.close(fd)
-
-
-async def command(*args: str, timeout: float = 30) -> str:
+async def command(*args: str, timeout: float = 30, input: bytes | None = None) -> str:
     process = await asyncio.create_subprocess_exec(
         *args,
+        stdin=asyncio.subprocess.PIPE if input is not None else None,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
         start_new_session=True,
     )
     try:
         async with asyncio.timeout(timeout):
-            output, _ = await process.communicate()
+            output, _ = await process.communicate(input)
     except BaseException:
         if process.returncode is None:
             try:
@@ -54,14 +48,34 @@ class Sandboxes:
     def name(self, task_id: str) -> str:
         return f"orchmesh-task-{task_id}"
 
+    def workspace(self, task: Task) -> Path:
+        if task.parent_id:
+            # Delegates share the UI conversation, but may run concurrently.
+            return self.root(task.id) / "work"
+        identifier = hashlib.sha256(task.conversation_id.encode()).hexdigest()
+        return (
+            self.settings.data_dir
+            / "workspaces"
+            / str(task.owner_id)
+            / identifier
+            / "work"
+        )
+
     async def start(
         self,
-        task_id: str,
+        task: Task,
         *,
         inputs: list[tuple[Path, str]] | None = None,
     ) -> tuple[dict, dict]:
+        task_id = task.id
         root = self.root(task_id)
         root.mkdir(parents=True, exist_ok=True)
+        work = self.workspace(task).resolve()
+        work.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        work.mkdir(exist_ok=True)
+        # The private, unmounted parent restricts host access. The mounted root
+        # permits the image's fixed node UID even when the server UID differs.
+        work.chmod(0o777)
         skills = root / "skills"
         skills.mkdir(exist_ok=True)
         keys = root / "ssh"
@@ -78,17 +92,28 @@ class Sandboxes:
                 str(keys / "identity"),
             )
         name = self.name(task_id)
+        workspace_label = (
+            "orchmesh.workspace=" + hashlib.sha256(str(work).encode()).hexdigest()
+        )
+        holders = await command(
+            "docker",
+            "ps",
+            "-a",
+            "--filter",
+            f"label={workspace_label}",
+            "--format",
+            "{{.Names}}",
+        )
+        if any(holder != name for holder in holders.splitlines()):
+            raise RuntimeError(
+                "Previous task container still owns this workspace; "
+                "cleanup must finish first"
+            )
         modules = self.settings.runtime_dir / "node_modules"
         found = await command(
             "docker", "ps", "-a", "--filter", f"name=^{name}$", "--format", "{{.Names}}"
         )
-        initializing = root / ".workspace-initializing"
         if not found:
-            # This trusted marker is cleared before exposing SSH providers.
-            # A crash during input staging can therefore finish staging on
-            # recovery, without ever copying as root into an agent's paths.
-            initializing.touch(mode=0o600)
-            sync_directory(root)
             args = [
                 "docker",
                 "run",
@@ -97,12 +122,16 @@ class Sandboxes:
                 name,
                 "--label",
                 "orchmesh.task=true",
+                "--label",
+                workspace_label,
                 "--publish",
                 "127.0.0.1::22",
                 "--pids-limit",
                 "256",
                 "--memory",
                 "1g",
+                "--mount",
+                f"type=bind,src={work},dst=/workspace",
                 "--mount",
                 f"type=bind,src={skills},dst=/skills,readonly",
                 "--mount",
@@ -120,39 +149,41 @@ class Sandboxes:
             mounts = json.loads(
                 await command("docker", "inspect", name, "--format", "{{json .Mounts}}")
             )
-            if any(mount["Destination"] == "/workspace" for mount in mounts):
+            if not any(
+                mount["Destination"] == "/workspace"
+                and mount["Type"] == "bind"
+                and mount["Source"] == str(work)
+                and mount["RW"]
+                for mount in mounts
+            ):
                 raise RuntimeError(
-                    "Task container has a retired /workspace mount; start a new task"
+                    "Task container workspace does not match its owner; "
+                    "start a new task"
                 )
             await command("docker", "start", name)
-        if initializing.exists():
-            # Only a fresh, not-yet-exposed workspace receives inputs. Never
-            # docker-cp as root into paths a running agent could have replaced.
-            for source, relative in inputs or []:
-                parts = Path(relative).parts
-                if (
-                    len(parts) != 3
-                    or parts[0] != "inputs"
-                    or any(p in (".", "..") or "\\" in p for p in parts)
-                ):
-                    raise ValueError("Invalid task input path")
-                parent = "/workspace/" + "/".join(parts[:-1])
-                await command(
-                    "docker", "exec", "--user", "node", name, "mkdir", "-p", parent
-                )
-                await command(
-                    "docker", "cp", str(source), f"{name}:/workspace/{relative}"
-                )
-                await command(
-                    "docker",
-                    "exec",
-                    name,
-                    "chown",
-                    "node:node",
-                    f"/workspace/{relative}",
-                )
-            initializing.unlink()
-            sync_directory(root)
+        for source, relative in inputs or []:
+            # Persistent workspaces may contain agent-created links. Stage as
+            # node through confined descriptors, atomically and without replacing
+            # existing copies; never docker-cp/chown as root into mutable paths.
+            data = await asyncio.to_thread(
+                workspace_access.read_file, source.parent, source.name, MAX_FILE
+            )
+            await command(
+                "docker",
+                "exec",
+                "-i",
+                "--user",
+                "node",
+                name,
+                "python3",
+                "-I",
+                "-c",
+                Path(workspace_access.__file__).read_text(),
+                "stage",
+                relative,
+                str(MAX_FILE),
+                input=data,
+            )
         port = (await command("docker", "port", name, "22")).split(":")[-1]
         # Obtain the host key from the trusted local container, not an
         # unauthenticated scan.

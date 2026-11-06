@@ -164,6 +164,49 @@ function dependencyKey(tasks) {
   return createHash("sha256").update(JSON.stringify(ids)).digest("hex");
 }
 
+export function concludeExecutionRequest(exec, result) {
+  if (result?.status !== "execution_requested") return;
+  exec.concludeTurn();
+}
+
+function requestedExecution(content) {
+  return content.some((part) => {
+    if (part.type !== "text") return false;
+    try {
+      return JSON.parse(part.text)?.status === "execution_requested";
+    } catch {
+      return false;
+    }
+  });
+}
+
+function executionRequestedInTurn(events, turn) {
+  const calls = new Map(
+    events
+      .filter((event) => event.type === "tool/call" && event.data.turn === turn)
+      .map((event) => [event.data.callId, event.data.name]),
+  );
+  return events.some((event) => {
+    if (event.type === "tool/result") {
+      const { message } = event.data;
+      return (
+        event.data.turn === turn &&
+        calls.get(message.toolCallId) === "request_execution" &&
+        message.isError === false &&
+        requestedExecution(message.content)
+      );
+    }
+    // Native programmatic subcalls identify their Turn through the root call.
+    return (
+      event.type === "tool/ptc-dispatch" &&
+      calls.has(event.data.rootCallId) &&
+      event.data.name === "request_execution" &&
+      event.data.isError === false &&
+      requestedExecution(event.data.content)
+    );
+  });
+}
+
 export async function driveTaskSession(ctx, agent, config, startSeq) {
   if (
     !Number.isSafeInteger(startSeq) ||
@@ -197,24 +240,20 @@ export async function driveTaskSession(ctx, agent, config, startSeq) {
   const wait = questionWait(events, continued, config.questionTimeoutSeconds);
   if (wait.expired || config.answer?.timeout) config.onQuestionTimeout?.();
   const executionBoundary =
-    end &&
-    events.some(
-      (event) =>
-        event.type === "tool/call" &&
-        event.data.turn === end.data.turn &&
-        event.data.name === "request_execution",
-    );
+    end && executionRequestedInTurn(events, end.data.turn);
   let phase = "completed";
   let drive = false;
-  const followup = (id) => {
-    agent.followup(
-      identifiedMessage(
-        id,
-        config.continuationPrompt ??
-          "Continue the current task using the native Session history.",
-        "orchmesh-continuation",
-      ),
-    );
+  const followup = (id, reason) => {
+    const instructions =
+      config.continuationPrompt ??
+      "Continue the current task using the native Session history.";
+    // Capability activation is an expected continuation, not fault recovery.
+    // Retain the Task's frozen administrator instructions after that fact.
+    const text =
+      reason === "execution"
+        ? `执行工具已就绪。这是 request_execution 后的正常继续，按刚才的计划执行即可。无需仅因启用执行而重新盘点工作区、查询协作任务或再次申请执行；存在真实的未完成依赖或结果不明的操作时，再按需核对。\n\n${instructions}`
+        : instructions;
+    agent.followup(identifiedMessage(id, text, "orchmesh-continuation"));
     drive = true;
   };
 
@@ -255,7 +294,10 @@ export async function driveTaskSession(ctx, agent, config, startSeq) {
   } else if (end?.data.reason.kind === "completed" && !work.droppedUnrun) {
     if (executionBoundary) {
       if (config.continue)
-        followup(`orchmesh:task:${config.task}:execution:${end.seq}`);
+        followup(
+          `orchmesh:task:${config.task}:execution:${end.seq}`,
+          "execution",
+        );
       else phase = "execution";
     } else if (config.continue && config.recovered?.length) {
       const id = `orchmesh:task:${config.task}:dependencies:${dependencyKey(config.recovered)}`;
@@ -293,12 +335,7 @@ export async function driveTaskSession(ctx, agent, config, startSeq) {
     phase = "failed";
   if (
     reason === "completed" &&
-    ownEvents.some(
-      (event) =>
-        event.type === "tool/call" &&
-        event.data.turn === finalEnd.data.turn &&
-        event.data.name === "request_execution",
-    )
+    executionRequestedInTurn(ownEvents, finalEnd.data.turn)
   )
     phase = "execution";
   if (finalQuestions.length && phase !== "failed") phase = "question";

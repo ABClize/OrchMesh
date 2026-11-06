@@ -35,6 +35,7 @@ import {
   openTaskAgent,
   driveTaskSession,
   readRawSession,
+  concludeExecutionRequest,
 } from "./task-session.mjs";
 import { mountTaskPolicies, installTaskToolBudgets } from "./task-policies.mjs";
 import { mountTaskOutput } from "./task-output.mjs";
@@ -70,7 +71,6 @@ const disposeProxy = await installProxyFromEnvironment(
 );
 const ctx = new Context();
 let agent;
-let phase = "completed";
 const heartbeat = setInterval(() => {}, 1000);
 function request(name, args, callId, signal) {
   return new Promise((resolve, reject) => {
@@ -175,10 +175,8 @@ try {
             exec.callId,
             exec.signal,
           );
-          if (spec.name === "request_execution") {
-            phase = "execution";
-            exec.concludeTurn();
-          }
+          if (spec.name === "request_execution")
+            concludeExecutionRequest(exec, result);
           return JSON.stringify(result);
         },
       }),
@@ -236,8 +234,6 @@ try {
     },
     startSeq,
   );
-  if (phase === "execution" && result.phase === "completed")
-    result.phase = phase;
   emit({
     type: "result",
     ...result,

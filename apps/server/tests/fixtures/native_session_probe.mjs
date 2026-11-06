@@ -31,9 +31,12 @@ const { UserQuestionService, UserQuestionError } = await load(
 const Ask = await load("@deepseek-ai/dsh-tool-ask-user");
 let taskScopeStart;
 let taskScopeAgent;
-const { openTaskAgent, driveTaskSession, readRawSession } = await import(
-  pathToFileURL(`${runtime}/task-session.mjs`)
-);
+const {
+  openTaskAgent,
+  driveTaskSession,
+  readRawSession,
+  concludeExecutionRequest,
+} = await import(pathToFileURL(`${runtime}/task-session.mjs`));
 const { mountTaskQuestions, QUESTION_TIMEOUT_SECONDS } = await import(
   pathToFileURL(`${runtime}/task-questions.mjs`)
 );
@@ -82,6 +85,27 @@ class Model extends LlmAdapter {
   async *stream(options) {
     this.requests.push(structuredClone(options.messages));
     this.schemas.push(structuredClone(options.tools ?? []));
+    if (
+      this.mode === "execution" &&
+      !options.messages.some(
+        (message) =>
+          message.role === "tool" && message.source.callId === "execution-call",
+      )
+    ) {
+      yield { type: "block-start", index: 0, blockType: "tool-call" };
+      yield {
+        type: "block-end",
+        index: 0,
+        block: {
+          type: "tool-call",
+          id: "execution-call",
+          name: "request_execution",
+          arguments: "{}",
+        },
+      };
+      yield { type: "finish", reason: { kind: "tool-calls" } };
+      return;
+    }
     if (
       ["question", "question-policy"].includes(this.mode) &&
       !options.messages.some(
@@ -233,6 +257,28 @@ async function composition(config, model) {
         },
       }),
     );
+    if (config.executionTest)
+      ctx.tools.register(
+        defineTool({
+          name: "request_execution",
+          description: "Prepare task execution tools",
+          parameters: {},
+          output: {
+            schema: { type: "string" },
+            render: (_args, result) => [{ type: "text", text: result }],
+          },
+          async execute(_args, exec) {
+            if (config.executionOutcome === "error")
+              throw new Error("Deterministic execution activation failure");
+            const result = {
+              status: config.executionOutcome ?? "execution_requested",
+              workspace: "/workspace",
+            };
+            concludeExecutionRequest(exec, result);
+            return JSON.stringify(result);
+          },
+        }),
+      );
     const handle = await openTaskAgent(ctx, config, {
       agentOptions: { provider: "deterministic", model: "test-model" },
       setup: policy ? async (scope) => policy.install(scope) : undefined,
@@ -512,6 +558,12 @@ async function dependencyContinuation() {
     "One recovered dependency batch must not drive two continuations",
   );
   const raw = await events();
+  const notice = raw.find(
+    (event) =>
+      event.type === "user/message" &&
+      event.data.id.startsWith(`orchmesh:task:${config.task}:dependencies:`),
+  );
+  assert.equal(notice.data.content[0].text, config.continuationPrompt);
   assert.equal(
     raw.filter(
       (event) =>
@@ -525,6 +577,113 @@ async function dependencyContinuation() {
         event.type === "user/message" &&
         event.data.source.kind === "orchmesh-continuation",
     ).length,
+    1,
+  );
+}
+
+async function executionContinuation() {
+  const config = {
+    ...configuration("execution-owner"),
+    executionTest: true,
+  };
+  const requesting = new Model("execution");
+  const first = await run(config, requesting);
+  assert.equal(first.result.phase, "execution");
+  assert.equal(requesting.requests.length, 1);
+  const activation = first.result.events.find(
+    (event) =>
+      event.type === "tool/result" &&
+      event.data.message.toolCallId === "execution-call",
+  ).data.message;
+  assert.equal(activation.isError, false);
+  assert.equal(
+    JSON.parse(activation.content[0].text).status,
+    "execution_requested",
+  );
+  const continued = {
+    ...config,
+    startSeq: first.result.startSeq,
+    continue: true,
+    execution: true,
+  };
+  const model = new Model();
+  const second = await run(continued, model);
+  assert.equal(second.result.phase, "completed");
+  assert.equal(model.requests.length, 1);
+  const notice = model.requests[0].find((message) =>
+    message.id.startsWith(`orchmesh:task:${config.task}:execution:`),
+  );
+  assert.ok(
+    notice,
+    "Execution readiness must reach the next native model request",
+  );
+  assert.match(notice.content[0].text, /执行工具已就绪/);
+  assert.ok(
+    notice.content[0].text.endsWith(config.continuationPrompt),
+    "The frozen administrator continuation instructions must be retained",
+  );
+  const repeated = new Model();
+  await run(continued, repeated);
+  assert.equal(repeated.requests.length, 0);
+  const raw = await events();
+  assert.equal(
+    raw.filter(
+      (event) =>
+        event.type === "user/message" && event.data.id === inputId(config.task),
+    ).length,
+    1,
+  );
+  assert.equal(
+    raw.filter(
+      (event) =>
+        event.type === "user/message" &&
+        event.data.id.startsWith(`orchmesh:task:${config.task}:execution:`),
+    ).length,
+    1,
+    "Replaying a completed activation must not repeat its continuation",
+  );
+}
+
+async function executionWithoutTransition() {
+  const outcome = scenario.replace("execution-", "");
+  const config = {
+    ...configuration(`execution-${outcome}`),
+    executionTest: outcome !== "unknown",
+    executionOutcome: outcome === "ready" ? "execution_ready" : outcome,
+    execution: outcome === "ready",
+  };
+  const model = new Model("execution");
+  const first = await run(config, model);
+  const result = first.result.events.find(
+    (event) =>
+      event.type === "tool/result" &&
+      event.data.message.toolCallId === "execution-call",
+  ).data.message;
+  assert.equal(result.isError, outcome !== "ready");
+  if (outcome === "ready")
+    assert.equal(JSON.parse(result.content[0].text).status, "execution_ready");
+  assert.equal(first.result.phase, "completed");
+  assert.equal(
+    model.requests.length,
+    2,
+    "The model continues after the tool in the same Turn",
+  );
+  assert.equal(
+    first.result.events.filter((event) => event.type === "turn/start").length,
+    1,
+  );
+  const recovered = new Model();
+  await run(
+    { ...config, startSeq: first.result.startSeq, continue: true },
+    recovered,
+  );
+  assert.equal(
+    recovered.requests.length,
+    0,
+    "A ready or failed request must not trigger a new Turn on replay",
+  );
+  assert.equal(
+    (await events()).filter((event) => event.type === "turn/start").length,
     1,
   );
 }
@@ -789,6 +948,13 @@ else {
   else if (scenario === "native-fork") await nativeFork();
   else if (scenario === "dependency-continuation")
     await dependencyContinuation();
+  else if (scenario === "execution-continuation") await executionContinuation();
+  else if (
+    ["execution-ready", "execution-error", "execution-unknown"].includes(
+      scenario,
+    )
+  )
+    await executionWithoutTransition();
   else if (scenario === "question-policy-seed")
     await run(
       {

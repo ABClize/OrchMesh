@@ -41,12 +41,16 @@ def definitions(
         {
             "name": "request_execution",
             "description": (
-                "Allocate a temporary isolated code and file workspace for "
-                "this task once, then continue with its read/write/command tools. "
-                "Files under /workspace are temporary and belong to this task. "
-                "Submit final files with present before finishing; temporary "
-                "dependencies, caches and intermediate files are discarded "
-                "when the task ends."
+                "Enable isolated code execution for this task if needed, then "
+                "continue with its read/write/command tools. "
+                "If already enabled, returns execution_ready without restarting. "
+                "Bound Skill references can already be read with read; "
+                "this is needed for running scripts or writing files. "
+                "Files under /workspace persist across tasks in the same main "
+                "conversation; delegated tasks have separate workspaces. "
+                "Keep reusable scripts, dependencies and work files under "
+                "/workspace. Submit final files with present for download. "
+                "The task container and /tmp are discarded when the task ends."
             ),
             "parameters": {},
         },
@@ -409,8 +413,9 @@ async def invoke(engine, task: Task, name: str, args: dict, call_id: str):
                 }
             elif name == "request_execution":
                 saved = await session.get(Task, task.id)
+                status = "execution_ready" if saved.sandbox else "execution_requested"
                 saved.sandbox = True
-                result = {"status": "execution_requested", "workspace": "/workspace"}
+                result = {"status": status, "workspace": "/workspace"}
             elif name == "discover_agents":
                 from .catalog import published_agent_catalog
 

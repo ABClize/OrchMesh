@@ -25,8 +25,9 @@ export async function mountRemote(ctx, remote, { execution = false } = {}) {
   });
   await ctx.plugin(SshFileSystem);
   await ctx.plugin(FileObservation);
-  // Skill catalogs/loading need the official working-directory dependency,
-  // but preparing their filesystem must not grant model execution tools.
+  // Bound Skills include reference files and scripts that can be inspected
+  // before execution is enabled. Keep mutations behind the execution boundary.
+  await ctx.plugin(ToolFs, { write: execution, edit: execution });
   if (!execution) return;
   for (const plugin of [SshSubprocessRuntime, SshSandboxProvider])
     await ctx.plugin(plugin);
@@ -38,6 +39,6 @@ export async function mountRemote(ctx, remote, { execution = false } = {}) {
     enableRunInBackground: false,
     promoteOnTimeout: false,
   });
-  for (const plugin of [ToolFs, Present]) await ctx.plugin(plugin);
+  await ctx.plugin(Present);
   await ctx.plugin(Search, { sampleOverCapGlobResults: false });
 }
