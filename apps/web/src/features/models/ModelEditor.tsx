@@ -39,19 +39,24 @@ export function ModelEditor({
   onClose: () => void;
   onSaved: () => Promise<void>;
 }) {
+  const [saved, setSaved] = useState({
+    model,
+    default: catalog.default,
+    revision: catalog.revision,
+  });
   const [form, setForm] = useState(model);
   const [secret, setSecret] = useState("");
   const [makeDefault, setMakeDefault] = useState(catalog.default === model.key);
   const initialMapping =
-    model.reasoning_efforts === null
+    saved.model.reasoning_efforts === null
       ? ""
-      : JSON.stringify(model.reasoning_efforts, null, 2);
+      : JSON.stringify(saved.model.reasoning_efforts, null, 2);
   const [mapping, setMapping] = useState(initialMapping);
   const [result, setResult] = useState<Probe | null>(null);
   const dirty =
-    JSON.stringify(form) !== JSON.stringify(model) ||
+    JSON.stringify(form) !== JSON.stringify(saved.model) ||
     secret !== "" ||
-    makeDefault !== (catalog.default === model.key) ||
+    makeDefault !== (saved.default === saved.model.key) ||
     mapping !== initialMapping;
   useUnsavedChanges(dirty);
   const update = (key: keyof Profile, value: string | number | null) => {
@@ -74,7 +79,7 @@ export function ModelEditor({
         has_key: undefined,
         api_key: secret,
         reasoning_efforts: efforts,
-        revision: catalog.revision,
+        revision: saved.revision,
         make_default: makeDefault,
         creating,
       };
@@ -93,6 +98,23 @@ export function ModelEditor({
     },
   });
   const busy = action.isPending;
+  if (
+    !dirty &&
+    !busy &&
+    (model !== saved.model ||
+      catalog.default !== saved.default ||
+      catalog.revision !== saved.revision)
+  ) {
+    setSaved({ model, default: catalog.default, revision: catalog.revision });
+    setForm(model);
+    setMakeDefault(catalog.default === model.key);
+    setMapping(
+      model.reasoning_efforts === null
+        ? ""
+        : JSON.stringify(model.reasoning_efforts, null, 2),
+    );
+    setResult(null);
+  }
   const close = () => {
     if (busy) return;
     if (dirty) requestNavigation(onClose);

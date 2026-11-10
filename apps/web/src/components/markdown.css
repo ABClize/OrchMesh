@@ -1,0 +1,244 @@
+/* Shared by live chat and historical Markdown. Keep Streamdown's controls,
+   streaming boundaries and SVG viewport; change only their presentation. */
+.aui-md {
+  line-height: 1.75;
+}
+
+.aui-md :is(h1, h2, h3, h4, h5, h6) {
+  margin-block: 1.75rem 0.75rem;
+  line-height: 1.4;
+  font-weight: 600;
+  text-wrap: pretty;
+}
+.aui-md h1 {
+  font-size: 1.875rem;
+}
+.aui-md h2 {
+  font-size: 1.375rem;
+}
+.aui-md h3 {
+  font-size: 1.125rem;
+}
+.aui-md :is(h4, h5, h6) {
+  font-size: 1rem;
+}
+.aui-md > :first-child {
+  margin-block-start: 0;
+}
+.aui-md :is(ul, ol) {
+  list-style-position: outside;
+  padding-inline-start: 1.5rem;
+}
+.aui-md li {
+  padding-block: 0.125rem;
+}
+.aui-md li > :is(ul, ol) {
+  margin-block: 0.375rem;
+}
+.aui-md blockquote {
+  border-inline-start-width: 2px;
+  padding-inline-start: 1rem;
+  font-style: normal;
+}
+
+/* Tables belong to the document, without a card or a second scroll frame. */
+.aui-md [data-streamdown="table-wrapper"] {
+  margin-block: 1.25rem;
+  gap: 0;
+  border: 0;
+  border-radius: 0;
+  padding: 0;
+  background: transparent;
+}
+/* Streamdown has no slots on its toolbar and scroll container. Anchor these
+   direct children to the semantic table slot, rather than utility classes. */
+.aui-md [data-streamdown="table-wrapper"] > div:has(> table) {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+.aui-md [data-streamdown="table-wrapper"] > div:not(:has(> table)) {
+  min-height: 2rem;
+  gap: 0.25rem;
+  padding-block-end: 0.25rem;
+}
+:is(.aui-md, [data-streamdown="table-fullscreen"]) [data-streamdown="table"] {
+  border: 0;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+:is(.aui-md, [data-streamdown="table-fullscreen"])
+  [data-streamdown="table-header"] {
+  background: transparent;
+  border-block-end: 1px solid var(--border);
+}
+:is(.aui-md, [data-streamdown="table-fullscreen"])
+  [data-streamdown="table-body"] {
+  border-block-end: 1px solid var(--border);
+}
+:is(.aui-md, [data-streamdown="table-fullscreen"])
+  [data-streamdown="table-row"] {
+  border-color: color-mix(in srgb, var(--border) 65%, transparent);
+}
+:is(.aui-md, [data-streamdown="table-fullscreen"])
+  :is([data-streamdown="table-header-cell"], [data-streamdown="table-cell"]) {
+  padding: 0.75rem;
+  vertical-align: top;
+  font-size: 0.875rem;
+  line-height: 1.65;
+}
+:is(.aui-md, [data-streamdown="table-fullscreen"])
+  [data-streamdown="table-header-cell"] {
+  color: var(--muted-foreground);
+  font-weight: 500;
+}
+
+/* Diagrams sit in the document without a code-card frame. Keep export and
+   fullscreen in a quiet row above the canvas, away from diagram nodes. */
+.aui-md [data-streamdown="mermaid-block"] {
+  margin-block: 1.25rem;
+  gap: 0;
+  border: 0;
+  border-radius: 0;
+  padding: 0;
+  background: transparent;
+}
+.mermaid-diagram {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.mermaid-diagram-header {
+  display: flex;
+  justify-content: flex-end;
+  min-height: 2rem;
+}
+.mermaid-diagram-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.25rem;
+}
+.mermaid-diagram-canvas {
+  display: flex;
+  justify-content: center;
+  min-width: 0;
+}
+.mermaid-diagram-canvas > svg {
+  display: block;
+  max-width: 100%;
+  height: auto;
+}
+.mermaid-diagram-pending {
+  display: grid;
+  min-height: 8rem;
+  place-items: center;
+  color: var(--muted-foreground);
+  font-size: 0.875rem;
+}
+.mermaid-diagram-error {
+  padding-block: 1rem;
+  font-size: 0.875rem;
+}
+.mermaid-diagram-error pre {
+  max-height: 16rem;
+  overflow: auto;
+}
+.mermaid-diagram-fullscreen {
+  inset: 0;
+  display: flex;
+  width: 100vw;
+  height: 100dvh;
+  max-width: none;
+  max-height: none;
+  flex-direction: column;
+  gap: 0.5rem;
+  overflow: hidden;
+  border-radius: 0;
+  translate: none;
+}
+.mermaid-diagram-fullscreen > .mermaid-diagram-actions {
+  flex-shrink: 0;
+}
+.mermaid-diagram-fullscreen-body {
+  min-height: 0;
+  flex: 1;
+  overflow: auto;
+}
+.aui-md [data-streamdown="mermaid-block-actions"] {
+  gap: 0.25rem;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  backdrop-filter: none;
+}
+/* Code retains one subdued surface, instead of two nested bordered boxes. */
+.aui-md [data-streamdown="code-block"] {
+  gap: 0;
+  border: 0;
+  border-radius: 0.5rem;
+  padding: 0.5rem;
+  background: color-mix(in srgb, var(--muted) 65%, var(--background));
+}
+.aui-md [data-streamdown="code-block-body"] {
+  border: 0;
+  border-radius: 0;
+  padding: 0.75rem 0.5rem;
+  background: transparent;
+  line-height: 1.65;
+}
+.aui-md [data-streamdown="code-block-actions"] {
+  gap: 0.25rem;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  backdrop-filter: none;
+}
+
+/* Keep actions discoverable on touch and keyboard, with consistent targets. */
+.aui-md
+  :is(
+    [data-streamdown="table-wrapper"] > div:first-child,
+    [data-streamdown="mermaid-block-actions"],
+    [data-streamdown="code-block-actions"]
+  )
+  button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 1.75rem;
+  min-height: 1.75rem;
+  border-radius: 0.375rem;
+  transition:
+    background-color 150ms,
+    color 150ms;
+}
+.aui-md
+  :is(
+    [data-streamdown="table-wrapper"] > div:first-child,
+    [data-streamdown="mermaid-block-actions"],
+    [data-streamdown="code-block-actions"]
+  )
+  button:hover {
+  background: var(--muted);
+  color: var(--foreground);
+}
+.aui-md button:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+@media (pointer: coarse) {
+  .aui-md [data-streamdown="table-wrapper"] button,
+  .aui-md [data-streamdown="mermaid-block-actions"] button {
+    min-width: 2.25rem;
+    min-height: 2.25rem;
+  }
+  .aui-md [data-streamdown="mermaid-block"] > div:first-child {
+    height: 2.25rem;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .aui-md button {
+    transition: none;
+  }
+}

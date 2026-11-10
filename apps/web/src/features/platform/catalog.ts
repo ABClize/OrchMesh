@@ -18,6 +18,7 @@ export type Agent = {
     mcps?: { id: string; name?: string }[];
   };
 };
+export type AgentChatTarget = Pick<Agent, "id" | "name" | "description">;
 export type AgentMcpChoice = {
   id: string;
   name: string;

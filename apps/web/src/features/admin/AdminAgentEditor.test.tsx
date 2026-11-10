@@ -2,6 +2,7 @@
 import "@testing-library/jest-dom/vitest";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -13,7 +14,7 @@ import { AdminAgentEditor } from "./AdminAgentEditor";
 import { LeaveConfirmation } from "@/components/LeaveConfirmation";
 import { platformRequest } from "@/lib/platform";
 import { useLeaveConfirmation } from "@/lib/unsavedChanges";
-import type { AgentMcpChoice } from "@/features/platform/catalog";
+import type { Agent, AgentMcpChoice } from "@/features/platform/catalog";
 vi.mock("@/lib/platform", () => ({ platformRequest: vi.fn() }));
 vi.mock("@/features/skills/catalog", () => ({
   useSkills: () => ({ data: [], error: null }),
@@ -54,17 +55,19 @@ afterEach(() => {
   vi.resetAllMocks();
   vi.unstubAllGlobals();
 });
-async function page() {
+async function page(initialAgent: Agent = agent, cachedAgent?: Agent) {
   vi.mocked(platformRequest).mockImplementation(async (path, method, body) => {
     if (method === "PUT") return save(body);
     if (path.endsWith("/knowledge")) return [];
     if (path.endsWith("/mcp")) return mcps;
-    return agent;
+    return initialAgent;
   });
   const onClose = vi.fn();
   const query = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
+  if (cachedAgent)
+    query.setQueryData(["agents", "edit", "sample"], cachedAgent);
   render(
     <QueryClientProvider client={query}>
       <AdminAgentEditor id="sample" presentation="sheet" onClose={onClose} />
@@ -74,6 +77,114 @@ async function page() {
   await screen.findByRole("textbox", { name: "名称" });
   return { onClose, query };
 }
+
+test("opening an agent with enabled tools does not create unsaved changes", async () => {
+  const { onClose, query } = await page({
+    ...agent,
+    draft: { ...agent.draft, tools: ["execution"] },
+  });
+  await waitFor(() =>
+    expect(screen.getByRole("button", { name: "保存草稿" })).toBeEnabled(),
+  );
+  expect(screen.queryByRole("status")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "关闭编辑" }));
+  expect(onClose).toHaveBeenCalledOnce();
+  expect(screen.queryByRole("heading", { name: "有未保存的修改" })).toBeNull();
+  query.clear();
+});
+
+test("opening cached agent data stays clean when the current draft arrives", async () => {
+  const currentAgent = {
+    ...agent,
+    draft: {
+      ...agent.draft,
+      description: "最新说明",
+      instructions: "最新指令",
+      tools: ["execution"],
+      skills: [{ id: "current-skill", revision: "current-revision" }],
+      mcps: [{ id: "current-mcp" }],
+      knowledge_ids: ["current-knowledge"],
+    },
+  };
+  const { onClose, query } = await page(currentAgent, {
+    ...agent,
+    draft: { ...agent.draft, tools: ["web"] },
+  });
+  await waitFor(() =>
+    expect(query.getQueryData(["agents", "edit", "sample"])).toEqual(
+      currentAgent,
+    ),
+  );
+  expect(screen.queryByRole("status")).toBeNull();
+  expect(screen.getByRole("textbox", { name: "简介" })).toHaveValue("最新说明");
+  for (const [tab, item] of [
+    ["工具", "代码执行"],
+    ["MCP", "移除 current-mcp"],
+    ["技能", "移除 current-skill"],
+    ["知识库", "移除 current-knowledge"],
+  ]) {
+    fireEvent.mouseDown(screen.getByRole("tab", { name: tab }), {
+      button: 0,
+      ctrlKey: false,
+    });
+    if (tab === "工具") {
+      expect(screen.getByRole("checkbox", { name: item })).toBeChecked();
+      expect(
+        screen.getByRole("checkbox", { name: "访问网页" }),
+      ).not.toBeChecked();
+    } else {
+      expect(screen.getByRole("button", { name: item })).toBeVisible();
+    }
+  }
+  fireEvent.click(screen.getByRole("button", { name: "关闭编辑" }));
+  expect(onClose).toHaveBeenCalledOnce();
+  expect(save).not.toHaveBeenCalled();
+  query.clear();
+});
+
+test("background refresh preserves real edits and reverting uses the latest draft", async () => {
+  const { onClose, query } = await page();
+  fireEvent.change(screen.getByRole("textbox", { name: "名称" }), {
+    target: { value: "正在编辑的名称" },
+  });
+  act(() => {
+    query.setQueryData(["agents", "edit", "sample"], {
+      ...agent,
+      draft: {
+        ...agent.draft,
+        name: "后台更新的名称",
+        description: "后台更新的说明",
+        tools: ["execution"],
+      },
+    });
+  });
+  expect(screen.getByRole("textbox", { name: "名称" })).toHaveValue(
+    "正在编辑的名称",
+  );
+  expect(screen.getByRole("textbox", { name: "简介" })).toHaveValue("说明");
+  fireEvent.click(screen.getByRole("button", { name: "关闭编辑" }));
+  expect(
+    await screen.findByRole("heading", { name: "有未保存的修改" }),
+  ).toBeVisible();
+  expect(onClose).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "继续编辑" }));
+  expect(screen.getByRole("textbox", { name: "名称" })).toHaveValue(
+    "正在编辑的名称",
+  );
+  fireEvent.change(screen.getByRole("textbox", { name: "名称" }), {
+    target: { value: agent.draft.name },
+  });
+  await waitFor(() =>
+    expect(screen.getByRole("textbox", { name: "名称" })).toHaveValue(
+      "后台更新的名称",
+    ),
+  );
+  expect(screen.queryByRole("status")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "关闭编辑" }));
+  expect(onClose).toHaveBeenCalledOnce();
+  expect(save).not.toHaveBeenCalled();
+  query.clear();
+});
 
 test("cancel closes without saving and dirty close requires an explicit decision", async () => {
   const { onClose, query } = await page();

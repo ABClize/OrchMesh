@@ -1,7 +1,13 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
 import { afterEach, expect, test, vi } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { platformRequest } from "@/lib/platform";
 import { MySkills, SkillReviews } from "./SkillAuthoring";
@@ -15,16 +21,70 @@ const files = {
   "SKILL.md": btoa("---\nname: proof\ndescription: proof\n---\nFROZEN_PROOF"),
 };
 function page(view: React.ReactNode) {
-  render(
-    <QueryClientProvider
-      client={
-        new QueryClient({ defaultOptions: { queries: { retry: false } } })
-      }
-    >
-      {view}
-    </QueryClientProvider>,
-  );
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  render(<QueryClientProvider client={client}>{view}</QueryClientProvider>);
+  return client;
 }
+
+test.each([false, true])(
+  "remote file removal preserves real edits only (edited: %s)",
+  async (edited) => {
+    const draftFiles: Record<string, string> = {
+      ...files,
+      "notes.md": btoa("Original notes"),
+    };
+    let draft = {
+      id: "d1",
+      name: "proof",
+      version: 1,
+      revision: "v1",
+      files: draftFiles,
+      status: "draft",
+      pending_id: null,
+      submissions: [],
+    };
+    vi.mocked(platformRequest).mockImplementation(async (path) =>
+      path === "/skill-authoring/drafts" ? [draft] : draft,
+    );
+    const client = page(<MySkills initialId="d1" />);
+    fireEvent.click(await screen.findByText(/查看与编辑文件/));
+    fireEvent.change(screen.getByLabelText("草稿文件"), {
+      target: { value: "notes.md" },
+    });
+    expect(screen.getByLabelText("文件内容")).toHaveValue("Original notes");
+    if (edited)
+      fireEvent.change(screen.getByLabelText("文件内容"), {
+        target: { value: "Local notes" },
+      });
+    draft = { ...draft, version: 2, revision: "v2", files };
+    await act(async () => {
+      await client.invalidateQueries({ queryKey: ["skill-draft"] });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    if (edited) {
+      expect(screen.getByLabelText("草稿文件")).toHaveValue("notes.md");
+      expect(screen.getByLabelText("文件内容")).toHaveValue("Local notes");
+      expect(screen.getByText(/当前文字已保留/)).toBeVisible();
+      expect(screen.getByRole("button", { name: "保存修改" })).toBeDisabled();
+    } else {
+      expect(screen.getByLabelText("草稿文件")).toHaveValue("SKILL.md");
+      expect(screen.getByLabelText("文件内容")).toHaveValue(
+        atob(files["SKILL.md"]),
+      );
+      expect(screen.queryByText(/当前文字已保留/)).toBeNull();
+      expect(screen.getByRole("button", { name: "提交审核" })).toBeEnabled();
+      fireEvent.change(screen.getByLabelText("添加文本资源"), {
+        target: { value: "empty.md" },
+      });
+      fireEvent.click(screen.getByRole("button", { name: "添加文件" }));
+      expect(screen.getByRole("button", { name: "保存修改" })).toBeEnabled();
+      expect(screen.getByRole("button", { name: "提交审核" })).toBeDisabled();
+    }
+    client.clear();
+  },
+);
 test("only a successful structured save receipt can identify a skill card", () => {
   expect(savedSkill("I saved your skill as proof")).toBeNull();
   expect(

@@ -45,6 +45,7 @@ export function AgentEditor({
   onBusyChange?: (busy: boolean) => void;
 }) {
   const skills = useSkills();
+  const [savedDraft, setSavedDraft] = useState(agent.draft);
   const [draft, setDraft] = useState(agent.draft);
   const [tab, setTab] = useState("basic");
   const [preview, setPreview] = useState<{
@@ -67,11 +68,20 @@ export function AgentEditor({
     agent.draft.knowledge_ids ?? [],
   );
   const dirty =
-    JSON.stringify(draft) !== JSON.stringify(agent.draft) ||
-    JSON.stringify(bindings) !== JSON.stringify(agent.draft.skills ?? []) ||
-    JSON.stringify(mcpBindings) !== JSON.stringify(agent.draft.mcps ?? []) ||
+    JSON.stringify(draft) !== JSON.stringify(savedDraft) ||
+    JSON.stringify(bindings) !== JSON.stringify(savedDraft.skills ?? []) ||
+    JSON.stringify(mcpBindings) !== JSON.stringify(savedDraft.mcps ?? []) ||
     JSON.stringify(knowledgeIds) !==
-      JSON.stringify(agent.draft.knowledge_ids ?? []);
+      JSON.stringify(savedDraft.knowledge_ids ?? []);
+  // Cached data may refresh after opening. Update an untouched form together
+  // with its comparison baseline; keep both intact while the user is editing.
+  if (agent.draft !== savedDraft && !dirty) {
+    setSavedDraft(agent.draft);
+    setDraft(agent.draft);
+    setBindings(agent.draft.skills ?? []);
+    setMcpBindings(agent.draft.mcps ?? []);
+    setKnowledgeIds(agent.draft.knowledge_ids ?? []);
+  }
   useUnsavedChanges(dirty);
   const close = () => requestNavigation(onClose);
   const { action, busy, error } = useCatalogAction();
@@ -155,7 +165,7 @@ export function AgentEditor({
           if (!readOnly && knowledge.data)
             void action(async () => {
               await platformRequest(`/agents/${agent.id}`, "PUT", {
-                ...agent.draft,
+                ...draft,
                 name: String(data.get("name")),
                 description: String(data.get("description")),
                 instructions: String(data.get("instructions")),

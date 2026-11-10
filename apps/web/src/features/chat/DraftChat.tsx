@@ -8,7 +8,7 @@ import { addSkill } from "./CapabilityPicker";
 import { skillDirective, skillSegments } from "./skillTokens";
 import { ReasoningSettings } from "./ReasoningSettings";
 import { useComposerDraft } from "./useComposerDraft";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   AssistantRuntimeProvider,
@@ -19,26 +19,44 @@ import { Thread } from "@/components/assistant-ui/elements/thread.aui";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { createDraftSender } from "./commands";
 import { Welcome, suggestions } from "./Welcome";
+import type { AgentChatTarget } from "@/features/platform/catalog";
 
 const messages: ThreadMessage[] = [];
-const components = { Welcome };
 
 export function DraftChat({
   ownerId,
   projectId,
+  agent,
   creatorSkill = null,
   onStarted,
   onBusyChange,
 }: {
   ownerId: string;
   projectId?: string | null;
+  agent?: AgentChatTarget | null;
   creatorSkill?: "agent-creator" | "skill-creator" | null;
   onStarted: (id: string) => void;
   onBusyChange: (busy: boolean) => void;
 }) {
   const scope = creatorSkill
     ? `new:${creatorSkill}`
-    : `new:${projectId ?? "default"}`;
+    : agent
+      ? `new:agent:${agent.id}`
+      : `new:${projectId ?? "default"}`;
+  const components = useMemo(
+    () => ({
+      Welcome: agent
+        ? () => (
+            <div className="chat-welcome">
+              <h1 className="text-2xl font-medium">{agent.name}</h1>
+              <p>{agent.description}</p>
+              <p>把任务发给这个智能体，它会直接回复你。</p>
+            </div>
+          )
+        : Welcome,
+    }),
+    [agent],
+  );
   const capabilities = useCapabilityChoices();
   const [skillSelection, setSkillSelection] = useSkillSelection(ownerId, scope);
   const { draft, storageError, setStorageError } = useComposerDraft(
@@ -47,7 +65,7 @@ export function DraftChat({
   );
   // Retain the newly created conversation if sending fails: retry must not
   // create another empty conversation. Sending is only triggered by the user.
-  const sender = useRef(createDraftSender(projectId));
+  const sender = useRef(createDraftSender(projectId, agent?.id));
   const mounted = useRef(true);
   const query = useQueryClient();
   useEffect(() => {
@@ -67,7 +85,7 @@ export function DraftChat({
   );
   const runtime = useExternalStoreRuntime({
     messages,
-    suggestions,
+    suggestions: agent ? [] : suggestions,
     isDisabled: sending || !creatorReady,
     onNew: async (message) => {
       const text = message.content

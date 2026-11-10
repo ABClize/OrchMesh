@@ -9,6 +9,7 @@ vi.mock("@/lib/platform", () => ({ platformRequest: vi.fn() }));
 vi.mock("./stream", () => ({ observeStream: vi.fn(() => Promise.resolve()) }));
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   vi.clearAllMocks();
 });
 const page = {
@@ -70,8 +71,8 @@ test("a late task response cannot start a stream after unmount", async () => {
   await act(async () => resolve(task));
   expect(observeStream).not.toHaveBeenCalled();
 });
-test("graph feed is disabled off-page and remains connected across completed snapshots", async () => {
-  const graph = { nodes: [], edges: [], calls: [] };
+test("active graph feeds release their stream when all calls finish", async () => {
+  const graph = { nodes: [], edges: [], calls: [{ status: "running" }] };
   vi.mocked(platformRequest).mockResolvedValue(graph);
   const hook = renderHook(
     ({ enabled }) => useAgentGraph("conversation", enabled),
@@ -79,9 +80,33 @@ test("graph feed is disabled off-page and remains connected across completed sna
   );
   await waitFor(() => expect(observeStream).toHaveBeenCalledOnce());
   const options = vi.mocked(observeStream).mock.calls[0][1];
-  act(() => options.message(message("graph", graph)));
-  expect(options.signal.aborted).toBe(false);
+  const completed = { ...graph, calls: [{ status: "completed" }] };
+  act(() => options.message(message("graph", completed)));
+  expect(options.signal.aborted).toBe(true);
+  expect(hook.result.current.connection).toBe("done");
   hook.rerender({ enabled: false });
   expect(options.signal.aborted).toBe(true);
-  expect(hook.result.current.data).toEqual(graph);
+  expect(hook.result.current.data).toEqual(completed);
+});
+
+test("idle graph readers leave connections available and discover later requests", async () => {
+  vi.useFakeTimers();
+  const idle = { nodes: [], edges: [], calls: [] };
+  const active = { ...idle, calls: [{ status: "running" }] };
+  vi.mocked(platformRequest)
+    .mockResolvedValueOnce(idle)
+    .mockResolvedValue(active);
+  const hook = renderHook(() => useAgentGraph("conversation", true));
+  await act(async () => {});
+  expect(hook.result.current.connection).toBe("done");
+  expect(observeStream).not.toHaveBeenCalled();
+  await act(() => vi.advanceTimersByTimeAsync(3000));
+  expect(observeStream).toHaveBeenCalledOnce();
+  expect(hook.result.current.data).toEqual(active);
+  const options = vi.mocked(observeStream).mock.calls[0][1];
+  hook.unmount();
+  expect(options.signal.aborted).toBe(true);
+  const count = vi.mocked(platformRequest).mock.calls.length;
+  await act(() => vi.advanceTimersByTimeAsync(6000));
+  expect(platformRequest).toHaveBeenCalledTimes(count);
 });

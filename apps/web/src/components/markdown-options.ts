@@ -6,7 +6,6 @@ import { defaultRemarkPlugins, type StreamdownProps } from "streamdown";
 import { code } from "@streamdown/code";
 import { createMathPlugin } from "@streamdown/math";
 import { cjk } from "@streamdown/cjk";
-import { peleDiagramPlugin } from "./pele-diagram";
 import { markdownComponents } from "./markdown-components";
 import remarkGfm from "remark-gfm";
 import type {} from "remark-math";
@@ -61,10 +60,16 @@ function remarkDisplayMath() {
   };
 }
 
-// All application surfaces use the same plugins and syntax rules. Native
-// Streamdown controls stay intact rather than replacing its pre/table nodes.
+// Streamdown owns block parsing and completion. The Mermaid renderer bypasses
+// its interactive viewport entirely, keeping normal document scroll/selection.
 export const markdownOptions = {
   components: markdownComponents,
+  controls: {
+    code: { download: false },
+    table: false,
+  },
+  // Read tables in the document flow; only wide tables need their own scroll.
+  tableMaxHeight: 0,
   plugins: {
     code,
     math: createMathPlugin({ singleDollarTextMath: true }),
@@ -77,7 +82,6 @@ export const markdownOptions = {
           : plugin,
       ),
     },
-    mermaid: peleDiagramPlugin,
   },
   remarkPlugins: [
     [remarkGfm, { singleTilde: false }],

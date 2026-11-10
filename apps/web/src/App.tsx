@@ -10,7 +10,7 @@ import {
 } from "@/features/settings/PersonalSettings";
 import { ContextLibrary } from "@/features/platform/ContextLibrary";
 import { Library } from "@/features/platform/Library";
-import { platformRequest } from "@/lib/platform";
+import type { AgentChatTarget } from "@/features/platform/catalog";
 import { Navigation } from "@/features/conversations/Navigation";
 import { useConversationSelection } from "@/features/conversations/useConversationSelection";
 import { SidebarLayout } from "@/features/workspace/SidebarLayout";
@@ -93,6 +93,7 @@ function Workspace() {
   }
   const [skillDraftId, setSkillDraftId] = useState<string | null>(null);
   const [agentDraftId, setAgentDraftId] = useState<string | null>(null);
+  const [draftAgent, setDraftAgent] = useState<AgentChatTarget | null>(null);
   const [creatorSkill, setCreatorSkill] = useState<
     "agent-creator" | "skill-creator" | null
   >(null);
@@ -146,6 +147,7 @@ function Workspace() {
     function creator(event: Event) {
       requestNavigation(() => {
         setCreatorInvocation((value) => value + 1);
+        setDraftAgent(null);
         setCreatorSkill(
           event.type === "orchmesh:agent-creator"
             ? "agent-creator"
@@ -185,6 +187,7 @@ function Workspace() {
         setProjectId(null);
         setSkillDraftId(null);
         setAgentDraftId(null);
+        setDraftAgent(null);
         setCreatorSkill(null);
         setStarting(false);
         useChat.getState().reset();
@@ -197,6 +200,7 @@ function Workspace() {
     setStarting(false);
     setToken(null);
     setProjectId(null);
+    setDraftAgent(null);
     useChat.getState().reset();
     useDetails.getState().reset();
     query.setQueryData(["me"], null);
@@ -205,6 +209,7 @@ function Workspace() {
   const newChat = () => {
     requestNavigation(() => {
       setCreatorSkill(null);
+      setDraftAgent(null);
       setError("");
       activatePage("chat");
       setId(null);
@@ -385,12 +390,14 @@ function Workspace() {
               onSelect={(conversation) => {
                 navigate("chat", () => {
                   setError("");
+                  setDraftAgent(null);
                   setId(conversation.id);
                   setProjectId(conversation.project_id);
                 });
               }}
               onArchive={(archivedId) => {
                 if (id === archivedId) {
+                  setDraftAgent(null);
                   setId(null);
                   useChat.getState().reset();
                 }
@@ -423,6 +430,10 @@ function Workspace() {
             >
               {page !== "chat" ? (
                 <PageBackButton onFallback={backPage} />
+              ) : !id && draftAgent ? (
+                <BackButton size="sm" onClick={() => navigate("agents")}>
+                  返回智能体库
+                </BackButton>
               ) : currentConversation?.archived ? (
                 <BackButton
                   size="sm"
@@ -449,10 +460,12 @@ function Workspace() {
                   ? "管理后台"
                   : page === "settings"
                     ? "设置"
-                    : page === "chat" && id
-                      ? (conversations.data?.find((c) => c.id === id)?.title ??
-                        "新对话")
-                      : "工作空间"}
+                    : page === "chat" && draftAgent
+                      ? draftAgent.name
+                      : page === "chat" && id
+                        ? (conversations.data?.find((c) => c.id === id)
+                            ?.title ?? "新对话")
+                        : "工作空间"}
               </span>
               {page === "chat" && (
                 <Button
@@ -495,16 +508,18 @@ function Workspace() {
                 ownerId={me.data.id}
                 onUnauthorized={clearSession}
                 onStart={async (agent) => {
-                  const value = await platformRequest<{ id: string }>(
-                    "/conversations",
-                    "POST",
-                    { agent_id: agent },
-                  );
-                  setId(value.id);
-                  setProjectId(null);
-                  activatePage("chat");
-                  await query.invalidateQueries({
-                    queryKey: ["conversations"],
+                  requestNavigation(() => {
+                    setDraftAgent({
+                      id: agent.id,
+                      name: agent.name,
+                      description: agent.description,
+                    });
+                    setCreatorSkill(null);
+                    setError("");
+                    setId(null);
+                    setProjectId(null);
+                    useChat.getState().reset();
+                    activatePage("chat");
                   });
                 }}
               />
@@ -528,12 +543,14 @@ function Workspace() {
                 onOpen={(conversation) =>
                   navigate("chat", () => {
                     setError("");
+                    setDraftAgent(null);
                     setId(conversation.id);
                     setProjectId(conversation.project_id);
                   })
                 }
                 onDeleted={(deletedId) => {
                   if (id === deletedId) {
+                    setDraftAgent(null);
                     setId(null);
                     useChat.getState().reset();
                   }
@@ -567,9 +584,10 @@ function Workspace() {
                 ) : (
                   <Suspense fallback={<p className="p-6">正在准备工作空间…</p>}>
                     <DraftChat
-                      key={`${me.data.id}:${projectId ?? "default"}:${creatorSkill ? `${creatorSkill}:${creatorInvocation}` : "ordinary"}`}
+                      key={`${me.data.id}:${projectId ?? "default"}:${draftAgent?.id ?? "default"}:${creatorSkill ? `${creatorSkill}:${creatorInvocation}` : "ordinary"}`}
                       ownerId={me.data.id}
                       projectId={projectId}
+                      agent={draftAgent}
                       creatorSkill={creatorSkill}
                       onBusyChange={setStarting}
                       onStarted={(conversationId) => {

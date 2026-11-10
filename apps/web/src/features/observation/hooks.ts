@@ -3,6 +3,7 @@ import { platformRequest } from "@/lib/platform";
 import { observeStream, type Connection } from "./stream";
 import {
   emptyGraph,
+  isActive,
   mergeHistory,
   type AgentGraph,
   type TaskDetail,
@@ -20,37 +21,58 @@ export function useAgentGraph(conversationId: string, enabled: boolean) {
   useEffect(() => {
     if (!enabled) return;
     const controller = new AbortController();
+    let stream: AbortController | undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     const path = `/conversations/${encodeURIComponent(conversationId)}/graph`;
     setFeed((previous) => ({ data: previous.data, connection: "connecting" }));
-    // GET exposes immediate 404/route errors; then the first SSE snapshot is authoritative.
-    void platformRequest<AgentGraph>(path, "GET", undefined, controller.signal)
-      .then((data) => {
-        if (controller.signal.aborted) return;
-        setFeed({ data, connection: "connecting" });
-        void observeStream(`/api${path}/events`, {
-          signal: controller.signal,
-          message: (event) => {
-            if (event.event === "graph")
-              setFeed({
-                data: JSON.parse(event.data) as AgentGraph,
-                connection: "live",
-              });
-          },
-          connection: (connection, error) => {
-            if (!controller.signal.aborted)
-              setFeed((previous) => ({ ...previous, connection, error }));
-          },
-        });
-      })
-      .catch((error: Error) => {
-        if (!controller.signal.aborted)
-          setFeed((previous) => ({
-            ...previous,
-            connection: "error",
-            error: error.message,
-          }));
+    const accept = (data: AgentGraph) => {
+      if (controller.signal.aborted) return false;
+      const active = data.calls.some((call) => isActive(call.status));
+      setFeed({
+        data,
+        connection: active ? (stream ? "live" : "connecting") : "done",
       });
-    return () => controller.abort();
+      if (!active) {
+        stream?.abort();
+        stream = undefined;
+        clearTimeout(timer);
+        // Completed/background chats must not exhaust HTTP/1 connections.
+        // Keep discovering requests submitted from another window.
+        timer = setTimeout(() => void read(), 3000);
+      }
+      return active;
+    };
+    const read = () =>
+      platformRequest<AgentGraph>(path, "GET", undefined, controller.signal)
+        .then((data) => {
+          if (!accept(data)) return;
+          stream = new AbortController();
+          const current = stream;
+          void observeStream(`/api${path}/events`, {
+            signal: current.signal,
+            message: (event) => {
+              if (event.event === "graph") accept(JSON.parse(event.data));
+            },
+            connection: (connection, error) => {
+              if (!controller.signal.aborted && !current.signal.aborted)
+                setFeed((previous) => ({ ...previous, connection, error }));
+            },
+          });
+        })
+        .catch((error: Error) => {
+          if (!controller.signal.aborted)
+            setFeed((previous) => ({
+              ...previous,
+              connection: "error",
+              error: error.message,
+            }));
+        });
+    void read();
+    return () => {
+      controller.abort();
+      stream?.abort();
+      clearTimeout(timer);
+    };
   }, [conversationId, enabled, attempt]);
   return { ...feed, retry: () => retry((n) => n + 1) };
 }

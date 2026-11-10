@@ -43,7 +43,7 @@ test("unpublished changes keep editing, draft trials and published use distinct"
   fireEvent.click(screen.getByRole("button", { name: "编辑" }));
   expect(onEdit).toHaveBeenCalledOnce();
   fireEvent.click(screen.getByRole("button", { name: "试运行草稿" }));
-  fireEvent.click(screen.getByRole("button", { name: "使用已发布版本" }));
+  fireEvent.click(screen.getByRole("button", { name: "开始对话" }));
   expect(onStart.mock.calls).toEqual([[true], [false]]);
 });
 
@@ -61,7 +61,7 @@ test("invalid draft remains editable and does not block the published version", 
   expect(onStart).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole("button", { name: "编辑" }));
   expect(onEdit).toHaveBeenCalledOnce();
-  fireEvent.click(screen.getByRole("button", { name: "使用已发布版本" }));
+  fireEvent.click(screen.getByRole("button", { name: "开始对话" }));
   expect(onStart).toHaveBeenCalledWith(false);
 });
 
@@ -79,7 +79,7 @@ test("public cards expose only the published version and preserve the identifier
 test("unpublished agents have no misleading published-version action", () => {
   const { onStart } = page({ ...agent, published_version: null });
   expect(screen.getByText("草稿")).toBeTruthy();
-  expect(screen.queryByRole("button", { name: "使用已发布版本" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "开始对话" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "试运行草稿" }));
   expect(onStart).toHaveBeenCalledWith(true);
 });

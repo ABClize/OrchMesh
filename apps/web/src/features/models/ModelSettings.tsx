@@ -132,7 +132,13 @@ export function ModelSettings() {
         {editing && catalog.data && (
           <ModelEditor
             key={editing.key}
-            model={editing}
+            model={
+              creating
+                ? editing
+                : (catalog.data.models.find(
+                    (model) => model.key === editing.key,
+                  ) ?? editing)
+            }
             creating={creating}
             catalog={catalog.data}
             onClose={() => setEditing(null)}

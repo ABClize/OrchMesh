@@ -11,6 +11,7 @@ import {
 import {
   AssistantRuntimeProvider,
   useExternalStoreRuntime,
+  type ThreadAssistantMessagePart,
   type ThreadMessage,
 } from "@assistant-ui/react";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -189,6 +190,67 @@ test("draft results and errors remain visible instead of being hidden in a tool 
     "true",
   );
   expect(screen.getByText("执行失败")).toBeVisible();
+});
+
+test("failed tool groups can be collapsed and reopened after completion", () => {
+  const view = render(
+    <Harness messages={[groupedMessage(["bash", "web_fetch"], true)]} />,
+  );
+  const group = screen.getByRole("button", { name: "2 项操作" });
+  expect(group).toHaveAttribute("aria-expanded", "true");
+
+  fireEvent.click(group);
+  expect(group).toHaveAttribute("aria-expanded", "false");
+  expect(screen.queryByRole("button", { name: /运行命令/ })).toBeNull();
+
+  view.rerender(
+    <Harness messages={[groupedMessage(["bash", "web_fetch"], true)]} />,
+  );
+  expect(group).toHaveAttribute("aria-expanded", "false");
+
+  fireEvent.click(group);
+  expect(group).toHaveAttribute("aria-expanded", "true");
+  expect(screen.getByText("执行失败")).toBeVisible();
+});
+
+test("a new tool error still opens a group before any manual toggle", () => {
+  const view = render(
+    <Harness messages={[groupedMessage(["bash", "web_fetch"])]} />,
+  );
+  const group = screen.getByRole("button", { name: "2 项操作" });
+  expect(group).toHaveAttribute("aria-expanded", "false");
+
+  view.rerender(
+    <Harness messages={[groupedMessage(["bash", "web_fetch"], true)]} />,
+  );
+  expect(group).toHaveAttribute("aria-expanded", "true");
+  expect(screen.getByText("执行失败")).toBeVisible();
+});
+
+test("tools requiring action open automatically but can still be collapsed", () => {
+  const base = groupedMessage(["bash"]);
+  if (base.role !== "assistant") throw new Error("Expected assistant fixture");
+  const pending: ThreadMessage = {
+    ...base,
+    status: { type: "requires-action", reason: "interrupt" },
+    content: base.content.map((part): ThreadAssistantMessagePart =>
+      part.type === "tool-call"
+        ? {
+            ...part,
+            result: undefined,
+            interrupt: { type: "human", payload: { question: "继续执行？" } },
+          }
+        : part,
+    ),
+  };
+  render(<Harness messages={[pending]} />);
+  const group = screen.getByRole("button", { name: "1 项操作" });
+  expect(group).toHaveAttribute("aria-expanded", "true");
+
+  fireEvent.click(group);
+  expect(group).toHaveAttribute("aria-expanded", "false");
+  fireEvent.click(group);
+  expect(group).toHaveAttribute("aria-expanded", "true");
 });
 
 test("a persisted quote is readable and copying a user message retains its full context", async () => {

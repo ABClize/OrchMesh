@@ -9,9 +9,16 @@ const pending = new Map<
 >();
 watchSession(() => pending.clear());
 
-export async function createConversation(projectId: string | null = null) {
+export async function createConversation(
+  projectId: string | null = null,
+  agentId?: string,
+) {
   const { data, error } = await api.POST("/api/conversations", {
-    body: { project_id: projectId, creator: false },
+    body: {
+      project_id: projectId,
+      creator: false,
+      ...(agentId ? { agent_id: agentId } : {}),
+    },
   });
   if (error || !data) throw new Error("创建对话失败");
   return data;
@@ -68,7 +75,10 @@ export async function sendPrompt(
 
 // Keep creation separate from submission so a failed first send can retry in
 // the same conversation. No request is retried without another user action.
-export function createDraftSender(projectId: string | null = null) {
+export function createDraftSender(
+  projectId: string | null = null,
+  agentId?: string,
+) {
   let conversation: string | null = null;
   const session = getToken();
   return async (
@@ -79,7 +89,7 @@ export function createDraftSender(projectId: string | null = null) {
     capabilities?: CapabilitySelection,
   ) => {
     if (getToken() !== session) throw new Error("登录状态已改变，请重新登录。");
-    conversation ??= (await createConversation(projectId)).id;
+    conversation ??= (await createConversation(projectId, agentId)).id;
     if (getToken() !== session) throw new Error("登录状态已改变，请重新登录。");
     const preference = await api.PUT(
       "/api/conversations/{conversation_id}/reasoning",

@@ -170,6 +170,37 @@ test("an uncertain HTTP failure reuses request identity on explicit retry", asyn
   expect(post.mock.calls[0]).toEqual(post.mock.calls[1]);
 });
 
+test("an agent draft creates nothing until submission and retries in the selected agent conversation", async () => {
+  const post = vi.spyOn(api, "POST");
+  post.mockResolvedValueOnce({
+    data: { id: "agent-chat" },
+    response: new Response(),
+  } as never);
+  post.mockResolvedValueOnce({
+    error: { detail: "busy" },
+    response: new Response(null, { status: 409 }),
+  } as never);
+  post.mockResolvedValueOnce({ data: {}, response: new Response() } as never);
+  const send = createDraftSender(null, "mermaid-agent");
+  expect(post).not.toHaveBeenCalled();
+
+  await expect(send("画一张流程图")).rejects.toThrow("已有任务运行");
+  expect(post.mock.calls[0]).toEqual([
+    "/api/conversations",
+    {
+      body: {
+        project_id: null,
+        creator: false,
+        agent_id: "mermaid-agent",
+      },
+    },
+  ]);
+  await expect(send("画一张流程图")).resolves.toBe("agent-chat");
+  expect(
+    post.mock.calls.filter((call) => call[0] === "/api/conversations"),
+  ).toHaveLength(1);
+});
+
 test("first prompt persists chosen effort before sending and cannot send if persistence fails", async () => {
   const post = vi.spyOn(api, "POST").mockResolvedValueOnce({
     data: { id: "effort-chat" },

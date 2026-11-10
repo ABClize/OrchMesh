@@ -161,7 +161,7 @@ export function AgentCard({
                 disabled={busy}
                 onClick={() => onStart(false)}
               >
-                使用已发布版本
+                开始对话
                 <ArrowUpRight data-icon="inline-end" />
               </Button>
             )}

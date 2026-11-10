@@ -1,23 +1,13 @@
-import type { DiagramPlugin } from "streamdown";
-
-// Streamdown owns streaming, errors, zoom and export. This adapter only swaps
-// the SVG engine; Pele and individual diagram types load when first needed.
-export const peleDiagramPlugin: DiagramPlugin = {
-  type: "diagram",
-  name: "mermaid",
-  language: "mermaid",
-  getMermaid: () => ({
-    initialize() {},
-    async render(id, source) {
-      const { renderAsync } = await import("pele/lazy");
-      const { svg } = await renderAsync(source, {
-        idPrefix: id,
-        fontFamily: "sans-serif",
-        responsive: true,
-        links: false,
-        images: false,
-      });
-      return { svg };
-    },
-  }),
-};
+// Both the engine and individual diagram types load only when first needed.
+// Model content enters Pele's parser, never a raw HTML/SVG insertion path.
+export async function renderPeleDiagram(id: string, source: string) {
+  const { renderAsync } = await import("pele/lazy");
+  const { svg } = await renderAsync(source, {
+    idPrefix: id,
+    fontFamily: "sans-serif",
+    responsive: true,
+    links: false,
+    images: false,
+  });
+  return svg;
+}

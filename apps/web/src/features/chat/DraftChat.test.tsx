@@ -11,8 +11,11 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { ComposerPrimitive } from "@assistant-ui/react";
 import { afterEach, expect, test, vi } from "vitest";
 
-const { send } = vi.hoisted(() => ({ send: vi.fn() }));
-vi.mock("./commands", () => ({ createDraftSender: () => send }));
+const { send, createSender } = vi.hoisted(() => {
+  const send = vi.fn();
+  return { send, createSender: vi.fn(() => send) };
+});
+vi.mock("./commands", () => ({ createDraftSender: createSender }));
 vi.mock("./ReasoningSettings", () => ({ ReasoningSettings: () => null }));
 vi.mock("@/components/assistant-ui/elements/thread.aui", () => ({
   Thread: () => (
@@ -124,5 +127,55 @@ test("leaving during first submission releases busy state and still refreshes it
     queryKey: ["conversations", "alice"],
   });
   expect(started).not.toHaveBeenCalled();
+  query.clear();
+});
+
+test("agent inputs retain separate drafts and send only after the user submits", async () => {
+  const query = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+  });
+  query.setQueryData(["capabilities", "new"], { skills: [] });
+  const busy = vi.fn();
+  const started = vi.fn();
+  function view(agentId: string | null) {
+    return (
+      <QueryClientProvider client={query}>
+        <DraftChat
+          key={agentId ?? "ordinary"}
+          ownerId="alice"
+          agent={
+            agentId ? { id: agentId, name: agentId, description: "" } : null
+          }
+          onBusyChange={busy}
+          onStarted={started}
+        />
+      </QueryClientProvider>
+    );
+  }
+  const rendered = render(view(null));
+  fireEvent.change(screen.getByLabelText("草稿"), {
+    target: { value: "普通任务草稿" },
+  });
+  rendered.rerender(view("mermaid-agent"));
+  expect(screen.getByLabelText("草稿")).toHaveProperty("value", "");
+  fireEvent.change(screen.getByLabelText("草稿"), {
+    target: { value: "绘制流程图" },
+  });
+  rendered.rerender(view("map-agent"));
+  expect(screen.getByLabelText("草稿")).toHaveProperty("value", "");
+  rendered.rerender(view(null));
+  expect(screen.getByLabelText("草稿")).toHaveProperty("value", "普通任务草稿");
+  rendered.rerender(view("mermaid-agent"));
+  expect(screen.getByLabelText("草稿")).toHaveProperty("value", "绘制流程图");
+  expect(createSender).toHaveBeenLastCalledWith(undefined, "mermaid-agent");
+  expect(send).not.toHaveBeenCalled();
+
+  send.mockResolvedValueOnce("mermaid-conversation");
+  fireEvent.click(screen.getByText("发送"));
+  await waitFor(() =>
+    expect(started).toHaveBeenCalledWith("mermaid-conversation"),
+  );
+  expect(send).toHaveBeenCalledOnce();
+  expect(send.mock.calls[0][0]).toBe("绘制流程图");
   query.clear();
 });

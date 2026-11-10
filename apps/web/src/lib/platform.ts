@@ -1,3 +1,4 @@
+import { fetchRequest } from "./request";
 import { expireToken, getToken } from "./session";
 export async function platformRequest<T>(
   path: string,
@@ -6,7 +7,7 @@ export async function platformRequest<T>(
   signal?: AbortSignal,
 ): Promise<T> {
   const token = getToken();
-  const response = await fetch(`/api${path}`, {
+  const response = await fetchRequest(`/api${path}`, {
     method,
     signal,
     credentials: "omit",

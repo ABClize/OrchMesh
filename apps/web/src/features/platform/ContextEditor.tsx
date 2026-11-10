@@ -33,12 +33,18 @@ export function ContextEditor({
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [savedRow, setSavedRow] = useState(row);
   const [title, setTitle] = useState(row?.title ?? "");
   const [content, setContent] = useState(row?.content ?? "");
   const dirty =
     open &&
-    (content !== (row?.content ?? "") ||
-      (kind === "knowledge" && title !== (row?.title ?? "")));
+    (content !== (savedRow?.content ?? "") ||
+      (kind === "knowledge" && title !== (savedRow?.title ?? "")));
+  if (row !== savedRow && !dirty && !busy) {
+    setSavedRow(row);
+    setTitle(row?.title ?? "");
+    setContent(row?.content ?? "");
+  }
   useUnsavedChanges(dirty);
   const close = () => {
     if (busy) return;
@@ -52,6 +58,7 @@ export function ContextEditor({
         size={row ? "sm" : "default"}
         onClick={() => {
           setError("");
+          setSavedRow(row);
           setTitle(row?.title ?? "");
           setContent(row?.content ?? "");
           setOpen(true);

@@ -7,12 +7,12 @@ import {
 } from "@/components/assistant-ui/elements/tool-group.aui";
 import type { ThreadGroupPart } from "@/components/assistant-ui/elements/thread.aui";
 
-/** The official Thread's DefaultToolGroup, with failed tools left visible. */
+/** Reveal errors and required actions until the user chooses a display state. */
 export function ChatToolGroup({
   group,
   children,
 }: PropsWithChildren<{ group: ThreadGroupPart }>) {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState<boolean>();
   const failed = useAuiState((state) =>
     group.indices.some((index) => {
       const part = state.message.content[index];
@@ -22,7 +22,7 @@ export function ChatToolGroup({
   return (
     <ToolGroupRoot
       variant="ghost"
-      open={open || group.counts.requiresAction > 0 || failed}
+      open={open ?? (group.counts.requiresAction > 0 || failed)}
       onOpenChange={setOpen}
     >
       <ToolGroupTrigger

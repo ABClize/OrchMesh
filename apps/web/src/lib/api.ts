@@ -1,8 +1,13 @@
 import createClient from "openapi-fetch";
 import type { paths } from "./api-schema";
+import { fetchRequest } from "./request";
 import { expireToken, getToken, setToken } from "./session";
 
-export const api = createClient<paths>({ baseUrl: "", credentials: "omit" });
+export const api = createClient<paths>({
+  baseUrl: "",
+  credentials: "omit",
+  fetch: fetchRequest,
+});
 api.use({
   onRequest({ request }) {
     const token = getToken();

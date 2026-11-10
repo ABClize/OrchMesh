@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { cleanup, render, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 
 import {
   AssistantRuntimeProvider,
@@ -154,6 +154,73 @@ describe.each(["history", "chat"] as const)("%s Markdown", (surface) => {
     );
     expect(container.textContent).toContain("你好");
   });
+
+  test("inline diagrams let wheel and pointer input pass through without an interactive viewport", async () => {
+    const { container, getByRole } = render(
+      content("```mermaid\nflowchart TD\n A[用户] --> B[OrchMesh]\n```"),
+    );
+    await waitFor(() =>
+      expect(container.querySelector("svg.pele-flowchart")).not.toBeNull(),
+    );
+    const image = getByRole("img", { name: "Mermaid 图表" });
+    const wheel = new WheelEvent("wheel", {
+      deltaY: -100,
+      bubbles: true,
+      cancelable: true,
+    });
+    image.dispatchEvent(wheel);
+    expect(wheel.defaultPrevented).toBe(false);
+    expect(container.querySelector('[role="application"]')).toBeNull();
+    expect(image.closest('[style*="touch-action: none"]')).toBeNull();
+    expect(getByRole("button", { name: "全屏查看" })).toBeTruthy();
+    expect(getByRole("button", { name: "下载图表" })).toBeTruthy();
+    expect(getByRole("button", { name: "复制代码" })).toBeTruthy();
+
+    const svg = container.querySelector("svg.pele-flowchart");
+    fireEvent.click(getByRole("button", { name: "全屏查看" }));
+    const dialog = getByRole("dialog", { name: "全屏查看" });
+    expect(dialog.querySelector("svg.pele-flowchart")).not.toBeNull();
+    // Opening fullscreen reuses the SVG without cloning any document IDs.
+    const ids = Array.from(
+      document.querySelectorAll("[id]"),
+      (node) => node.id,
+    );
+    expect(new Set(ids).size).toBe(ids.length);
+    fireEvent.click(getByRole("button", { name: "退出全屏" }));
+    expect(container.querySelector("svg.pele-flowchart")).toBe(svg);
+  });
+
+  test("diagram labels cannot introduce executable HTML or remote images", async () => {
+    const { container } = render(
+      content(
+        '```mermaid\nflowchart TD\n A["<img src=x onerror=alert(1)>"] --> B["<script>alert(1)</script>"]\n```',
+      ),
+    );
+    await waitFor(() =>
+      expect(container.querySelector("svg.pele-flowchart")).not.toBeNull(),
+    );
+    expect(
+      container.querySelector("script,img,image,foreignObject,a"),
+    ).toBeNull();
+  });
+});
+
+test("streaming waits for a complete diagram fence and preserves its SVG as later text grows", async () => {
+  const start = "```mermaid\nflowchart TD\n A[Start] --> B[End]";
+  const view = render(<LiveMarkdown text={start} running />);
+  expect(view.getByRole("status").textContent).toBe("图表生成中…");
+  expect(view.container.querySelector("svg.pele-flowchart")).toBeNull();
+  const closed = start + "\n```\n\n后续正文";
+  view.rerender(<LiveMarkdown text={closed} running />);
+  await waitFor(() =>
+    expect(view.container.querySelector("svg.pele-flowchart")).not.toBeNull(),
+  );
+  const svg = view.container.querySelector("svg.pele-flowchart");
+  view.rerender(<LiveMarkdown text={closed + "继续增长。"} running />);
+  await waitFor(() =>
+    expect(view.container.textContent).toContain("继续增长。"),
+  );
+  expect(view.container.querySelector("svg.pele-flowchart")).toBe(svg);
 });
 
 test("streamed blocks stay mounted while an unfinished tail grows and complete content is preserved", async () => {

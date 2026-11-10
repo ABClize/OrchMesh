@@ -320,6 +320,7 @@ function DraftEditor({
       path: chosen,
       content: original,
       original,
+      newFile: false,
       version: source.version,
       observedVersion: source.version,
     };
@@ -327,8 +328,7 @@ function DraftEditor({
   const [editor, setEditor] = useState(() => initial(item));
   const [newPath, setNewPath] = useState("");
   const [viewing, setViewing] = useState<string | null>(null);
-  const dirty =
-    editor.content !== editor.original || !(editor.path in item.files);
+  const dirty = editor.content !== editor.original || editor.newFile;
   if (item.version !== editor.observedVersion) {
     setEditor(
       dirty
@@ -344,6 +344,7 @@ function DraftEditor({
       path,
       content: text,
       original: text,
+      newFile: !(path in source.files),
       version: source.version,
       observedVersion: source.version,
     });

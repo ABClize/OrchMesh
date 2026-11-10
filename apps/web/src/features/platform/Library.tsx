@@ -21,7 +21,7 @@ import {
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { AgentEditor } from "./AgentEditor";
 import { AgentComments } from "./AgentComments";
-import { useCatalogAction, type Agent } from "./catalog";
+import { useCatalogAction, type Agent, type AgentChatTarget } from "./catalog";
 const AgentTrial = lazy(() =>
   import("./AgentTrial").then((m) => ({ default: m.AgentTrial })),
 );
@@ -31,7 +31,7 @@ export function Library({
   ownerId,
   onUnauthorized,
 }: {
-  onStart: (agent: string) => Promise<void>;
+  onStart: (agent: AgentChatTarget) => Promise<void>;
   initialDraftId?: string | null;
   ownerId: string;
   onUnauthorized: () => void;
@@ -221,7 +221,16 @@ export function Library({
                                         conversationId: conversation.id,
                                       });
                                     })
-                                  : onStart(agent.id),
+                                  : (async () => {
+                                      const published = market.data?.find(
+                                        (item) => item.id === agent.id,
+                                      );
+                                      if (!published)
+                                        throw new Error(
+                                          "无法读取已发布的智能体，请刷新列表后重试。",
+                                        );
+                                      await onStart(published);
+                                    })(),
                               )
                             }
                             onEdit={() => {

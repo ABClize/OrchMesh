@@ -93,8 +93,8 @@ test("draft trial stays in the library and returning preserves the tab and searc
   expect(screen.getByRole("textbox", { name: "搜索智能体" })).toHaveValue(
     "调研",
   );
-  fireEvent.click(screen.getByRole("button", { name: "使用已发布版本" }));
-  await waitFor(() => expect(onStart).toHaveBeenCalledWith(agent.id));
+  fireEvent.click(screen.getByRole("button", { name: "开始对话" }));
+  await waitFor(() => expect(onStart).toHaveBeenCalledWith(agent));
 });
 
 test("failed restart keeps the existing trial and allows an explicit retry", async () => {

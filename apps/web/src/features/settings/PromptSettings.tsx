@@ -40,11 +40,18 @@ const fields = [
 function PromptForm({ catalog }: { catalog: Catalog }) {
   const query = useQueryClient();
   const [selected, setSelected] = useState<string>("assistant");
+  const [savedCatalog, setSavedCatalog] = useState(catalog);
   const [values, setValues] = useState(catalog.prompts);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
-  const dirty = fields.some(({ key }) => values[key] !== catalog.prompts[key]);
+  const dirty = fields.some(
+    ({ key }) => values[key] !== savedCatalog.prompts[key],
+  );
+  if (catalog !== savedCatalog && !dirty && !busy) {
+    setSavedCatalog(catalog);
+    setValues(catalog.prompts);
+  }
   useUnsavedChanges(dirty);
   return (
     <form
@@ -58,8 +65,10 @@ function PromptForm({ catalog }: { catalog: Catalog }) {
           const saved = await platformRequest<Catalog>(
             "/settings/prompts",
             "PUT",
-            { prompts: values, revision: catalog.revision },
+            { prompts: values, revision: savedCatalog.revision },
           );
+          setSavedCatalog(saved);
+          setValues(saved.prompts);
           query.setQueryData(["prompt-settings"], saved);
           setNotice("已保存。新任务将使用这些提示词，已发起的任务保持不变。");
         } catch (cause) {
@@ -89,7 +98,7 @@ function PromptForm({ catalog }: { catalog: Catalog }) {
           {fields.map((f) => (
             <NativeSelectOption key={f.key} value={f.key}>
               {f.name}
-              {values[f.key] !== catalog.prompts[f.key] ? " · 未保存" : ""}
+              {values[f.key] !== savedCatalog.prompts[f.key] ? " · 未保存" : ""}
             </NativeSelectOption>
           ))}
         </NativeSelect>
@@ -152,6 +161,7 @@ function PromptForm({ catalog }: { catalog: Catalog }) {
             variant="ghost"
             disabled={busy || !dirty}
             onClick={() => {
+              setSavedCatalog(catalog);
               setValues(catalog.prompts);
               setError("");
               setNotice("");
