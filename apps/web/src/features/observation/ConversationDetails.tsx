@@ -173,12 +173,13 @@ export function ConversationDetails({
                       </p>
                     )}
                     <RequestProcess
-                      key={`process-${call.id}`}
+                      key={`process-${call.root_id}`}
                       call={call}
                       calls={scoped.calls}
                       history={history}
                       selectedRecordId={details.selectedRecordId}
                       onSelectRecord={details.selectRecord}
+                      onJump={(id) => details.jumpToRecord(call.id, id)}
                       onSelectTask={(id) => details.chooseTask(id, true)}
                       navigationVersion={details.navigationVersion}
                     />

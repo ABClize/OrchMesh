@@ -5,7 +5,19 @@ import { spawn } from "node:child_process";
 import { createRequire } from "node:module";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-const [runtime, root, scenario, window] = process.argv.slice(2);
+const [runtime, root, scenario, window, baseline] = process.argv.slice(2);
+if (window === "--seed-from" || baseline !== undefined) {
+  assert.equal(window, "--seed-from");
+  assert.ok(baseline);
+}
+// Only the interrupted writer uses the old checkout. The reader always runs
+// this checkout's worker functions and assertions.
+const writer = baseline
+  ? [
+      `${baseline}/apps/server/tests/fixtures/native_session_probe.mjs`,
+      `${baseline}/apps/runtime`,
+    ]
+  : [fileURLToPath(import.meta.url), runtime];
 const require = createRequire(`${runtime}/package.json`);
 const load = (name) => import(pathToFileURL(require.resolve(name)));
 const { Context } = await load("@deepseek-ai/cordis");
@@ -15,12 +27,10 @@ const {
   MessageId,
   freezeMessage,
 } = await load("@deepseek-ai/dsh-llm");
-const { default: Sessions } = await load("@deepseek-ai/dsh-session");
-const { default: Projection } = await load(
-  "@deepseek-ai/dsh-session-projection",
+const { mountRuntimeCore } = await import(
+  pathToFileURL(`${runtime}/runtime-core.mjs`)
 );
-const { default: Prompt } = await load("@deepseek-ai/dsh-system-prompt");
-const { default: Tools, defineTool } = await load("@deepseek-ai/dsh-tools");
+const { defineTool } = await load("@deepseek-ai/dsh-tools");
 const { default: Agents } = await load("@deepseek-ai/dsh-agent");
 const Jsonl = await load("@deepseek-ai/dsh-session-persistence-jsonl");
 const { default: Loop } = await load("@deepseek-ai/dsh-agent-loop");
@@ -202,10 +212,11 @@ class Model extends LlmAdapter {
 async function composition(config, model) {
   const ctx = new Context();
   try {
-    for (const plugin of [Llm, Sessions, Projection, Prompt, Tools, Agents])
-      await ctx.plugin(plugin);
+    await ctx.plugin(Llm);
+    await mountRuntimeCore(ctx);
+    await ctx.plugin(Agents);
     await ctx.plugin(Jsonl, { root, compression: "none" });
-    await ctx.plugin(Loop, { agents: [] });
+    await ctx.plugin(Loop);
     await ctx.plugin(Checkpoint);
     let policy;
     if (config.questionPolicyTest) {
@@ -444,8 +455,7 @@ async function crashWindow() {
   const child = spawn(
     process.execPath,
     [
-      fileURLToPath(import.meta.url),
-      runtime,
+      ...writer,
       root,
       "seed-window",
       scenario === "predecessor-inbox" ? "queued-gap" : scenario,
@@ -849,7 +859,7 @@ async function questionPolicy() {
 async function questionPolicyRecovery() {
   const child = spawn(
     process.execPath,
-    [fileURLToPath(import.meta.url), runtime, root, "question-policy-seed"],
+    [...writer, root, "question-policy-seed"],
     { stdio: ["ignore", "pipe", "pipe"] },
   );
   const output = await new Promise((resolve, reject) => {
@@ -939,11 +949,27 @@ async function nativeFork() {
   assert.ok(!JSON.stringify(forkLog).includes("USER_INPUT:source-followup"));
 }
 
+async function upgradedHistory() {
+  const old = await events();
+  const model = new Model();
+  const next = await run(configuration("after-upgrade"), model);
+  assert.equal(next.result.reason, "completed");
+  assert.equal(model.requests.length, 1);
+  assertNativeHistory(model.requests[0]);
+  assert.equal(
+    model.requests[0].filter((m) => m.id === inputId("second")).length,
+    1,
+  );
+  assert.ok(next.result.startSeq >= old.length);
+  assert.deepEqual((await events()).slice(0, old.length), old);
+}
+
 if (scenario === "seed-window") await seedWindow();
 else {
   let metadata = {};
   if (scenario.endsWith("-gap") || scenario === "predecessor-inbox")
     await crashWindow();
+  else if (scenario === "upgraded-history") await upgradedHistory();
   else if (scenario === "child-isolation") await childIsolation();
   else if (scenario === "native-fork") await nativeFork();
   else if (scenario === "dependency-continuation")

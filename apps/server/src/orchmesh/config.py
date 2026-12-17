@@ -111,7 +111,7 @@ class Settings(BaseSettings):
     )
     db_password: SecretStr = SecretStr("")
     db_port: int = 5433
-    dsh_image: str = "orchmesh-sandbox:0.2.1-rc.3"
+    dsh_image: str = "orchmesh-sandbox:0.3.0-rc.3"
     runtime_dir: Path = ROOT / "apps/runtime"
     sandbox_idle_seconds: int = Field(default=300, ge=1)
     max_active_runs: int = Field(default=4, ge=1)

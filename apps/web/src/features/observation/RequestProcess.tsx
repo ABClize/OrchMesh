@@ -18,6 +18,7 @@ import {
 import { visibleSessionRecords } from "./trajectoryPresentation";
 import { SessionTrajectory } from "./SessionTrajectory";
 import { SessionRecordDetail } from "./SessionRecordDetail";
+import { TaskTimeline } from "./TaskTimeline";
 import { SessionContext } from "./SessionContext";
 import type { useSessionTrace } from "./useSessionTrace";
 
@@ -28,6 +29,7 @@ export function RequestProcess({
   selectedRecordId,
   onSelectRecord,
   onSelectTask,
+  onJump,
   navigationVersion = 0,
 }: {
   call: Call;
@@ -36,6 +38,7 @@ export function RequestProcess({
   selectedRecordId?: string;
   onSelectRecord: (id: string | null) => void;
   onSelectTask: (id: string) => void;
+  onJump: (id: string) => void;
   navigationVersion?: number;
 }) {
   const session = history.taskId === call.id ? history.data : null;
@@ -80,6 +83,14 @@ export function RequestProcess({
   );
   return (
     <div className="request-process">
+      <TaskTimeline
+        call={call}
+        calls={calls}
+        records={records}
+        hasMore={history.hasMore}
+        onSelectTask={onSelectTask}
+        onJump={onJump}
+      />
       {history.error && (
         <Alert variant="destructive">
           <AlertDescription>{history.error}</AlertDescription>
@@ -94,6 +105,7 @@ export function RequestProcess({
         <>
           {hasPrior && (
             <SessionContext
+              key={call.id}
               history={history}
               records={contextRecords}
               selectedId={selectedContext ? selectedRecordId! : null}
@@ -105,6 +117,7 @@ export function RequestProcess({
           <section aria-label="当前请求的执行记录">
             {visibleSessionRecords(records, selectedRecordId ?? null).length ? (
               <SessionTrajectory
+                key={call.id}
                 records={records}
                 selectedId={selectedContext ? null : (selectedRecordId ?? null)}
                 hasMore={history.hasMore}

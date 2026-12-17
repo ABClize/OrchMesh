@@ -1,8 +1,9 @@
 // Local acceptance service using the official MCP server and HTTP transport.
+import { appendFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { pathToFileURL } from "node:url";
-const [runtime, requestedPort = "0"] = process.argv.slice(2);
+const [runtime, requestedPort = "0", journal] = process.argv.slice(2);
 const require = createRequire(`${runtime}/package.json`);
 const load = name => import(pathToFileURL(require.resolve(name)));
 const { McpServer } = await load("@modelcontextprotocol/server");
@@ -19,6 +20,7 @@ const sseSessions = new Map();
 function register(server) {
   server.registerTool("get_marker", { description:"Return the server's MCP_AUTOLOAD_OK marker for the labeled OrchMesh acceptance request.", inputSchema:z.object({}) }, async () => {
     calls++;
+    if (journal) appendFileSync(journal, "effect\n", { flush: true });
     return {content:[{type:"text",text:`MCP_AUTOLOAD_OK calls=${calls}`} ]};
   });
 }

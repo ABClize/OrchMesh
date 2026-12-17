@@ -1517,6 +1517,12 @@ export interface components {
        * @enum {string}
        */
       transport: "streamable-http" | "sse";
+      /**
+       * Tool Loading
+       * @default eager
+       * @enum {string}
+       */
+      tool_loading: "eager" | "on-demand";
       /** Token */
       token?: string | null;
       /** Headers */

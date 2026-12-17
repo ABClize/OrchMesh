@@ -639,3 +639,39 @@
     padding: 12px;
   }
 }
+
+.task-milestones {
+  margin-inline-start: 12px;
+  font-size: 12px;
+  color: var(--muted-foreground);
+}
+.task-milestones > li {
+  position: relative;
+  padding-inline-start: 8px;
+}
+.task-milestones > li::before {
+  content: "";
+  position: absolute;
+  inset-inline-start: 0;
+  top: calc(50% - 3px);
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--border);
+}
+.task-milestones > li[data-error="true"]::before {
+  background: var(--ob-danger);
+}
+.task-milestones > li[data-error="true"] button {
+  color: var(--ob-danger);
+}
+.task-milestones > li:not(:has(button)) {
+  display: flex;
+  align-items: center;
+  min-height: 28px;
+  padding-inline-start: 17px;
+  gap: 6px;
+}
+.task-milestones button {
+  color: var(--foreground);
+}

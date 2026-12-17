@@ -1,15 +1,17 @@
+import { mountRuntimeCore } from "./runtime-core.mjs";
 import { readFileSync } from "node:fs";
 import { Context } from "@deepseek-ai/cordis";
-import Prompt from "@deepseek-ai/dsh-system-prompt";
-import Tools from "@deepseek-ai/dsh-tools";
 import { mountMcp } from "./task-mcp.mjs";
 
 const ctx = new Context();
 try {
-  await ctx.plugin(Prompt).await();
-  await ctx.plugin(Tools).await();
-  await mountMcp(ctx, [JSON.parse(readFileSync(0, "utf8"))], { strict: true });
-  const tools = ctx.tools.schemas().map(tool => ({ name: tool.name, description: tool.description ?? "" }));
+  await mountRuntimeCore(ctx);
+  // Discovery lists every remote tool even when workers start with only the loader.
+  const server = JSON.parse(readFileSync(0, "utf8"));
+  await mountMcp(ctx, [{ ...server, toolLoading: "eager" }], { strict: true });
+  const tools = ctx.tools
+    .getAll()
+    .map((tool) => ({ name: tool.name, description: tool.description ?? "" }));
   process.stdout.write(JSON.stringify({ tools }));
 } catch {
   process.stderr.write("MCP connection or tool discovery failed");

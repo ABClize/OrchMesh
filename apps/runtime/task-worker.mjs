@@ -1,3 +1,5 @@
+import { mountRuntimeCore } from "./runtime-core.mjs";
+import * as DirectoryContext from "@deepseek-ai/dsh-working-directory-context";
 import { mountMcp } from "./task-mcp.mjs";
 import WorkingDirectory from "@deepseek-ai/dsh-working-directory";
 import Skills from "@deepseek-ai/dsh-skill";
@@ -8,10 +10,7 @@ import { installProxyFromEnvironment } from "@deepseek-ai/dsh-http-proxy";
 import { Context } from "@deepseek-ai/cordis";
 import Llm from "@deepseek-ai/dsh-llm";
 import * as PiAI from "@deepseek-ai/dsh-llm-pi-ai";
-import Sessions from "@deepseek-ai/dsh-session";
-import Projection from "@deepseek-ai/dsh-session-projection";
-import Prompt from "@deepseek-ai/dsh-system-prompt";
-import Tools, { defineTool } from "@deepseek-ai/dsh-tools";
+import { defineTool } from "@deepseek-ai/dsh-tools";
 import Agents, { installModelSelection } from "@deepseek-ai/dsh-agent";
 import * as Jsonl from "@deepseek-ai/dsh-session-persistence-jsonl";
 import Loop from "@deepseek-ai/dsh-agent-loop";
@@ -107,14 +106,14 @@ try {
         );
     },
   };
-  for (const p of [Llm, Sessions, Projection]) await ctx.plugin(p);
-  await ctx.plugin(Prompt, { includeHarnessIdentity: false });
-  for (const p of [Tools, Agents]) await ctx.plugin(p);
+  await ctx.plugin(Llm);
+  await mountRuntimeCore(ctx);
+  await ctx.plugin(Agents);
   await ctx.plugin(Jsonl, {
     root: config.persistenceRoot ?? config.root + "/sessions",
     compression: "none",
   });
-  await ctx.plugin(Loop, { agents: [] });
+  await ctx.plugin(Loop);
   await ctx.plugin(Checkpoint);
   await ctx.plugin(Skills);
   for (const skill of config.skills ?? []) {
@@ -122,6 +121,7 @@ try {
     ctx.skills.register({ ...definition, source: "orchmesh-bound" });
   }
   await ctx.plugin(WorkingDirectory, { defaultDirectory: "/workspace" });
+  await ctx.plugin(DirectoryContext);
   await ctx.plugin(ToolSkill);
   await mountMcp(ctx, config.mcps);
   await ctx.plugin(Retry);

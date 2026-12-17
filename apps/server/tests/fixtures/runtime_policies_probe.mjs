@@ -7,6 +7,9 @@ const require = createRequire(`${runtime}/package.json`);
 const load = (name) =>
   import(pathToFileURL(require.resolve(`@deepseek-ai/${name}`)));
 const { Context } = await load("cordis");
+const { mountRuntimeCore } = await import(
+  pathToFileURL(`${runtime}/runtime-core.mjs`)
+);
 const { LlmAdapter, createUserMessage } = await load("dsh-llm");
 const { mountTaskPolicies, installTaskToolBudgets } = await import(
   pathToFileURL(`${runtime}/task-policies.mjs`)
@@ -82,20 +85,14 @@ async function composition(sessionId = "policy-session", fork) {
       process.stderr.write(JSON.stringify(message.args) + "\n");
     },
   });
-  for (const name of [
-    "dsh-llm",
-    "dsh-session",
-    "dsh-session-projection",
-    "dsh-system-prompt",
-    "dsh-tools",
-    "dsh-agent",
-  ])
-    await ctx.plugin((await load(name)).default);
+  await ctx.plugin((await load("dsh-llm")).default);
+  await mountRuntimeCore(ctx);
+  await ctx.plugin((await load("dsh-agent")).default);
   await ctx.plugin(await load("dsh-session-persistence-jsonl"), {
     root: root + "/sessions",
     compression: "none",
   });
-  await ctx.plugin((await load("dsh-agent-loop")).default, { agents: [] });
+  await ctx.plugin((await load("dsh-agent-loop")).default);
   await ctx.plugin(await load("dsh-session-checkpoint-policy"));
   const model = new Model();
   ctx.llm.registerAdapter(["probe"], model);
@@ -127,14 +124,21 @@ async function composition(sessionId = "policy-session", fork) {
 
 const first = await composition();
 const { ctx, agent, model, output } = first;
-const invoke = (name, args) =>
-  ctx.tools.execute({
-    name,
-    arguments: args,
-    callId: `probe-${Math.random()}`,
+const invoke = async (name, args) => {
+  const batch = await ctx.tools.execute({
+    calls: [
+      {
+        type: "tool-call",
+        id: `probe-${Math.random()}`,
+        name,
+        arguments: JSON.stringify(args),
+      },
+    ],
     agent,
     signal: new AbortController().signal,
   });
+  return batch.results[0].result;
+};
 const send = async (text) => {
   agent.followup(
     createUserMessage({

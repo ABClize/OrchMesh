@@ -21,8 +21,9 @@ from orchmesh.storage import Task
 FIXTURES = Path(__file__).parent / "fixtures"
 
 
+@pytest.mark.parametrize("loading", ["eager", "on-demand"])
 async def test_published_agent_uses_shared_author_mcp_in_the_production_worker(
-    app, monkeypatch, mcp_service, tmp_path
+    app, monkeypatch, mcp_service, tmp_path, loading
 ):
     manager = configure(app, monkeypatch)
     author, caller = (
@@ -37,12 +38,22 @@ async def test_published_agent_uses_shared_author_mcp_in_the_production_worker(
                 "/api/mcp",
                 json={
                     "name": "shared",
+                    "tool_loading": loading,
                     "url": mcp_service.replace("/mcp", "/auth"),
                     "token": "local-mcp-acceptance-token",
                     "headers": {"X-Acceptance-Key": "header-proof"},
                 },
             )
         ).json()
+        assert shared["tool_loading"] == loading
+        probe = (
+            await author.post(
+                f"/api/mcp/{shared['id']}/probe", json={"id": shared["id"]}
+            )
+        ).json()
+        assert [entry["name"] for entry in probe["tools"]] == [
+            "mcp__shared__get_marker"
+        ]
         await connection_for_unselected(author, "unselected")
         await connection_for_unselected(caller, "shared")
         agent = (
@@ -92,7 +103,12 @@ async def test_published_agent_uses_shared_author_mcp_in_the_production_worker(
             if message["role"] == "tool"
         )
         assert "unknown tool" in main_result["content"]
-        async with model_server("mcp__shared__get_marker") as (url, requests):
+        target = "mcp__shared__get_marker"
+        loader = "mcp__shared__load_tools"
+        actions = [(target, {})]
+        if loading == "on-demand":
+            actions.insert(0, (loader, {"tools": ["get_marker"]}))
+        async with model_server(sequence=actions) as (url, requests):
             packets = await worker_probe(
                 tmp_path / "child",
                 url,
@@ -103,10 +119,37 @@ async def test_published_agent_uses_shared_author_mcp_in_the_production_worker(
                 },
                 mcps=configs,
             )
-        result = next(
-            message for message in requests[1]["messages"] if message["role"] == "tool"
-        )
-        assert "MCP_AUTOLOAD_OK" in result["content"]
+        names = [
+            {
+                t["function"]["name"]
+                for t in req["tools"]
+                if t["function"]["name"].startswith("mcp__")
+            }
+            for req in requests
+        ]
+        assert len(names) == len(actions) + 1
+        assert names[0] == ({loader} if loading == "on-demand" else {target})
+        assert target in names[-1]
+        assert "MCP_AUTOLOAD_OK" in requests[-1]["messages"][-1]["content"]
+        if loading == "on-demand":
+            assert "get_marker" in requests[0]["messages"][0]["content"]
+            async with model_server(None) as (url, fresh):
+                await worker_probe(
+                    tmp_path / "child",
+                    url,
+                    {
+                        "name": "unused_platform_tool",
+                        "description": "Not called",
+                        "parameters": {},
+                    },
+                    mcps=configs,
+                    task_id="fresh-worker",
+                )
+            assert {
+                t["function"]["name"]
+                for t in fresh[0]["tools"]
+                if t["function"]["name"].startswith("mcp__")
+            } == {loader}
         assert "local-mcp-acceptance-token" not in json.dumps(requests)
         assert any(
             packet["type"] == "result" and packet["phase"] == "completed"
@@ -126,6 +169,10 @@ async def test_published_agent_uses_shared_author_mcp_in_the_production_worker(
                 mcps=main_configs,
                 task_id="after-mcp-disabled",
             )
+        assert (
+            "On-demand tools from MCP server shared"
+            not in resumed_requests[0]["messages"][0]["content"]
+        )
         assert any(
             message["role"] == "tool" and "MCP_AUTOLOAD_OK" in message["content"]
             for message in resumed_requests[0]["messages"]
@@ -258,3 +305,29 @@ async def test_real_http_probe_authentication_and_credential_isolation(
             assert stats["sessions"] == 0
             if transport == "sse":
                 assert stats["sseGet"] > 0 and stats["ssePost"] > 0
+
+
+async def test_tool_loading_is_per_connection_and_sse_is_eager(app):
+    client = await authenticated(app)
+    async with aclosing(client):
+        body = {"url": "https://example.com/mcp"}
+        default = (await client.post("/api/mcp", json=body)).json()
+        assert default["tool_loading"] == "eager"
+        path = "/api/mcp/" + default["id"]
+        demand = {**body, "tool_loading": "on-demand"}
+        assert (await client.put(path, json=demand)).json()[
+            "tool_loading"
+        ] == "on-demand"
+        # An older editor omits both fields when rotating credentials.
+        updated = await client.put(path, json={**body, "token": "private-test"})
+        assert updated.json()["tool_loading"] == "on-demand"
+        assert "private-test" not in updated.text
+        assert (
+            await client.put(path, json={**demand, "transport": "sse"})
+        ).status_code == 422
+        assert (
+            await client.put(path, json={**body, "tool_loading": "other"})
+        ).status_code == 422
+        sse = (await client.put(path, json={**body, "transport": "sse"})).json()
+        assert sse["tool_loading"] == "eager"
+        assert sse["has_credentials"]

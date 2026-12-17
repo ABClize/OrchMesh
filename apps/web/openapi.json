@@ -5684,6 +5684,15 @@
             "title": "Transport",
             "default": "streamable-http"
           },
+          "tool_loading": {
+            "type": "string",
+            "enum": [
+              "eager",
+              "on-demand"
+            ],
+            "title": "Tool Loading",
+            "default": "eager"
+          },
           "token": {
             "anyOf": [
               {

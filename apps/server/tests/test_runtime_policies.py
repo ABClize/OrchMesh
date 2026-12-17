@@ -1,6 +1,7 @@
 """Exercise the production worker and official policies with a local fake model."""
 
 import asyncio
+import hashlib
 import json
 import os
 import sys
@@ -17,7 +18,7 @@ from orchmesh.platform.sandbox import command
 
 
 @asynccontextmanager
-async def model_server(tool="probe_wait"):
+async def model_server(tool="probe_wait", *, sequence=None):
     requests = []
 
     async def serve(reader, writer):
@@ -30,21 +31,30 @@ async def model_server(tool="probe_wait"):
             )
             request = json.loads(await reader.readexactly(length))
             requests.append(request)
-            first = tool is not None and not any(
-                m["role"] == "tool" for m in request["messages"]
-            )
+            index = len(requests) - 1
+            if sequence is None:
+                call = tool is not None and not any(
+                    m["role"] == "tool" for m in request["messages"]
+                )
+                name, arguments = tool, {}
+            else:
+                call = index < len(sequence)
+                name, arguments = sequence[index] if call else (None, {})
             delta = (
                 {
                     "tool_calls": [
                         {
                             "index": 0,
-                            "id": "probe-call",
+                            "id": f"probe-call-{index}" if sequence else "probe-call",
                             "type": "function",
-                            "function": {"name": tool, "arguments": "{}"},
+                            "function": {
+                                "name": name,
+                                "arguments": json.dumps(arguments),
+                            },
                         }
                     ]
                 }
-                if first
+                if call
                 else {"content": "POLICY_OK"}
             )
             chunks = [
@@ -58,7 +68,7 @@ async def model_server(tool="probe_wait"):
                         {
                             "index": 0,
                             "delta": {},
-                            "finish_reason": "tool_calls" if first else "stop",
+                            "finish_reason": "tool_calls" if call else "stop",
                         }
                     ],
                 },
@@ -82,7 +92,14 @@ async def model_server(tool="probe_wait"):
 
 
 async def worker_probe(
-    root, url, spec, reply=None, model_capacity=None, mcps=None, task_id="policy-task"
+    root,
+    url,
+    spec,
+    reply=None,
+    model_capacity=None,
+    mcps=None,
+    task_id="policy-task",
+    prompt_parts=None,
 ):
     runtime = Settings(_env_file=None).runtime_dir
     environment = {
@@ -107,7 +124,7 @@ async def worker_probe(
         "root": str(root),
         "version": "policy-probe",
         "prompt": "Run the probe",
-        "promptParts": [],
+        "promptParts": prompt_parts or [],
         "skills": [],
         "mcps": mcps or [],
         "tools": [spec],
@@ -148,6 +165,30 @@ async def worker_probe(
         if proc.returncode is None:
             proc.kill()
             await proc.wait()
+
+
+async def test_followup_refreshes_system_sections_and_removes_missing_sources(tmp_path):
+    stable = {"name": "orchmesh-platform", "text": "PLATFORM_{{literal}}"}
+    optional = {"name": "orchmesh-memory", "text": "PRIVATE_OLD_MEMORY"}
+    spec = {"name": "probe_wait", "description": "Probe", "parameters": {}}
+    async with model_server(None) as (url, requests):
+        for index, parts in enumerate(([stable, optional], [stable], [stable])):
+            packets = await worker_probe(
+                tmp_path, url, spec, task_id=f"prompt-{index}", prompt_parts=parts
+            )
+            assert packets[-1]["phase"] == "completed"
+            messages = requests[index]["messages"]
+            assert messages[0]["role"] == "system"
+            assert stable["text"] in str(messages[0]["content"])
+            assert str(messages).count(stable["text"]) == 1
+            assert (optional["text"] in str(messages)) == (index == 0)
+            # Plain chat has no filesystem provider or active working directory.
+            assert "Current working directory" not in str(messages)
+            assert len([m for m in messages if m["role"] == "assistant"]) == index
+            if index == 2:
+                assert not any(
+                    e["type"] == "system/message" for e in packets[-1]["events"]
+                )
 
 
 async def test_worker_enforces_declared_tool_deadline_and_propagates_cancel(tmp_path):
@@ -463,3 +504,66 @@ async def test_external_deadline_kills_a_blocked_node_loop(app, tmp_path, monkey
     await inspect.unwrap(engine_module.mark_failed)(task_id, timed_out=True)
     assert released == [task_id]
     assert task_id not in manager.live
+
+
+@pytest.mark.parametrize(
+    "case", ["legacy", "changed", "current", "label", "workspace", "readonly"]
+)
+async def test_recovery_rebinds_only_owned_task_with_stale_helper(
+    tmp_path, monkeypatch, case
+):
+    from orchmesh.platform import sandbox
+
+    modules = tmp_path / "runtime/node_modules"
+    helper = modules / "@deepseek-ai/dsh-ssh/lib/helper.js"
+    helper.parent.mkdir(parents=True)
+    helper.write_text("current helper")
+    boxes = sandbox.Sandboxes(
+        Settings(_env_file=None, data_dir=tmp_path, runtime_dir=modules.parent)
+    )
+    task = Mock(id="sample", parent_id="root")
+    work = boxes.workspace(task)
+    work.mkdir(parents=True)
+    (work / "keep.txt").write_text("durable")
+    calls = []
+
+    async def fake(*args, **kwargs):
+        calls.append(args)
+        if args[:2] == ("docker", "ps"):
+            return boxes.name(task.id)
+        if args[:2] == ("docker", "inspect"):
+            labels = {
+                "orchmesh.task": "false" if case == "label" else "true",
+                "orchmesh.workspace": hashlib.sha256(str(work).encode()).hexdigest(),
+            }
+            if case == "current":
+                labels["orchmesh.helper"] = hashlib.sha256(
+                    helper.read_bytes()
+                ).hexdigest()
+            elif case == "changed":
+                labels["orchmesh.helper"] = "old"
+            mount = {
+                "Destination": "/workspace",
+                "Type": "bind",
+                "Source": str(tmp_path if case == "workspace" else work),
+                "RW": case != "readonly",
+            }
+            return json.dumps(["owned-id", labels, [mount]])
+        return ""
+
+    monkeypatch.setattr(sandbox, "command", fake)
+    if case in ("label", "workspace", "readonly"):
+        with pytest.raises(RuntimeError, match="owner"):
+            await boxes.start(task)
+        assert not any(c[1] in ("rm", "start", "run") for c in calls)
+        return
+    remote, _ = await boxes.start(task)
+    assert (work / "keep.txt").read_text() == "durable"
+    if case == "current":
+        assert ("docker", "start", "owned-id") in calls
+        assert not any(c[1] in ("rm", "run") for c in calls)
+    else:
+        assert ("docker", "rm", "-f", "owned-id") in calls
+        run = next(c for c in calls if c[:2] == ("docker", "run"))
+        assert "orchmesh.helper=" + remote["hash"] in run
+        assert f"type=bind,src={work},dst=/workspace" in run

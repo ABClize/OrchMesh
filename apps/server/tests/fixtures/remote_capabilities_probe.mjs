@@ -48,6 +48,7 @@ for (const execution of [undefined, false, true]) {
   assert.deepEqual(options.get(ToolFs), {
     write: execution === true,
     edit: execution === true,
+    applyPatch: false,
   });
   if (!execution)
     assert.deepEqual(

@@ -53,6 +53,7 @@ export type McpServer = {
   name: string;
   url: string;
   transport: "streamable-http" | "sse";
+  tool_loading: "eager" | "on-demand";
   enabled: boolean;
   has_credentials: boolean;
   probe: {
@@ -66,6 +67,7 @@ type Editor = {
   name: string;
   url: string;
   transport: McpServer["transport"];
+  loading: McpServer["tool_loading"];
   token: string;
   headers: string;
   clear: boolean;
@@ -77,6 +79,7 @@ function form(item?: McpServer): Editor {
     name: item?.name ?? "",
     url: item?.url ?? "",
     transport: item?.transport ?? "streamable-http",
+    loading: item?.tool_loading ?? "eager",
     token: "",
     headers: "",
     clear: false,
@@ -171,6 +174,9 @@ export function McpLibrary() {
                       <Badge variant="secondary">
                         {item.transport === "sse" ? "SSE" : "Streamable HTTP"}
                       </Badge>
+                      {item.tool_loading === "on-demand" && (
+                        <Badge variant="outline">按需加载</Badge>
+                      )}
                     </CardTitle>
                     <Field
                       orientation="horizontal"
@@ -207,6 +213,17 @@ export function McpLibrary() {
                         : item.probe.error}
                     </p>
                   )}
+                  {item.tool_loading === "on-demand" &&
+                    item.probe?.tools.some(
+                      (tool) => tool.name === `mcp__${item.name}__load_tools`,
+                    ) && (
+                      <Alert>
+                        <AlertDescription>
+                          服务中的 load_tools
+                          与加载器同名。请改用全部加载才能调用该工具。
+                        </AlertDescription>
+                      </Alert>
+                    )}
                   <div className="flex flex-wrap gap-2">
                     <Button
                       variant="outline"
@@ -282,6 +299,9 @@ export function McpLibrary() {
                     const payload = {
                       url: editor.url,
                       transport: editor.transport,
+                      ...(editor.transport === "streamable-http"
+                        ? { tool_loading: editor.loading }
+                        : {}),
                       ...(editor.name ? { name: editor.name } : {}),
                       ...(editor.token ? { token: editor.token } : {}),
                       ...(headers ? { headers } : {}),
@@ -346,6 +366,37 @@ export function McpLibrary() {
                       <ToggleGroupItem value="sse">SSE</ToggleGroupItem>
                     </ToggleGroup>
                   </Field>
+                  {editor.transport === "streamable-http" && (
+                    <Field>
+                      <FieldTitle id="mcp-loading-label">
+                        工具加载方式
+                      </FieldTitle>
+                      <ToggleGroup
+                        type="single"
+                        variant="outline"
+                        aria-labelledby="mcp-loading-label"
+                        aria-describedby="mcp-loading-hint"
+                        disabled={busy}
+                        value={editor.loading}
+                        onValueChange={(value) => {
+                          if (value === "eager" || value === "on-demand")
+                            setEditor({ ...editor, loading: value });
+                        }}
+                      >
+                        <ToggleGroupItem value="eager">
+                          全部加载
+                        </ToggleGroupItem>
+                        <ToggleGroupItem value="on-demand">
+                          按需加载
+                        </ToggleGroupItem>
+                      </ToggleGroup>
+                      <FieldDescription id="mcp-loading-hint">
+                        {editor.loading === "on-demand"
+                          ? "先提供工具目录，使用时再加载参数。适合工具较多的服务，可能增加一次模型调用。"
+                          : "直接提供全部工具和参数，适合工具较少的服务。"}
+                      </FieldDescription>
+                    </Field>
+                  )}
                   <Field>
                     <FieldLabel htmlFor="mcp-url">服务地址</FieldLabel>
                     <Input

@@ -1,12 +1,12 @@
 # 开发工具链与项目 Skills
 
-更新：2026-10-26。应用、迁移、管理 CLI 和业务测试均已实现。日常运行以 [README](../../README.md) 和 Makefile 为入口；本文说明工具边界。
+更新：2026-12-17。应用、迁移、管理 CLI 和业务测试均已实现。日常运行以 [README](../../README.md) 和 Makefile 为入口；本文说明工具边界。
 
 ## 依赖与版本
 
-Python 使用 3.12，前端及 DSH 镜像使用 Node 24。后端依赖声明在 `apps/server/pyproject.toml`，解析结果在 `uv.lock`；前端声明在 `package.json`，解析结果在 `package-lock.json`。声明可能使用兼容范围，锁文件才是复现依据。
+Python 使用 3.12，前端、运行时和沙盒使用 Node 24.24.0，见 `.node-version`。后端依赖声明在 `apps/server/pyproject.toml`，解析结果在 `uv.lock`；前端声明在 `package.json`，解析结果在 `package-lock.json`。声明可能使用兼容范围，锁文件才是复现依据。
 
-[toolchain-versions.json](toolchain-versions.json) 是本次从锁文件及本机运行时生成的直接依赖快照，不是上游 latest 清单。安装使用 `uv sync --locked` 和 `npm ci`；升级后重新锁定并验证，不用 force 或 legacy-peer-deps 跳过约束。
+[toolchain-versions.json](toolchain-versions.json) 是 2026-10-26 的历史快照，不是上游 latest 清单。安装使用 `uv sync --locked` 和 `npm ci`；升级后重新锁定并验证，不用 force 或 legacy-peer-deps 跳过约束。
 
 - 已移除 FastAPI Users、其数据库适配器和 starlette-csrf，认证直接使用 PyJWT、pwdlib。
 - SQLAlchemy 保留现有 2.0 系列；原认证适配器约束已不存在，当前没有为追求版本数字而升级 ORM。
@@ -17,11 +17,11 @@ Python 使用 3.12，前端及 DSH 镜像使用 Node 24。后端依赖声明在 
 
 `make setup` 准备依赖和镜像，`make dev` 启动双进程热更新，`make run` 构建并以单 Web 服务运行。两个启动入口均执行 Alembic；FastAPI entrypoint 已在 pyproject 中配置。`orchmesh` 管理 CLI 使用 Python argparse，提供账号、模型配置、镜像和启动入口。
 
-`make check` 执行 Ruff lint/format、Pyright、ESLint、TypeScript、Prettier，以及只读的 API 类型同步检查。`make test` 构建前端并执行 pytest/Vitest；`ORCHMESH_TEST_DOCKER=1 make test` 加测真实 DSH 镜像与本地模拟模型。
+`make check` 执行 Ruff lint/format、Pyright、ESLint、TypeScript、Prettier，以及只读的 API 类型同步检查。`make test` 构建前端并执行 pytest/Vitest。真实容器与 SSH 执行需单独验证。
 
 更新 API 后运行 `./scripts/generate-api.sh`；`./scripts/check-api.sh` 在临时目录导出并比较 schema/types，不改写仓库文件，也不使用运行数据目录。
 
-GitHub Actions 配置位于 `.github/workflows/check.yml`，使用锁定依赖执行相同检查和默认测试，不读取个人 `.env`。本次 DSH 迁移仅完成本地验证，尚未提交至 GitHub。浏览器和真实模型验收按 [验收清单](browser-acceptance.md) 单独执行。
+GitHub Actions 配置位于 `.github/workflows/check.yml`，使用锁定依赖执行相同检查和默认测试，不读取个人 `.env`。浏览器和真实模型验收按 [验收清单](browser-acceptance.md) 单独执行。
 
 ## 官方组件 CLI
 
@@ -51,4 +51,6 @@ uv run --directory apps/server alembic --help
 
 ## DSH 迁移
 
-新引擎固定为 0.2.1-rc.3，运行时依赖锁在 apps/runtime/package-lock.json，通过 make setup 构建镜像。其他用户使用 orchmesh configure-model；原 configure-pi/pi-login 不再用于新引擎。旧 Pi 运行时已移除。见 [执行层说明](../architecture/dsh-runtime.md)。
+运行时锁定 DSH `0.3.0-rc.3`，依赖见 `apps/runtime/package-lock.json`。升级前停掉旧进程，备份数据库与会话目录，检查已有 `.env` 是否覆盖 `ORCHMESH_DSH_IMAGE`。默认镜像名为 `orchmesh-sandbox:0.3.0-rc.3`。运行 `make setup` 安装锁定依赖并重建镜像。版本差异和验证范围见[升级记录](../research/dsh-upgrade-20261217.md)。
+
+升级后运行 `make test-dsh-upgrade` 验证原生会话恢复，再运行 `make test-platform-recovery` 验证两次 PostgreSQL 与 API 异常退出后的 DBOS 接管。后者启动临时容器，要求本机已构建当前任务镜像。两项检查都要能读取 Git 基线提交。需要真实模型对照数据时单独运行 `make benchmark-mcp`，默认使用当前模型执行 24 个合成任务，产生实际模型用量。

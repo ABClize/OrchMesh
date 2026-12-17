@@ -112,7 +112,7 @@ function identifiedMessage(id, text, kind) {
   });
 }
 
-function questionsOf(ctx, agent, events) {
+function questionsOf(agent, events) {
   const calls = new Set();
   for (const event of events) {
     if (event.type === "tool/call" && event.data.name === "ask_user_question")
@@ -126,7 +126,7 @@ function questionsOf(ctx, agent, events) {
   // Questions are a Session projection. An unanswered question from an older
   // stopped Task remains history and cannot become the current Task's wait.
   return (
-    ctx.sessionProjections.stateOf(agent.session, "userQuestions")?.questions
+    agent.session.readonlyView().getState("userQuestions")?.value?.questions
       .active ?? []
   ).filter((question) => calls.has(question.callId));
 }
@@ -233,7 +233,7 @@ export async function driveTaskSession(ctx, agent, config, startSeq) {
     );
   const inputAdmitted = admitted(events, inputId) || legacyInput;
   const queued = queuedMessage(agent, events, inputId);
-  const questions = questionsOf(ctx, agent, events);
+  const questions = questionsOf(agent, events);
   const continued = questions.filter(
     (question) => question.state === "continued",
   );
@@ -323,7 +323,7 @@ export async function driveTaskSession(ctx, agent, config, startSeq) {
     startSeq,
     endSeqExclusive - startSeq,
   );
-  const finalQuestions = questionsOf(ctx, agent, ownEvents);
+  const finalQuestions = questionsOf(agent, ownEvents);
   const finalWait = questionWait(
     ownEvents,
     finalQuestions,

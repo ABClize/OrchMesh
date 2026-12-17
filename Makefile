@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := help
-.PHONY: help setup dev run check test
+.PHONY: help setup dev run check test test-dsh-upgrade test-platform-recovery benchmark-mcp
 
 help:
 	@printf '%s\n' \
@@ -7,6 +7,9 @@ help:
 	  'make dev    启动前后端热更新；Ctrl+C 一起停止' \
 	  'make run    构建页面并启动单服务；Ctrl+C 停止' \
 	  'make check  Lint 与类型检查' \
+	  'make test-dsh-upgrade  验证旧版 DSH 会话和中断恢复' \
+	  'make test-platform-recovery  临时 PostgreSQL、DBOS 与跨版本故障接管（需 Docker）' \
+	  'make benchmark-mcp  使用真实模型对照 MCP 加载方式（产生模型用量）' \
 	  'make test   构建并运行确定性测试（真实模型验收另见文档）' \
 	  '端口、初始账号和模型配置统一编辑根目录 .env。'
 
@@ -29,6 +32,8 @@ check:
 	node --check apps/runtime/model-route.mjs
 	node --check apps/runtime/model-probe.mjs
 	node --check apps/runtime/task-worker.mjs
+	node --check apps/runtime/runtime-core.mjs
+	node --check apps/runtime/task-prompt.mjs
 	node --check apps/runtime/task-policies.mjs
 	node --check apps/runtime/task-output.mjs
 	node --check apps/runtime/task-questions.mjs
@@ -56,3 +61,12 @@ test:
 	npm --prefix apps/web run build
 	uv run --directory apps/server pytest -q
 	npm --prefix apps/web test
+
+test-dsh-upgrade:
+	bash scripts/acceptance/dsh-upgrade.sh
+
+test-platform-recovery:
+	bash scripts/acceptance/dsh-upgrade.sh --platform
+
+benchmark-mcp:
+	uv run --directory apps/server --locked python ../../scripts/acceptance/mcp_benchmark.py

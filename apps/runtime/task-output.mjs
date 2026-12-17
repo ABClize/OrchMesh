@@ -6,7 +6,7 @@ import { relative, join } from "node:path";
 import LocalSpillStore from "@deepseek-ai/dsh-spill-local";
 import { SpillLocator } from "@deepseek-ai/dsh-spill";
 import * as SpillPolicy from "@deepseek-ai/dsh-spill-policy";
-import { appendPluginRecord } from "@deepseek-ai/dsh-session";
+import { appendPluginRecord } from "@deepseek-ai/dsh-session-store";
 import { defineTool } from "@deepseek-ai/dsh-tools";
 
 const RECORD = "plugin:orchmesh/tool-output";

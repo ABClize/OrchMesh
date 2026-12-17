@@ -29,6 +29,7 @@ class McpWrite(BaseModel):
     name: str | None = Field(default=None, pattern=r"^[a-z][a-z0-9-]{0,31}$")
     url: str = Field(min_length=1, max_length=4000)
     transport: Literal["streamable-http", "sse"] = "streamable-http"
+    tool_loading: Literal["eager", "on-demand"] = "eager"
     token: SecretStr | None = None
     headers: dict[str, SecretStr] | None = None
     clear_credentials: bool = False
@@ -69,6 +70,7 @@ def encrypt(settings, config):
 def decrypt(settings, item):
     config = json.loads(cipher(settings).decrypt(item.encrypted_config.encode()))
     config.setdefault("transport", "streamable-http")
+    config.setdefault("toolLoading", "eager")
     return config
 
 
@@ -87,7 +89,8 @@ async def read_server(session, settings, item):
         "id": item.id,
         "name": item.name,
         "url": config["url"],
-        "transport": config.get("transport", "streamable-http"),
+        "transport": config["transport"],
+        "tool_loading": config["toolLoading"],
         "enabled": item.enabled,
         "has_credentials": bool(config.get("headers")),
         "probe": item.last_probe,
@@ -222,6 +225,19 @@ def router(settings, auth, db):
                     else None
                 )
                 existing = decrypt(settings, item) if item else {}
+                transport = (
+                    body.transport
+                    if "transport" in body.model_fields_set
+                    else existing.get("transport", "streamable-http")
+                )
+                loading = body.tool_loading
+                if (
+                    transport == "streamable-http"
+                    and "tool_loading" not in body.model_fields_set
+                ):
+                    loading = existing.get("toolLoading", "eager")
+                if transport == "sse" and loading != "eager":
+                    raise HTTPException(422, "SSE 连接仅支持全部加载工具")
                 headers = (
                     {} if body.clear_credentials else dict(existing.get("headers", {}))
                 )
@@ -274,9 +290,8 @@ def router(settings, auth, db):
                     settings,
                     {
                         "serverName": name,
-                        "transport": body.transport
-                        if "transport" in body.model_fields_set or not existing
-                        else existing.get("transport", "streamable-http"),
+                        "transport": transport,
+                        "toolLoading": loading,
                         "url": body.url,
                         "headers": headers,
                         "toolCallTimeoutMs": 60000,

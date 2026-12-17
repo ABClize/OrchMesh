@@ -1242,3 +1242,126 @@ test("the stable owner suspends metadata, native reads and pending navigation wh
   );
   expect(owners.mount).toHaveBeenCalledOnce();
 });
+
+test("timeline follows the latest root and leaves older tasks and context out", async () => {
+  mount();
+  const trigger = await screen.findByRole("button", { name: "任务时间线" });
+  await waitFor(() =>
+    expect(screen.getByRole("group", { name: "当前请求" })).toHaveTextContent(
+      "第二项请求",
+    ),
+  );
+  expect(trigger).toHaveTextContent("已完成 1 / 1");
+  fireEvent.click(trigger);
+  const list = within(screen.getByRole("list", { name: "当前任务时间线" }));
+  expect(list.getByText("模型回复")).toBeInTheDocument();
+  expect(list.queryByText("bash")).toBeNull();
+  expect(screen.queryByRole("list", { name: "本次请求的任务" })).toBeNull();
+});
+
+test("timeline opens the correct tool across pages and orders an interrupted turn after its tools", async () => {
+  onlyFirstRoot();
+  paged = true;
+  pages[first.id].events = [
+    ...rootEvents.slice(0, -1),
+    event(355, "turn/end", { reason: { kind: "interrupted" } }),
+  ];
+  mount();
+  fireEvent.click(await screen.findByRole("button", { name: "任务时间线" }));
+  const list = within(screen.getByRole("list", { name: "当前任务时间线" }));
+  expect(list.getByText(/仅显示已加载/)).toBeInTheDocument();
+  expect(list.getAllByRole("button", { name: /bash/ })).toHaveLength(1);
+  expect(more).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "加载更多" }));
+  expect(list.queryByText(/仅显示已加载/)).toBeNull();
+  expect(list.getAllByRole("button").at(-1)).toHaveTextContent("执行中断");
+  const target = list.getAllByRole("button", { name: /bash/ })[1];
+  fireEvent.click(target);
+  expect(await screen.findByText("EXACT_RESULT")).toBeInTheDocument();
+  expect(screen.queryByText("WRONG_RESULT")).toBeNull();
+  const selected = screen.getAllByRole("button", { name: "查看记录：bash" })[1];
+  await waitFor(() => expect(selected).toHaveFocus());
+  const focus = vi.spyOn(selected, "focus");
+  fireEvent.click(target);
+  await waitFor(() => expect(focus).toHaveBeenCalled());
+});
+
+test("timeline prioritizes a question over a failure and keeps task selection scoped", async () => {
+  const failed = {
+    ...child,
+    id: "failed",
+    name: "校对者",
+    activity: "failed",
+    status: "failed",
+  } as Call;
+  graph = {
+    ...graph,
+    calls: [
+      first,
+      failed,
+      {
+        ...child,
+        status: "waiting",
+        activity: "waiting_user",
+        finished_at: null,
+      },
+    ],
+  };
+  mount();
+  const trigger = await screen.findByRole("button", { name: "任务时间线" });
+  expect(trigger).toHaveTextContent("已完成 1 / 3");
+  fireEvent.click(
+    screen.getByRole("button", { name: "审阅者 · 等待你的回答" }),
+  );
+  await waitFor(() =>
+    expect(screen.getByRole("group", { name: "当前请求" })).toHaveTextContent(
+      "协作核对",
+    ),
+  );
+  expect(
+    screen.getByRole("button", { name: "校对者 · 失败" }),
+  ).toBeInTheDocument();
+  fireEvent.click(trigger);
+  const tree = within(screen.getByRole("list", { name: "本次请求的任务" }));
+  expect(tree.getByRole("button", { name: /审阅者/ })).toHaveAttribute(
+    "aria-current",
+    "true",
+  );
+  expect(
+    within(screen.getByRole("list", { name: "当前任务时间线" })).getByText(
+      "read",
+    ),
+  ).toBeInTheDocument();
+  fireEvent.click(tree.getByRole("button", { name: /规划者/ }));
+  expect(trigger).toHaveAttribute("aria-expanded", "true");
+  expect(
+    within(screen.getByRole("list", { name: "当前任务时间线" })).queryByText(
+      "read",
+    ),
+  ).toBeNull();
+  expect(owners.mount).toHaveBeenCalledTimes(1);
+});
+
+test("timeline expands older milestones without mixing in inherited or unrelated events", async () => {
+  onlyFirstRoot();
+  const replies = Array.from({ length: 8 }, (_, i) =>
+    event(120 + i, "assistant/message", { content: "reply" }),
+  );
+  pages[first.id].events = [
+    ...replies,
+    {
+      ...event(140, "tool/call", { name: "inherited-tool", callId: "old" }),
+      task_id: null,
+      ownership: "inherited",
+    },
+    event(141, "tool/call", { name: "other-tool", callId: "other" }, second.id),
+  ];
+  mount();
+  fireEvent.click(await screen.findByRole("button", { name: "任务时间线" }));
+  const list = within(screen.getByRole("list", { name: "当前任务时间线" }));
+  expect(list.getAllByText("模型回复")).toHaveLength(6);
+  fireEvent.click(list.getByRole("button", { name: "查看更早的 2 条记录" }));
+  expect(list.getAllByText("模型回复")).toHaveLength(8);
+  expect(list.queryByText(/inherited-tool|other-tool/)).toBeNull();
+  expect(more).not.toHaveBeenCalled();
+});

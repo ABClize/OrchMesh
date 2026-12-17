@@ -27,6 +27,9 @@ test.each(["streamable-http", "sse"] as const)(
           expect(body).toEqual({
             url: "https://example.com/mcp",
             transport,
+            ...(transport === "streamable-http"
+              ? { tool_loading: "eager" }
+              : {}),
             clear_credentials: false,
           });
           saved = true;
@@ -259,4 +262,62 @@ test("visible delete action still requires confirmation and cancel preserves the
       .mocked(platformRequest)
       .mock.calls.some(([, method]) => method === "DELETE"),
   ).toBe(false);
+});
+
+test("on-demand discovery lists real tools and HTTP mode survives editing", async () => {
+  vi.mocked(platformRequest).mockResolvedValue([
+    {
+      ...connection,
+      tool_loading: "on-demand",
+      probe: {
+        ok: true,
+        tools: [{ name: "mcp__example-com__lookup", description: "查询库存" }],
+      },
+    },
+  ]);
+  library();
+  expect(await screen.findByText("按需加载")).toBeVisible();
+  fireEvent.click(screen.getByText("查看工具"));
+  expect(screen.getByText("mcp__example-com__lookup")).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "编辑" }));
+  expect(screen.getByRole("radio", { name: "按需加载" })).toBeChecked();
+  fireEvent.click(screen.getByRole("radio", { name: "SSE" }));
+  expect(screen.queryByRole("radiogroup", { name: "工具加载方式" })).toBeNull();
+  fireEvent.click(screen.getByRole("radio", { name: "Streamable HTTP" }));
+  expect(screen.getByRole("radio", { name: "按需加载" })).toBeChecked();
+  fireEvent.click(screen.getByRole("radio", { name: "全部加载" }));
+  fireEvent.click(screen.getByRole("button", { name: "保存" }));
+  await waitFor(() =>
+    expect(platformRequest).toHaveBeenCalledWith(
+      "/mcp/connection",
+      "PUT",
+      expect.objectContaining({ tool_loading: "eager" }),
+    ),
+  );
+});
+
+test("on-demand mode flags a remote tool that would collide with the loader", async () => {
+  vi.mocked(platformRequest).mockResolvedValue([
+    {
+      ...connection,
+      tool_loading: "on-demand",
+      probe: {
+        ok: true,
+        tools: [
+          { name: "mcp__example-com__load_tools", description: "原有工具" },
+        ],
+      },
+    },
+  ]);
+  library();
+  expect(await screen.findByText(/与加载器同名/)).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "编辑" }));
+  fireEvent.click(screen.getByRole("button", { name: "保存" }));
+  await waitFor(() =>
+    expect(platformRequest).toHaveBeenCalledWith(
+      "/mcp/connection",
+      "PUT",
+      expect.objectContaining({ tool_loading: "on-demand" }),
+    ),
+  );
 });

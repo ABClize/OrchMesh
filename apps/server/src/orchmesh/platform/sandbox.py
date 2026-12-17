@@ -92,9 +92,8 @@ class Sandboxes:
                 str(keys / "identity"),
             )
         name = self.name(task_id)
-        workspace_label = (
-            "orchmesh.workspace=" + hashlib.sha256(str(work).encode()).hexdigest()
-        )
+        workspace_id = hashlib.sha256(str(work).encode()).hexdigest()
+        workspace_label = f"orchmesh.workspace={workspace_id}"
         holders = await command(
             "docker",
             "ps",
@@ -110,9 +109,42 @@ class Sandboxes:
                 "cleanup must finish first"
             )
         modules = self.settings.runtime_dir / "node_modules"
+        helper = modules / "@deepseek-ai/dsh-ssh/lib/helper.js"
+        digest = hashlib.sha256(helper.read_bytes()).hexdigest()
         found = await command(
             "docker", "ps", "-a", "--filter", f"name=^{name}$", "--format", "{{.Names}}"
         )
+        if found:
+            container, labels, mounts = json.loads(
+                await command(
+                    "docker",
+                    "inspect",
+                    name,
+                    "--format",
+                    "[{{json .Id}},{{json .Config.Labels}},{{json .Mounts}}]",
+                )
+            )
+            if (
+                not labels
+                or labels.get("orchmesh.task") != "true"
+                or labels.get("orchmesh.workspace") != workspace_id
+                or not any(
+                    mount["Destination"] == "/workspace"
+                    and mount["Type"] == "bind"
+                    and mount["Source"] == str(work)
+                    and mount["RW"]
+                    for mount in mounts
+                )
+            ):
+                raise RuntimeError("Task container workspace does not match its owner")
+            # A surviving bind mount may still point at the old helper after
+            # npm ci, even with an unchanged host path. Rebind only the verified
+            # disposable container. Older containers have no helper label.
+            if labels.get("orchmesh.helper") != digest:
+                await command("docker", "rm", "-f", container, timeout=10)
+                found = ""
+            else:
+                await command("docker", "start", container)
         if not found:
             args = [
                 "docker",
@@ -124,6 +156,8 @@ class Sandboxes:
                 "orchmesh.task=true",
                 "--label",
                 workspace_label,
+                "--label",
+                f"orchmesh.helper={digest}",
                 "--publish",
                 "127.0.0.1::22",
                 "--pids-limit",
@@ -145,22 +179,6 @@ class Sandboxes:
             for rg in modules.glob("@vscode/ripgrep-*/bin/rg"):
                 args += ["--mount", f"type=bind,src={rg},dst={rg},readonly"]
             await command(*args, self.settings.dsh_image)
-        else:
-            mounts = json.loads(
-                await command("docker", "inspect", name, "--format", "{{json .Mounts}}")
-            )
-            if not any(
-                mount["Destination"] == "/workspace"
-                and mount["Type"] == "bind"
-                and mount["Source"] == str(work)
-                and mount["RW"]
-                for mount in mounts
-            ):
-                raise RuntimeError(
-                    "Task container workspace does not match its owner; "
-                    "start a new task"
-                )
-            await command("docker", "start", name)
         for source, relative in inputs or []:
             # Persistent workspaces may contain agent-created links. Stage as
             # node through confined descriptors, atomically and without replacing
@@ -213,13 +231,12 @@ class Sandboxes:
                 if attempt == 29:
                     raise
                 await asyncio.sleep(0.1)
-        helper = modules / "@deepseek-ai/dsh-ssh/lib/helper.js"
         return (
             {
                 "helper": (
                     "/opt/orchmesh/node_modules/@deepseek-ai/dsh-ssh/lib/helper.js"
                 ),
-                "hash": hashlib.sha256(helper.read_bytes()).hexdigest(),
+                "hash": digest,
             },
             {"PATH": str(binary) + os.pathsep + os.environ["PATH"]},
         )

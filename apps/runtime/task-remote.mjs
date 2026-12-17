@@ -27,7 +27,11 @@ export async function mountRemote(ctx, remote, { execution = false } = {}) {
   await ctx.plugin(FileObservation);
   // Bound Skills include reference files and scripts that can be inspected
   // before execution is enabled. Keep mutations behind the execution boundary.
-  await ctx.plugin(ToolFs, { write: execution, edit: execution });
+  await ctx.plugin(ToolFs, {
+    write: execution,
+    edit: execution,
+    applyPatch: false,
+  });
   if (!execution) return;
   for (const plugin of [SshSubprocessRuntime, SshSandboxProvider])
     await ctx.plugin(plugin);
