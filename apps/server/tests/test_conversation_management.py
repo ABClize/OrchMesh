@@ -14,27 +14,15 @@ async def test_archive_delete_ownership_and_running_guard(app):
         assert (await two.delete(url)).status_code == 404
         assert (await one.delete(url)).status_code == 409
         owner = uuid.UUID((await one.get("/api/me")).json()["id"])
-        task_id = str(uuid.uuid4())
-        async with app.state.db.sessions.begin() as session:
-            session.add(
-                Task(
-                    id=task_id,
-                    owner_id=owner,
-                    request_id=task_id,
-                    conversation_id=cid,
-                    root_id=task_id,
-                    definition={},
-                    prompt="test",
-                    status="running",
-                )
-            )
+        from scenarios import complete, configure
+
+        manager = configure(app)
+        task_id = await manager.admit(owner, cid, "hello", "request")
         assert (await one.patch(url, json={"archived": True})).status_code == 409
         assert (
             await one.put(url + "/reasoning", json={"reasoning": "high"})
         ).status_code == 409
-        async with app.state.db.sessions.begin() as session:
-            task = await session.get(Task, task_id)
-            task.status = "completed"
+        await complete(manager, task_id)
         assert (await one.patch(url, json={"archived": True})).status_code == 200
         assert (await one.patch(url, json={"archived": False})).status_code == 200
         assert (await one.patch(url, json={"archived": True})).status_code == 200

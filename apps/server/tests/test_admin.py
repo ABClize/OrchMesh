@@ -2,7 +2,7 @@ import uuid
 from contextlib import aclosing
 
 from conftest import authenticated
-from test_observation import seed
+from scenarios import seed
 
 from orchmesh.storage import Conversation, User
 
@@ -23,7 +23,7 @@ async def test_admin_catalog_and_cross_owner_observation(app):
         assert all("hashed_password" not in row for row in users["items"])
         assert (await admin.get("/api/admin/overview")).json()["counts"]["tasks"] == 2
         tasks = (
-            await admin.get("/api/admin/tasks?search=two@example.com&status=completed")
+            await admin.get("/api/admin/tasks?search=two@example.com&status=succeeded")
         ).json()
         assert tasks["total"] == 2
         assert not (await admin.get("/api/admin/tasks?offset=50")).json()["items"]
@@ -33,7 +33,9 @@ async def test_admin_catalog_and_cross_owner_observation(app):
         assert len(graph.json()["calls"]) == 2
         assert (await admin.get(f"/api/tasks/{child}")).status_code == 200
         # Global read access does not grant task control over someone else's task.
-        assert (await admin.post(f"/api/conversations/{cid}/stop")).status_code == 404
+        assert (
+            await admin.post(f"/api/conversations/{cid}/stop", json={"task_id": root})
+        ).status_code == 404
         async with app.state.db.sessions.begin() as session:
             conversation = await session.get(Conversation, cid)
             await session.delete(conversation)
@@ -59,7 +61,7 @@ async def test_admin_filters_compose_before_pagination(app):
             user = await session.get(User, uid)
             user.is_superuser = True
             parent = await session.get(Task, root)
-            parent.created_at = (datetime.now(UTC) - timedelta(days=40)).isoformat()
+            parent.created_at = datetime.now(UTC) - timedelta(days=40)
             for name, version, archived in (
                 ("Report draft", None, False),
                 ("Report published", "version", False),
@@ -90,13 +92,13 @@ async def test_admin_filters_compose_before_pagination(app):
             conversation = await session.get(Conversation, cid)
             conversation.title = "检索验收：业务目标"
             task = await session.get(Task, child)
-            task.prompt = "检查唯一工具调用"
+            task.inputs.request_body = {"prompt": "检查唯一工具调用"}
         assert await total("tasks?search=检索验收：业务目标") == 2
-        assert await total("tasks?search=业务目标&status=completed") == 2
+        assert await total("tasks?search=业务目标&status=succeeded") == 2
         assert await total("tasks?search=业务目标&status=failed") == 0
         assert await total("tasks?search=唯一工具") == 1
         assert await total("tasks?kind=root") == 1
-        assert await total("tasks?kind=child&period=7&status=completed") == 1
+        assert await total("tasks?kind=child&period=7&status=succeeded") == 1
         assert await total("tasks?kind=root&period=30") == 0
         assert await total("tasks?search=Same%20agent&period=1") == 1
         assert (await client.get("/api/admin/tasks?period=bad")).status_code == 422

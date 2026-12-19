@@ -3,10 +3,10 @@ from contextlib import aclosing
 
 import pytest
 from conftest import authenticated
-from sqlalchemy import select
+from scenarios import complete, configure
 
 from orchmesh.platform.catalog import freeze_definition
-from orchmesh.storage import AgentDefinition, AgentVersion, Skill, SkillRevision, Task
+from orchmesh.storage import AgentDefinition, AgentVersion, Skill, SkillRevision
 
 DEFINITION = {
     "name": "Translator",
@@ -55,21 +55,13 @@ async def test_drafts_private_publish_requires_confirmation_and_matching_trial(a
             await one.post(f"/api/agents/{identifier}/publish", json={"confirm": True})
         ).status_code == 409
         owner = uuid.UUID((await one.get("/api/me")).json()["id"])
-        cid = (await one.post("/api/conversations")).json()["id"]
-        async with app.state.db.sessions.begin() as session:
-            session.add(
-                Task(
-                    id=str(uuid.uuid4()),
-                    owner_id=owner,
-                    request_id="trial",
-                    conversation_id=cid,
-                    root_id="trial",
-                    agent_id="draft:" + identifier,
-                    definition={**DEFINITION, "knowledge": []},
-                    prompt="test",
-                    status="completed",
-                )
+        manager = configure(app)
+        cid = (
+            await one.post(
+                "/api/conversations", json={"agent_id": "draft:" + identifier}
             )
+        ).json()["id"]
+        await complete(manager, await manager.admit(owner, cid, "test", "trial"))
         published = await one.post(
             f"/api/agents/{identifier}/publish", json={"confirm": True}
         )
@@ -376,36 +368,6 @@ async def test_legacy_readonly_and_fork_preserve_file_binding(app):
         )
 
 
-async def test_collaboration_wait_cycles_are_rejected_without_depth_limits(app):
-    import pytest
-
-    from orchmesh.storage import TaskWait
-
-    owner = uuid.uuid4()
-    async with app.state.db.sessions.begin() as session:
-        for identifier in ("root", "a", "b"):
-            session.add(
-                Task(
-                    id=identifier,
-                    owner_id=owner,
-                    request_id=identifier,
-                    conversation_id="c",
-                    root_id="root",
-                    prompt=identifier,
-                    definition={},
-                    status="running",
-                )
-            )
-    async with app.state.db.sessions() as session:
-        first, second = await session.get(Task, "a"), await session.get(Task, "b")
-    await app.state.manager.protocol.attach_wait(first, "b")
-    with pytest.raises(ValueError, match="cycle"):
-        await app.state.manager.protocol.attach_wait(second, "a")
-    async with app.state.db.sessions() as session:
-        edges = (await session.scalars(select(TaskWait))).all()
-        assert len(edges) == 1
-
-
 async def test_artifact_download_checks_owner_and_preserves_ranges(app, tmp_path):
     from orchmesh.storage import Artifact
 
@@ -479,100 +441,11 @@ async def test_inputs_preserve_owner_and_readonly_boundary(app):
         ).status_code == 409
 
 
-async def test_invalid_question_answer_does_not_persist(app):
-    from orchmesh.storage import Answer
-
-    one = await authenticated(app)
-    async with aclosing(one):
-        owner = uuid.UUID((await one.get("/api/me")).json()["id"])
-        cid = (await one.post("/api/conversations")).json()["id"]
-        async with app.state.db.sessions.begin() as session:
-            session.add(
-                Task(
-                    id="question-test",
-                    owner_id=owner,
-                    request_id="question",
-                    conversation_id=cid,
-                    root_id="question-test",
-                    prompt="p",
-                    definition={},
-                    status="waiting",
-                    questions=[
-                        {
-                            "callId": "call",
-                            "questions": [{"id": "language", "question": "Language?"}],
-                        }
-                    ],
-                )
-            )
-        response = await one.post(
-            "/api/tasks/question-test/answers",
-            json={"call_id": "call", "answer": {"answers": []}},
-        )
-        assert response.status_code == 422
-        async with app.state.db.sessions() as session:
-            assert await session.get(Answer, "question-test:call") is None
-
-
-async def test_recovery_waits_for_admitted_children_even_before_wait_edge(
-    app, monkeypatch
-):
-    from orchmesh.storage import TaskWait
-
-    owner = uuid.uuid4()
-    async with app.state.db.sessions.begin() as session:
-        for identifier, parent in (
-            ("root-recovery", None),
-            ("admitted", "root-recovery"),
-            ("shared", None),
-        ):
-            session.add(
-                Task(
-                    id=identifier,
-                    parent_id=parent,
-                    root_id="root-recovery",
-                    owner_id=owner,
-                    request_id=identifier,
-                    conversation_id="c",
-                    definition={},
-                    prompt="p",
-                    status="running",
-                )
-            )
-        session.add(
-            TaskWait(
-                waiter_id="root-recovery",
-                dependency_id="shared",
-                root_id="root-recovery",
-            )
-        )
-    seen = []
-
-    async def official_wait(identifier, user):
-        assert user == owner
-        seen.append(identifier)
-        return {"task_id": identifier, "status": "completed", "result": []}
-
-    monkeypatch.setattr(app.state.manager.protocol, "wait_status", official_wait)
-    async with app.state.db.sessions() as session:
-        root = await session.get(Task, "root-recovery")
-    restored = await app.state.manager.protocol.recover_dependencies(root)
-    assert seen == ["admitted", "shared"]
-    assert len(restored) == 2
-
-
 async def test_delegation_exposes_only_separate_start_wait_and_result():
-    from unittest.mock import Mock
 
-    import pytest
-
-    from orchmesh.platform.tools import definitions, invoke
+    from orchmesh.platform.tools import definitions
 
     names = {tool["name"] for tool in definitions(True, True)}
     assert "delegate_task" not in names
     assert {"start_agent_task", "wait_for_tasks", "get_task_result"} <= names
-    # Reject removed names before consulting receipts or opening a workflow.
-    engine = Mock()
-    with pytest.raises(ValueError, match="Unknown platform tool"):
-        await invoke(engine, Mock(), "delegate_task", {}, "old-call")
-    engine.db.sessions.assert_not_called()
+    assert {"bash", "request_execution", "delegate_task"}.isdisjoint(names)

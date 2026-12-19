@@ -6,12 +6,12 @@ from unittest.mock import Mock
 
 import pytest
 from conftest import authenticated
+from scenarios import execute_tool, staged_packages
 from test_model_settings import admin
 from test_models import profiles
 
 from orchmesh.platform.catalog import freeze_definition
-from orchmesh.platform.skills import task_skills
-from orchmesh.platform.tools import definitions, invoke
+from orchmesh.platform.tools import definitions
 from orchmesh.storage import AgentDefinition, AgentVersion, Skill, SkillRevision, Task
 
 
@@ -93,7 +93,7 @@ async def test_skill_permissions_binding_and_immutable_tasks(app, tmp_path):
         async with app.state.db.sessions() as s:
             task = await s.get(Task, task_id)
             assert task.definition["skills"][0]["revision"] == skill["revision"]
-            loaded = await task_skills(
+            loaded = await staged_packages(
                 s, task.definition["skills"], tmp_path / "restored"
             )
             assert loaded[0]["content"] == "Return SKILL_V1."
@@ -122,11 +122,11 @@ async def test_skill_permissions_binding_and_immutable_tasks(app, tmp_path):
             assert record.draft["skills"][0]["revision"] == changed.json()["revision"]
             assert published.definition["skills"][0]["revision"] == skill["revision"]
         assert not {"find_skill", "import_skill", "edit_skill_file"} & {
-            t["name"] for t in definitions(False, True)
+            t["name"] for t in definitions(False, False)
         }
         assert "import_skill" not in {t["name"] for t in definitions(True, False)}
         with pytest.raises(ValueError, match="authoring unavailable"):
-            await invoke(app.state.manager, task, "find_skill", {}, "forged")
+            await execute_tool(app.state.manager, task, "find_skill", {}, "forged")
 
 
 async def test_skill_delete_permissions_conflicts_and_immutable_bundles(app, tmp_path):
@@ -167,7 +167,7 @@ async def test_skill_delete_permissions_conflicts_and_immutable_bundles(app, tmp
             assert await session.get(Skill, item["id"]) is None
             assert await session.get(SkillRevision, item["revision"]) is not None
             version = await session.get(AgentVersion, "retained-version")
-            loaded = await task_skills(
+            loaded = await staged_packages(
                 session, version.definition["skills"], tmp_path / "after-delete"
             )
             assert loaded[0]["content"] == "Return SKILL_V1."
@@ -263,10 +263,12 @@ async def test_disabled_skills_and_builder_admin_boundary(app):
             task = await s.get(Task, tid)
             assert (await s.get(Conversation, cid)).creator
         assert (
-            await invoke(manager, task, "find_skill", {"query": "business"}, "list")
+            await execute_tool(
+                manager, task, "find_skill", {"query": "business"}, "list"
+            )
         )["skills"]
-        with pytest.raises(ValueError, match="Administrator"):
-            await invoke(
+        with pytest.raises(ValueError, match="UNAVAILABLE"):
+            await execute_tool(
                 manager,
                 task,
                 "import_skill",
@@ -292,13 +294,13 @@ async def test_disabled_skills_and_builder_admin_boundary(app):
         }
         assert (await client.post("/api/agents", json=definition)).status_code == 422
         async with app.state.db.sessions() as s:
-            loaded = await task_skills(
+            loaded = await staged_packages(
                 s, definition["skills"], manager.settings.data_dir / "old-task"
             )
             assert loaded[0]["content"] == "Return SKILL_V1."
 
 
-async def test_dsh_invocation_policy_and_task_catalog_isolation(app, tmp_path):
+async def test_harness_invocation_policy_and_task_catalog_isolation(app, tmp_path):
     client, _ = await admin(app)
     async with aclosing(client):
         text = (
@@ -314,8 +316,8 @@ async def test_dsh_invocation_policy_and_task_catalog_isolation(app, tmp_path):
         assert detail["definition"]["invocation"]["modelInvocable"] is False
         assert detail["definition"]["warnings"]
         async with app.state.db.sessions() as s:
-            assert await task_skills(s, [], tmp_path / "unbound") == []
-            bound = await task_skills(
+            assert await staged_packages(s, [], tmp_path / "unbound") == []
+            bound = await staged_packages(
                 s,
                 [{"id": item["id"], "revision": item["revision"]}],
                 tmp_path / "bound",
@@ -323,26 +325,15 @@ async def test_dsh_invocation_policy_and_task_catalog_isolation(app, tmp_path):
             assert [v["name"] for v in bound] == ["manual-only"]
 
 
-def test_platform_tool_schemas_compile_with_official_dsh():
-    import json
-    import subprocess
+def test_platform_tool_schemas_compile_with_pydantic_ai():
+    from jsonschema import Draft202012Validator
 
-    from orchmesh.config import Settings
+    from orchmesh.platform.agent import object_schema, tool
+    from orchmesh.platform.workspace_tools import catalog
 
-    code = """
-    import {defineTool} from '@deepseek-ai/dsh-tools';
-    import {readFileSync} from 'node:fs';
-    for (const spec of JSON.parse(readFileSync(0,'utf8'))) {
-      defineTool({...spec, execute:async()=>'', output:{
-        schema:{type:'string'},render:(_,v)=>[{type:'text',text:v}]}});
-    }
-    """
-    result = subprocess.run(
-        ["node", "--input-type=module", "-e", code],
-        input=json.dumps(definitions(True, True)),
-        text=True,
-        capture_output=True,
-        cwd=Settings().runtime_dir,
-        timeout=10,
-    )
-    assert result.returncode == 0, result.stderr
+    all_tools = [
+        {"schema": object_schema(d["parameters"]), **d} for d in definitions(True, True)
+    ] + catalog(True, True)
+    for d in all_tools:
+        Draft202012Validator.check_schema(d["schema"])
+        assert tool(d).name == d["name"]

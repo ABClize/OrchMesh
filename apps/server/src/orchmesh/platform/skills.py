@@ -218,7 +218,7 @@ async def parse_bundle(document: bytes) -> dict:
             "userInvocable": skill.user_invocable,
             "modelInvocable": skill.model_invocable,
         },
-        "metadata": meta.get("metadata", {}),
+        **({"metadata": meta["metadata"]} if "metadata" in meta else {}),
         "warnings": [f"未映射的专属配置：{k}" for k in sorted(ignored)],
     }
 
@@ -483,28 +483,29 @@ async def default_assistant_skills(session: AsyncSession, owner) -> list[dict]:
     )
 
 
-async def task_skills(session, bindings, root: Path) -> list[dict]:
-    result = []
-    target = root / "skills"
-    target.mkdir(parents=True, exist_ok=True)
-    for binding in bindings:
-        revision = await session.get(SkillRevision, binding["revision"])
-        if not revision:
-            raise ValueError("任务绑定的 Skill 快照缺失")
-        directory = target / revision.definition["name"]
-        # Rebuild from immutable bundle, never from the task workspace.
-        unpack(revision.files, directory)
-        result.append(
-            {
-                **revision.definition,
-                "revision": revision.id,
-                "resourceBase": {
-                    "kind": "directory",
-                    "path": "/skills/" + revision.definition["name"],
-                },
-            }
+async def bound_packages(
+    session: AsyncSession, bindings: list[dict]
+) -> list[SkillRevision]:
+    """Resolve already-authorized immutable packages for both reading and staging."""
+    if not bindings:
+        return []
+    revisions = {
+        r.id: r
+        for r in await session.scalars(
+            select(SkillRevision).where(
+                SkillRevision.id.in_([b["revision"] for b in bindings])
+            )
         )
-    return result
+    }
+    packages = []
+    names = set()
+    for item in bindings:
+        rev = revisions.get(item["revision"])
+        if not rev or item["name"] != rev.definition["name"] or item["name"] in names:
+            raise ValueError("任务绑定的技能版本不一致")
+        packages.append(rev)
+        names.add(item["name"])
+    return packages
 
 
 def router(settings, auth, db):

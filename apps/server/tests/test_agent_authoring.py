@@ -4,18 +4,20 @@ from contextlib import aclosing
 
 import pytest
 from conftest import authenticated
+from scenarios import configure, execute_tool
 from sqlalchemy import select
 from test_model_settings import admin
-from test_session_lifecycle import configure
 from test_skill_installations import public_skill
 
-from orchmesh.platform.tools import definitions, invoke
+from orchmesh.platform.tools import definitions
 from orchmesh.prompt_settings import DEFAULTS, read_prompts
 from orchmesh.storage import AgentDefinition, Knowledge, Task
 
 
-async def test_legacy_skill_queries_keep_their_original_scopes(app, monkeypatch):
-    manager = configure(app, monkeypatch)
+async def test_skill_queries_keep_user_marketplace_and_task_scopes_separate(
+    app, monkeypatch
+):
+    manager = configure(app)
     client, owner = await admin(app)
     async with aclosing(client):
         installed = await public_skill(client, "my-installed")
@@ -36,7 +38,9 @@ async def test_legacy_skill_queries_keep_their_original_scopes(app, monkeypatch)
         tid = await manager.admit(owner, cid, "What skills do you have?", "my-skills")
         async with app.state.db.sessions() as session:
             task = await session.get(Task, tid)
-        result = await invoke(manager, task, "list_skills", {}, "my-list")
+        result = await execute_tool(
+            manager, task, "find_skill", {"scope": "mine"}, "my-list"
+        )
         assert {item["name"] for item in result["skills"]} == {
             "my-installed",
             "my-private",
@@ -44,13 +48,13 @@ async def test_legacy_skill_queries_keep_their_original_scopes(app, monkeypatch)
         assert result["scope"] == "mine" and result["current_task_skills"] == []
         assert not any(item["available_in_current_task"] for item in result["skills"])
         private = draft_response.json()
-        preview = await invoke(
+        preview = await execute_tool(
             manager, task, "inspect_skill", {"id": private["id"]}, "my-preview"
         )
         assert preview["kind"] == "draft" and preview["preview_only"]
         assert preview["definition"]["content"] == "Private body."
         with pytest.raises(ValueError, match="我的技能"):
-            await invoke(
+            await execute_tool(
                 manager, task, "inspect_skill", {"id": catalog_only["id"]}, "peek"
             )
         other = await authenticated(app, "two@example.com")
@@ -68,21 +72,21 @@ async def test_legacy_skill_queries_keep_their_original_scopes(app, monkeypatch)
             assert foreign.status_code == 200, foreign.text
             for scope in ("mine", "catalog", "current"):
                 with pytest.raises(ValueError, match="我的技能"):
-                    await invoke(
+                    await execute_tool(
                         manager,
                         task,
                         "inspect_skill",
                         {"id": foreign.json()["id"], "scope": scope},
                         "foreign:" + scope,
                     )
-        catalog = await invoke(
-            manager, task, "list_skills", {"scope": "catalog"}, "catalog"
+        catalog = await execute_tool(
+            manager, task, "find_skill", {"scope": "catalog"}, "catalog"
         )
         assert {item["name"] for item in catalog["skills"]} == {
             "my-installed",
             "catalog-only",
         }
-        catalog_preview = await invoke(
+        catalog_preview = await execute_tool(
             manager,
             task,
             "inspect_skill",
@@ -91,7 +95,7 @@ async def test_legacy_skill_queries_keep_their_original_scopes(app, monkeypatch)
         )
         assert catalog_preview["preview_only"]
         assert not catalog_preview["available_in_current_task"]
-        bound = await invoke(
+        bound = await execute_tool(
             manager,
             task,
             "save_agent_draft",
@@ -106,8 +110,8 @@ async def test_legacy_skill_queries_keep_their_original_scopes(app, monkeypatch)
             "catalog-binding",
         )
         assert bound["definition"]["skills"][0]["id"] == catalog_only["id"]
-        current = await invoke(
-            manager, task, "list_skills", {"scope": "current"}, "current"
+        current = await execute_tool(
+            manager, task, "find_skill", {"scope": "current"}, "current"
         )
         assert current["skills"] == []
         async with app.state.db.sessions() as session:
@@ -115,7 +119,7 @@ async def test_legacy_skill_queries_keep_their_original_scopes(app, monkeypatch)
 
 
 async def test_current_skill_query_keeps_the_tasks_frozen_version(app, monkeypatch):
-    manager = configure(app, monkeypatch)
+    manager = configure(app)
     client, owner = await admin(app)
     async with aclosing(client):
         skill = await public_skill(client, "frozen-query")
@@ -136,14 +140,16 @@ async def test_current_skill_query_keeps_the_tasks_frozen_version(app, monkeypat
         await client.delete(f"/api/skill-installations/{skill['id']}")
         async with app.state.db.sessions() as session:
             task = await session.get(Task, tid)
-        mine = await invoke(manager, task, "list_skills", {}, "mine-after-removal")
+        mine = await execute_tool(
+            manager, task, "find_skill", {"scope": "mine"}, "mine-after-removal"
+        )
         assert mine["skills"] == []
         assert mine["current_task_skills"][0]["revision"] == skill["revision"]
-        current = await invoke(
-            manager, task, "list_skills", {"scope": "current"}, "frozen-list"
+        current = await execute_tool(
+            manager, task, "find_skill", {"scope": "current"}, "frozen-list"
         )
         assert current["skills"][0]["available_in_current_task"]
-        preview = await invoke(
+        preview = await execute_tool(
             manager,
             task,
             "inspect_skill",
@@ -161,7 +167,7 @@ async def test_current_skill_query_keeps_the_tasks_frozen_version(app, monkeypat
 async def test_authoring_defaults_and_edits_keep_explicit_tool_choices(
     app, monkeypatch, tools, expected
 ):
-    manager = configure(app, monkeypatch)
+    manager = configure(app)
     client = await authenticated(app)
     async with aclosing(client):
         owner = uuid.UUID((await client.get("/api/me")).json()["id"])
@@ -172,9 +178,9 @@ async def test_authoring_defaults_and_edits_keep_explicit_tool_choices(
         args = dict(name="Helper", description="", instructions="Work")
         if tools is not None:
             args["tools"] = tools
-        saved = await invoke(manager, task, "save_agent_draft", args, "create")
+        saved = await execute_tool(manager, task, "save_agent_draft", args, "create")
         assert saved["definition"]["tools"] == expected
-        updated = await invoke(
+        updated = await execute_tool(
             manager,
             task,
             "save_agent_draft",
@@ -191,7 +197,7 @@ async def test_authoring_defaults_and_edits_keep_explicit_tool_choices(
 
 
 async def test_default_orchmesh_saves_owned_drafts_without_publishing(app, monkeypatch):
-    manager = configure(app, monkeypatch)
+    manager = configure(app)
     client = await authenticated(app)
     async with aclosing(client):
         owner = uuid.UUID((await client.get("/api/me")).json()["id"])
@@ -208,12 +214,16 @@ async def test_default_orchmesh_saves_owned_drafts_without_publishing(app, monke
             skills=[],
             knowledge_ids=[],
         )
-        saved = await invoke(manager, task, "save_agent_draft", args, "save")
+        saved = await execute_tool(manager, task, "save_agent_draft", args, "save")
         assert saved["kind"] == "orchmesh.agent-draft"
-        assert await invoke(manager, task, "save_agent_draft", {}, "save") == saved
-        listing = await invoke(manager, task, "list_agent_drafts", {}, "list")
+        assert (
+            await execute_tool(manager, task, "save_agent_draft", args, "save") == saved
+        )
+        with pytest.raises(ValueError, match="identity conflict"):
+            await execute_tool(manager, task, "save_agent_draft", {}, "save")
+        listing = await execute_tool(manager, task, "list_agent_drafts", {}, "list")
         assert listing["agents"][0]["id"] == saved["draft_id"]
-        updated = await invoke(
+        updated = await execute_tool(
             manager,
             task,
             "save_agent_draft",
@@ -226,18 +236,18 @@ async def test_default_orchmesh_saves_owned_drafts_without_publishing(app, monke
             assert len(drafts) == 1
             assert drafts[0].owner_id == owner and drafts[0].published_version is None
         # The default assistant, even for an admin, never gains public Skill writes.
-        exposed = {tool["name"] for tool in definitions(False, True, True, True)}
+        exposed = {tool["name"] for tool in definitions(True, True)}
         assert {"save_agent_draft", "find_skill", "inspect_skill"} <= exposed
         assert "list_skills" not in exposed
         assert not {"import_skill", "edit_skill_file"} & exposed
-        with pytest.raises(ValueError, match="Administrator"):
-            await invoke(manager, task, "import_skill", {}, "public-write")
+        with pytest.raises(ValueError, match="UNAVAILABLE"):
+            await execute_tool(manager, task, "import_skill", {}, "public-write")
 
 
 async def test_authoring_can_list_bind_and_preserve_shared_mcp_connections(
     app, monkeypatch
 ):
-    manager = configure(app, monkeypatch)
+    manager = configure(app)
     client = await authenticated(app)
     async with aclosing(client):
         connection = (
@@ -255,7 +265,9 @@ async def test_authoring_can_list_bind_and_preserve_shared_mcp_connections(
         tid = await manager.admit(owner, cid, "Create an MCP agent", "author-mcp")
         async with app.state.db.sessions() as session:
             task = await session.get(Task, tid)
-        available = await invoke(manager, task, "list_mcp_servers", {}, "list-mcps")
+        available = await execute_tool(
+            manager, task, "list_mcp_servers", {}, "list-mcps"
+        )
         assert available["mcps"][0]["id"] == connection["id"]
         assert "private-author-key" not in json.dumps(available)
         assert "private.example" not in json.dumps(available)
@@ -265,13 +277,17 @@ async def test_authoring_can_list_bind_and_preserve_shared_mcp_connections(
             "instructions": "Use the research MCP",
             "mcps": [{"id": connection["id"]}],
         }
-        saved = await invoke(manager, task, "save_agent_draft", args, "create-mcp")
+        saved = await execute_tool(
+            manager, task, "save_agent_draft", args, "create-mcp"
+        )
         assert saved["definition"]["mcps"] == args["mcps"]
         changed = {**args, "id": saved["draft_id"], "instructions": "Updated"}
         changed.pop("mcps")
-        updated = await invoke(manager, task, "save_agent_draft", changed, "edit-mcp")
+        updated = await execute_tool(
+            manager, task, "save_agent_draft", changed, "edit-mcp"
+        )
         assert updated["definition"]["mcps"] == args["mcps"]
-        cleared = await invoke(
+        cleared = await execute_tool(
             manager, task, "save_agent_draft", {**changed, "mcps": []}, "clear-mcp"
         )
         assert cleared["definition"]["mcps"] == []
@@ -280,7 +296,7 @@ async def test_authoring_can_list_bind_and_preserve_shared_mcp_connections(
 async def test_agent_authoring_checks_saved_task_and_resource_ownership(
     app, monkeypatch
 ):
-    manager = configure(app, monkeypatch)
+    manager = configure(app)
     client = await authenticated(app)
     other = await authenticated(app, "two@example.com")
     async with aclosing(client), aclosing(other):
@@ -305,7 +321,7 @@ async def test_agent_authoring_checks_saved_task_and_resource_ownership(
             )
             task = await session.get(Task, tid)
         with pytest.raises(ValueError, match="Knowledge"):
-            await invoke(
+            await execute_tool(
                 manager,
                 task,
                 "save_agent_draft",
@@ -313,7 +329,7 @@ async def test_agent_authoring_checks_saved_task_and_resource_ownership(
                 "foreign-k",
             )
         with pytest.raises(ValueError, match="ownership"):
-            await invoke(
+            await execute_tool(
                 manager,
                 task,
                 "save_agent_draft",
@@ -322,20 +338,28 @@ async def test_agent_authoring_checks_saved_task_and_resource_ownership(
             )
         for field, value in (
             ("version_id", "custom-version"),
-            ("parent_id", "parent"),
+            ("agent_authoring", False),
             ("agent_id", "custom-agent"),
         ):
             async with app.state.db.sessions.begin() as session:
                 row = await session.get(Task, tid)
-                setattr(row, field, value)
+                change_author(row, field, value)
             # The caller's old in-memory Task still claims it can author.
             with pytest.raises(ValueError, match="authoring unavailable"):
-                await invoke(manager, task, "save_agent_draft", args, "forged-" + field)
+                await execute_tool(
+                    manager, task, "save_agent_draft", args, "forged-" + field
+                )
             with pytest.raises(ValueError, match="authoring unavailable"):
-                await invoke(manager, task, "list_agent_drafts", {}, "read-" + field)
+                await execute_tool(
+                    manager, task, "list_agent_drafts", {}, "read-" + field
+                )
             async with app.state.db.sessions.begin() as session:
                 row = await session.get(Task, tid)
-                setattr(row, field, "assistant-v1" if field == "version_id" else None)
+                change_author(
+                    row,
+                    field,
+                    {"version_id": "assistant-v1", "agent_authoring": True}.get(field),
+                )
 
 
 def test_retired_builder_setting_does_not_replace_custom_assistant(tmp_path):
@@ -353,3 +377,14 @@ def test_retired_builder_setting_does_not_replace_custom_assistant(tmp_path):
     assert prompts.assistant == "My own assistant"
     assert "builder" not in prompts.model_dump()
     assert path.read_text() == original
+
+
+def change_author(task, field, value):
+    if field == "version_id":
+        task.version_id = value
+    else:
+        spec = task.inputs.execution_spec
+        if field == "agent_authoring":
+            value = {**spec["definition"], field: value}
+            field = "definition"
+        task.inputs.execution_spec = {**spec, field: value}

@@ -3,9 +3,17 @@ from contextlib import aclosing
 
 import pytest
 from conftest import authenticated
-from test_observation import seed
+from scenarios import seed
 
-from orchmesh.storage import Answer, Artifact, Conversation, Task, ToolReceipt, User
+from orchmesh.storage import (
+    Artifact,
+    Conversation,
+    Operation,
+    PendingAction,
+    Task,
+    User,
+    now_utc,
+)
 
 
 async def promote(app, client):
@@ -40,11 +48,11 @@ async def test_deletion_requires_admin_valid_roots_and_atomic_batch(app):
         )
         assert response.status_code == 409
         async with app.state.db.sessions() as session:
-            assert (await session.get(Task, root)).admin_deleted_at is None
-            assert (await session.get(Task, child)).admin_deleted_at is None
+            assert (await session.get(Task, root)).admin_hidden_at is None
+            assert (await session.get(Task, child)).admin_hidden_at is None
 
 
-@pytest.mark.parametrize("status", ["queued", "running", "waiting"])
+@pytest.mark.parametrize("status", ["accepted", "running", "waiting"])
 async def test_active_descendant_blocks_whole_batch_even_when_filtered_out(app, status):
     admin = await authenticated(app)
     async with aclosing(admin):
@@ -52,8 +60,14 @@ async def test_active_descendant_blocks_whole_batch_even_when_filtered_out(app, 
         _, root, child = await seed(app, admin)
         _, other, _ = await seed(app, admin)
         async with app.state.db.sessions.begin() as session:
-            (await session.get(Task, child)).status = status
-        rows = (await admin.get("/api/admin/tasks?kind=root&status=completed")).json()[
+            row = await session.get(Task, child)
+            row.outcome = row.resolution = row.finished_at = None
+            if status == "accepted":
+                row.started_at = None
+            if status == "waiting":
+                row.pause_id = "pending"
+            assert row.status == status
+        rows = (await admin.get("/api/admin/tasks?kind=root&status=succeeded")).json()[
             "items"
         ]
         row = next(row for row in rows if row["id"] == root)
@@ -64,7 +78,7 @@ async def test_active_descendant_blocks_whole_batch_even_when_filtered_out(app, 
         )
         assert response.status_code == 409
         async with app.state.db.sessions() as session:
-            assert (await session.get(Task, other)).admin_deleted_at is None
+            assert (await session.get(Task, other)).admin_hidden_at is None
         assert (await admin.delete(f"/api/admin/tasks/{child}")).status_code == 409
 
 
@@ -91,19 +105,13 @@ async def test_remove_tree_preserves_history_files_and_request_identity(
         cid, root, child = await seed(app, owner)
         _, unrelated, _ = await seed(app, admin)
         owner_id = uuid.UUID((await owner.get("/api/me")).json()["id"])
-        directory = app.state.manager.sandboxes.root(root)
+        directory = app.state.manager.settings.data_dir / "artifacts" / "delivery"
         directory.mkdir(parents=True)
         file = directory / "report.txt"
         file.write_text("saved delivery")
         async with app.state.db.sessions.begin() as session:
             task = await session.get(Task, root)
-            task.messages = [
-                {
-                    "role": "assistant",
-                    "content": [{"type": "text", "text": "saved result"}],
-                }
-            ]
-            task.status = "stopped"
+            task.resolution = {"summary": "saved result"}
             session.add(
                 Artifact(
                     id="delivery",
@@ -116,13 +124,25 @@ async def test_remove_tree_preserves_history_files_and_request_identity(
                     size=14,
                 )
             )
-            session.add(ToolReceipt(id="receipt", task_id=root, result={"saved": True}))
             session.add(
-                Answer(
-                    id="answer",
+                Operation(
                     task_id=root,
+                    operation_id="receipt",
+                    tool="present",
+                    writer_epoch=1,
+                    input_ref="digest",
+                    receipt={"result": {"saved": True}},
+                )
+            )
+            session.add(
+                PendingAction(
+                    task_id=root,
+                    pause_id="pause",
                     call_id="question",
-                    answer={"saved": True},
+                    kind="question",
+                    payload={},
+                    resolved_at=now_utc(),
+                    resolution={"answer": {"saved": True}},
                 )
             )
         before = (await owner.get(f"/api/conversations/{cid}")).json()
@@ -136,21 +156,21 @@ async def test_remove_tree_preserves_history_files_and_request_identity(
         assert (await admin.get("/api/admin/tasks?offset=50")).json()["items"] == []
         overview = (await admin.get("/api/admin/overview")).json()
         assert overview["counts"]["tasks"] == 2
-        assert overview["statuses"] == {"completed": 2}
+        assert overview["statuses"] == {"succeeded": 2}
         assert (await owner.get(f"/api/conversations/{cid}")).json() == before
         assert len((await owner.get(f"/api/conversations/{cid}/tasks")).json()) == 2
         assert (await owner.get(f"/api/tasks/{child}")).status_code == 200
         assert file.read_text() == "saved delivery"
         async with app.state.db.sessions() as session:
             for identifier in (root, child):
-                assert (await session.get(Task, identifier)).admin_deleted_at
-            assert (await session.get(Task, unrelated)).admin_deleted_at is None
-            assert (await session.get(Task, root)).request_id == root
+                assert (await session.get(Task, identifier)).admin_hidden_at
+            assert (await session.get(Task, unrelated)).admin_hidden_at is None
+            assert (await session.get(Task, root)).request_key == root
             for model, identifier in (
                 (Conversation, cid),
                 (Artifact, "delivery"),
-                (ToolReceipt, "receipt"),
-                (Answer, "answer"),
+                (Operation, (root, "receipt")),
+                (PendingAction, (root, "pause", "question")),
             ):
                 assert await session.get(model, identifier) is not None
         # A lost deletion response can be retried without reviving or duplicating tasks.

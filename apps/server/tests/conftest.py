@@ -30,7 +30,7 @@ async def app(tmp_path):
         for email in ("one@example.com", "two@example.com"):
             await create_account(session, UserCreate(email=email, password=PASSWORD))
     # HTTP boundary tests do not pretend an in-memory fake worker proves recovery.
-    # Real PostgreSQL/DBOS/DSH restart acceptance is a separate process-level suite.
+    # Real restart tests use PostgreSQL and DBOS in independent processes.
     with application_logging(settings):
         yield app
     await app.state.db.engine.dispose()

@@ -5,6 +5,7 @@ from importlib.resources import files
 
 import pytest
 from conftest import authenticated
+from scenarios import staged_packages
 from sqlalchemy import select, text
 from test_default_skills import alembic
 from test_model_settings import admin
@@ -16,18 +17,18 @@ from orchmesh.platform.skills import (
     default_assistant_skills,
     freeze_skills,
     parse_bundle,
-    task_skills,
     unpack,
 )
 from orchmesh.storage import Base, Database, Skill, SkillInstallation, SkillRevision
 
 
-async def test_current_agent_creator_round_trips_the_official_dsh_parser(tmp_path):
+async def test_current_agent_creator_round_trips_the_official_harness_parser(tmp_path):
     bundle = bundles()["agent-creator"]
     directory = tmp_path / "agent-creator"
     unpack(bundle["files"], directory)
     assert (
-        await parse_bundle(Settings(_env_file=None), directory) == bundle["definition"]
+        await parse_bundle((directory / "SKILL.md").read_bytes())
+        == bundle["definition"]
     )
 
 
@@ -75,7 +76,7 @@ async def test_agent_creator_upgrade_keeps_previous_bindings_and_catalog_identit
         assert (await freeze_skills(session, [binding]))[0]["revision"] == old[
             "revision"
         ]
-        loaded = await task_skills(session, [binding], tmp_path)
+        loaded = await staged_packages(session, [binding], tmp_path)
         assert loaded[0]["content"] == old["definition"]["content"]
 
 
@@ -193,11 +194,8 @@ async def test_new_deployment_migration_and_packaged_resources_work_without_down
         async with db.engine.begin() as connection:
             await connection.run_sync(Base.metadata.create_all)
             await connection.execute(text("ALTER TABLE skill DROP COLUMN builtin"))
-            await connection.execute(
-                text("ALTER TABLE task DROP COLUMN workspace_cleaned_at")
-            )
         await alembic(settings, "stamp", "m20261104_agent_creator")
-        await alembic(settings, "upgrade", "head")
+        await alembic(settings, "upgrade", "n20261104_builtin_skills")
         async with db.sessions.begin() as session:
             await ensure_builtins(session)
             skills = list(await session.scalars(select(Skill)))

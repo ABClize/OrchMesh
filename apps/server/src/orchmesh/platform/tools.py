@@ -215,15 +215,17 @@ def definitions(
             {
                 "name": "find_skill",
                 "description": (
-                    "Search the public Skill marketplace by name and description. "
+                    "Search skills. Defaults to the public marketplace. "
+                    "Use scope=mine for personal skills and drafts, "
+                    "scope=current for this task. "
                     "Use query keywords to find candidates for installation or agent "
                     "configuration. Returns IDs, revisions and paginated metadata. "
-                    "An empty query browses the marketplace. Results are marketplace "
-                    "candidates, not this task's available or loaded Skills. "
+                    "An empty query browses the selected scope. "
                     "Preview a result with inspect_skill(id, scope=catalog). "
                     "Searching never installs, registers or loads a Skill."
                 ),
                 "parameters": {
+                    "scope": {"type": "string", "enum": ["mine", "current", "catalog"]},
                     "query": {
                         "type": "string",
                         "description": (
@@ -428,9 +430,24 @@ async def remember(session, task, args, key):
 
 async def invoke(service, token: Claim, name: str, args: dict, key: str):
     if name == "start_agent_task":
-        return await delegate(service, token, key, **args)
+        try:
+            return await delegate(service, token, key, **args)
+        except HTTPException as exc:
+            if exc.status_code != 404:
+                raise
+            raise PlatformToolError(
+                "AGENT_UNAVAILABLE",
+                "智能体或文件不可用，请用 discover_agents 核对已发布版本和文件授权。",
+            ) from None
     if name == "get_task_result":
-        return await task_result(service, token, args["task_id"])
+        try:
+            return await task_result(service, token, args["task_id"])
+        except HTTPException as exc:
+            if exc.status_code != 404:
+                raise
+            raise PlatformToolError(
+                "TASK_UNAVAILABLE", "请用 list_agent_tasks 获取本次协作的任务编号。"
+            ) from None
     if name == "list_agent_tasks":
         return {"tasks": await task_statuses(service, token)}
     if name == "save_skill_draft":
@@ -441,7 +458,10 @@ async def invoke(service, token: Claim, name: str, args: dict, key: str):
         task = await authorized(session, token, collaboration=name in COLLABORATION)
         if name == "wait_for_tasks":
             if not args["task_ids"] or len(args["task_ids"]) > 128:
-                raise PlatformToolError("INVALID_TARGETS", "Supply 1 to 128 task IDs.")
+                raise PlatformToolError(
+                    "INVALID_TARGETS",
+                    "请用 list_agent_tasks 获取 1 至 128 个任务编号。",
+                )
             raise CallDeferred()
         if name == "discover_agents":
             from .catalog import published_agent_catalog

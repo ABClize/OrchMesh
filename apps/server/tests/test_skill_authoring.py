@@ -6,14 +6,14 @@ from unittest.mock import Mock
 
 import pytest
 from conftest import authenticated
+from scenarios import execute_tool, provide_export, staged_packages
 from sqlalchemy import select
 from test_model_settings import admin
 from test_models import profiles
 from test_skills import bundle
 
-from orchmesh.platform.skills import task_skills
 from orchmesh.platform.tool_errors import PlatformToolError
-from orchmesh.platform.tools import definitions, invoke
+from orchmesh.platform.tools import definitions
 from orchmesh.storage import (
     Conversation,
     Skill,
@@ -201,7 +201,7 @@ async def test_private_ownership_frozen_submissions_review_and_retry(app, tmp_pa
         async with app.state.db.sessions() as s:
             task = await s.get(Task, tid)
             assert task.definition["skills"][0]["revision"] == d["revision"]
-            loaded = await task_skills(
+            loaded = await staged_packages(
                 s, task.definition["skills"], tmp_path / "historical"
             )
             assert loaded[0]["content"] == "PRIVATE_V1"
@@ -329,7 +329,9 @@ async def test_existing_private_trial_keeps_frozen_resources_and_history(app, tm
         async with app.state.db.sessions() as session:
             task = await session.get(Task, tid)
             assert task.definition["skills"][0]["revision"] == d["revision"]
-            await task_skills(session, task.definition["skills"], tmp_path / "trial")
+            await staged_packages(
+                session, task.definition["skills"], tmp_path / "trial"
+            )
             assert (
                 tmp_path / "trial/skills/business-proof/scripts/proof.py"
             ).read_text() == 'print("SCRIPT_V1")'
@@ -355,28 +357,20 @@ async def test_tool_saves_actual_bundle_idempotently_and_survives_workspace_remo
         tid = await manager.admit(owner, cid, "Create skill", "create-skill")
         async with app.state.db.sessions.begin() as session:
             task = await session.get(Task, tid)
-            task.sandbox = True
-        folder = manager.sandboxes.root(tid) / "work" / "proof"
+        folder = provide_export(monkeypatch, manager, tid) / "proof"
         folder.mkdir(parents=True)
         (folder / "SKILL.md").write_text(content())
         (folder / "assets").mkdir()
         (folder / "assets/raw.bin").write_bytes(b"\x00\xff\x80")
-        from orchmesh.workspace_access import read_tree
-
-        async def export_directory(task_id, relative, limit):
-            assert task_id == tid
-            return read_tree(manager.sandboxes.root(tid) / "work", relative, limit)
-
-        monkeypatch.setattr(manager.sandboxes, "read_directory", export_directory)
-        result = await invoke(
+        result = await execute_tool(
             manager, task, "save_skill_draft", {"path": "/workspace/proof"}, "save"
         )
-        preview = await invoke(
+        preview = await execute_tool(
             manager, task, "inspect_skill", {"id": result["draft_id"]}, "preview"
         )
         assert preview["version"] == result["version"]
         with pytest.raises(PlatformToolError) as missing_version:
-            await invoke(
+            await execute_tool(
                 manager,
                 task,
                 "save_skill_draft",
@@ -385,7 +379,7 @@ async def test_tool_saves_actual_bundle_idempotently_and_survives_workspace_remo
             )
         assert missing_version.value.code == "SKILL_DRAFT_VERSION_REQUIRED"
         (folder / "SKILL.md").write_text(content("UPDATED"))
-        updated = await invoke(
+        updated = await execute_tool(
             manager,
             task,
             "save_skill_draft",
@@ -398,7 +392,7 @@ async def test_tool_saves_actual_bundle_idempotently_and_survives_workspace_remo
         )
         assert updated["version"] == preview["version"] + 1
         with pytest.raises(PlatformToolError) as conflict:
-            await invoke(
+            await execute_tool(
                 manager,
                 task,
                 "save_skill_draft",
@@ -412,7 +406,7 @@ async def test_tool_saves_actual_bundle_idempotently_and_survives_workspace_remo
         assert conflict.value.code == "SKILL_DRAFT_CONFLICT"
         shutil.rmtree(folder)
         assert (
-            await invoke(
+            await execute_tool(
                 manager, task, "save_skill_draft", {"path": "/workspace/proof"}, "save"
             )
             == result
@@ -423,35 +417,14 @@ async def test_tool_saves_actual_bundle_idempotently_and_survives_workspace_remo
         assert base64.b64decode(detail["files"]["assets/raw.bin"]) == b"\x00\xff\x80"
         for path in ("/etc", "/workspace/../etc", "/workspace/missing"):
             with pytest.raises(ValueError):
-                await invoke(manager, task, "save_skill_draft", {"path": path}, path)
+                await execute_tool(
+                    manager, task, "save_skill_draft", {"path": path}, path
+                )
         async with app.state.db.sessions() as session:
             assert len(list(await session.scalars(select(SkillDraft)))) == 1
             assert not list(await session.scalars(select(Skill)))
-        assert "save_skill_draft" in {
-            t["name"] for t in definitions(False, False, True)
-        }
-        assert "save_skill_draft" not in {t["name"] for t in definitions(True, True)}
-
-
-def test_workspace_package_rejects_symlinks_hardlinks_and_special_files(tmp_path):
-    from orchmesh.workspace_access import read_tree
-
-    source = tmp_path / "source"
-    source.mkdir()
-    (source / "SKILL.md").write_text(content())
-    (source / "leak").symlink_to("/etc/passwd")
-    with pytest.raises(OSError):
-        read_tree(tmp_path, "source", 1024)
-    (source / "leak").unlink()
-    import os
-
-    os.link(source / "SKILL.md", source / "hardlink")
-    with pytest.raises(ValueError, match="regular"):
-        read_tree(tmp_path, "source", 1024)
-    (source / "hardlink").unlink()
-    os.mkfifo(source / "pipe")
-    with pytest.raises(ValueError, match="regular"):
-        read_tree(tmp_path, "source", 1024)
+        assert "save_skill_draft" in {t["name"] for t in definitions(True, True)}
+        assert "save_skill_draft" not in {t["name"] for t in definitions(False, True)}
 
 
 async def test_review_migration_preserves_old_catalog_and_public_history(tmp_path):

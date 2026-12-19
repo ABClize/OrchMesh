@@ -4,9 +4,12 @@ from unittest.mock import Mock
 
 import pytest
 from conftest import authenticated
+from scenarios import complete, start
+from test_task_coordination import published
 
 from orchmesh.config import ModelProfile, Settings
-from orchmesh.dsh.configuration import validate_model
+from orchmesh.models import validate_model
+from orchmesh.platform.coordination import delegate
 from orchmesh.storage import Task
 
 
@@ -54,9 +57,7 @@ async def test_model_selection_capabilities_ownership_and_snapshot(app):
             frozen = dict(root.model)
             assert frozen["id"] == "wire-fast" and frozen["reasoning"] == "high"
             assert "private-fast" not in str(frozen)
-            root.status = "completed"
-            # The mocked DBOS client never dispatched a Session writer.
-            root.session_start_seq = root.session_end_seq = 0
+        await complete(manager, root_id)
         assert (
             await one.put(url, json={"model_id": "plain", "reasoning": "high"})
         ).status_code == 422
@@ -72,7 +73,11 @@ async def test_model_selection_capabilities_ownership_and_snapshot(app):
             assert second.model["id"] == "wire-plain"
             assert second.model["efforts"] is False
         # Child requests inherit the admitted parent's model, including its effort.
-        child_id = await manager.admit(owner, cid, "child", "child", parent=second)
+        token = await start(manager, second.id)
+        result = await delegate(
+            manager, token, "call", await published(manager, owner), "child", "child"
+        )
+        child_id = result["task_id"]
         async with app.state.db.sessions() as session:
             assert (await session.get(Task, child_id)).model == second.model
 
@@ -91,7 +96,7 @@ def test_model_config_rejects_duplicates_bad_default_and_redacts_keys(tmp_path):
         validate_model(settings)
 
 
-def test_legacy_model_keeps_dsh_catalog_defaults(tmp_path):
+def test_legacy_model_keeps_unset_provider_defaults(tmp_path):
     settings = Settings(
         _env_file=None,
         data_dir=tmp_path,

@@ -14,12 +14,10 @@ from .config import Settings
 from .storage import User
 
 PROMPT_ROOT = Path(__file__).with_name("prompts")
-DEFAULT_CONTINUATION = (PROMPT_ROOT / "continuation.md").read_text().strip()
 
 
 class Prompts(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
-    continuation: str = Field(min_length=1, max_length=32000)
     assistant: str = Field(min_length=1, max_length=32000)
     platform: str = Field(min_length=1, max_length=32000)
 
@@ -27,7 +25,7 @@ class Prompts(BaseModel):
 DEFAULTS = Prompts(
     **{
         key: (PROMPT_ROOT / f"{key}.md").read_text().strip()
-        for key in ("assistant", "platform", "continuation")
+        for key in ("assistant", "platform")
     }
 )
 
@@ -40,7 +38,8 @@ def read_prompts(settings: Settings) -> Prompts:
     # Creation instructions now live in agent-creator. Keep the legacy file
     # intact and preserve every other administrator customization.
     values.pop("builder", None)
-    return Prompts.model_validate({"continuation": DEFAULT_CONTINUATION, **values})
+    values.pop("continuation", None)
+    return Prompts.model_validate(values)
 
 
 def revision(prompts: Prompts) -> str:

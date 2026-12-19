@@ -2,18 +2,17 @@ from contextlib import aclosing
 
 import pytest
 from conftest import authenticated
-from test_session_lifecycle import configure
+from scenarios import configure, execute_tool
 
 from orchmesh.platform.builtin_skills import ensure_builtins
 from orchmesh.platform.tool_errors import PlatformToolError
-from orchmesh.platform.tools import invoke
 from orchmesh.storage import Task
 
 
 async def test_skill_preview_uses_exact_names_and_reports_incorrect_ids(
     app, monkeypatch
 ):
-    manager = configure(app, monkeypatch)
+    manager = configure(app)
     async with app.state.db.sessions.begin() as session:
         await ensure_builtins(session)
     client = await authenticated(app)
@@ -32,7 +31,7 @@ async def test_skill_preview_uses_exact_names_and_reports_incorrect_ids(
         )
         incorrect_id = bound["id"] + "x"
         for scope in ("current", "mine", "catalog"):
-            result = await invoke(
+            result = await execute_tool(
                 manager,
                 task,
                 "inspect_skill",
@@ -46,7 +45,7 @@ async def test_skill_preview_uses_exact_names_and_reports_incorrect_ids(
                 {"id": incorrect_id, "name": "agent-creator"},
             ):
                 with pytest.raises(PlatformToolError) as failure:
-                    await invoke(
+                    await execute_tool(
                         manager,
                         task,
                         "inspect_skill",
@@ -57,7 +56,7 @@ async def test_skill_preview_uses_exact_names_and_reports_incorrect_ids(
                 assert "完整 ID" in failure.value.public_message
                 assert "name" in failure.value.public_message
         with pytest.raises(PlatformToolError) as missing:
-            await invoke(manager, task, "inspect_skill", {}, "missing-selector")
+            await execute_tool(manager, task, "inspect_skill", {}, "missing-selector")
         assert missing.value.code == "SKILL_SELECTOR_REQUIRED"
 
         drafts = []
@@ -72,11 +71,11 @@ async def test_skill_preview_uses_exact_names_and_reports_incorrect_ids(
             assert response.status_code == 200, response.text
             drafts.append(response.json())
         with pytest.raises(PlatformToolError) as ambiguous:
-            await invoke(
+            await execute_tool(
                 manager, task, "inspect_skill", {"name": "same-name"}, "ambiguous"
             )
         assert ambiguous.value.code == "AMBIGUOUS_SKILL_NAME"
-        selected = await invoke(
+        selected = await execute_tool(
             manager, task, "inspect_skill", {"id": drafts[0]["id"]}, "exact-draft"
         )
         assert selected["id"] == drafts[0]["id"]

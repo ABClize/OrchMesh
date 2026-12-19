@@ -47,7 +47,7 @@ async def test_agent_creator_migration_installs_once_and_preserves_history(tmp_p
             bundle = await session.get(SkillRevision, revision)
             unpack(bundle.files, tmp_path / "agent-creator")
             assert (
-                await parse_bundle(settings, tmp_path / "agent-creator")
+                await parse_bundle((tmp_path / "agent-creator/SKILL.md").read_bytes())
                 == bundle.definition
             )
             await session.delete(

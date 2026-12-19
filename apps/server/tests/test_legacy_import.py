@@ -1,4 +1,4 @@
-from orchmesh.dsh.events import Adapter, history, message
+from orchmesh.legacy.events import Adapter, history, message
 
 
 def test_native_tool_errors_and_results_reach_existing_cards():
@@ -55,7 +55,7 @@ def test_history_keeps_chat_across_compaction_without_system_prompt_leak():
 
 
 def test_streaming_is_visible_before_message_settlement():
-    from orchmesh.dsh.messages import Messages
+    from orchmesh.legacy.messages import Messages
 
     adapter, projection = Adapter(), Messages()
     for frame in [
@@ -73,7 +73,7 @@ def test_streaming_is_visible_before_message_settlement():
 
 
 def test_native_delivery_updates_tool_result_for_live_and_cold_views():
-    from orchmesh.dsh.messages import Messages
+    from orchmesh.legacy.messages import Messages
 
     result = {
         "type": "tool/result",
@@ -104,7 +104,7 @@ def test_native_delivery_updates_tool_result_for_live_and_cold_views():
 
 
 def test_internal_continuation_is_not_displayed_as_user_instruction():
-    from orchmesh.dsh.events import message
+    from orchmesh.legacy.events import message
 
     assert (
         message(

@@ -1,4 +1,3 @@
-import uuid
 from contextlib import aclosing
 from unittest.mock import Mock
 
@@ -8,7 +7,7 @@ from test_models import profiles
 from test_skill_authoring import content, create
 from test_skills import bundle
 
-from orchmesh.platform.mcp import decrypt, encrypt, task_mcps
+from orchmesh.platform.mcp import decrypt, encrypt
 from orchmesh.storage import McpServer, Task
 
 
@@ -42,11 +41,11 @@ async def test_mcp_is_private_direct_settings_and_automatically_available(app):
         await one.put(
             f"/api/mcp/{item['id']}/state", json={"id": item["id"], "enabled": True}
         )
-        uid = uuid.UUID((await one.get("/api/me")).json()["id"])
+
         async with app.state.db.sessions() as s:
             stored = await s.get(McpServer, item["id"])
             assert "private-token" not in stored.encrypted_config
-            configs = await task_mcps(s, app.state.manager.settings, uid)
+            configs = [decrypt(app.state.manager.settings, stored)]
             assert (
                 configs[0]["headers"]["Authorization"]
                 == "Bearer private-token-never-in-logs"
@@ -56,22 +55,31 @@ async def test_mcp_is_private_direct_settings_and_automatically_available(app):
             legacy.pop("transport")
             stored.encrypted_config = encrypt(app.state.manager.settings, legacy)
             await s.commit()
-            assert (await task_mcps(s, app.state.manager.settings, uid))[0][
-                "transport"
-            ] == "streamable-http"
+            assert (
+                decrypt(app.state.manager.settings, await s.get(McpServer, item["id"]))[
+                    "transport"
+                ]
+                == "streamable-http"
+            )
         # Editing the address updates the connection directly; no release/version step.
         changed = await one.put(
             f"/api/mcp/{item['id']}",
             json={"url": "https://changed.example.com/sse", "transport": "sse"},
         )
-        assert changed.status_code == 200 and changed.json()["has_credentials"]
+        assert changed.status_code == 200 and not changed.json()["has_credentials"]
         async with app.state.db.sessions() as s:
-            assert (await task_mcps(s, app.state.manager.settings, uid))[0][
-                "url"
-            ] == "https://changed.example.com/sse"
-            assert (await task_mcps(s, app.state.manager.settings, uid))[0][
-                "transport"
-            ] == "sse"
+            assert (
+                decrypt(app.state.manager.settings, await s.get(McpServer, item["id"]))[
+                    "url"
+                ]
+                == "https://changed.example.com/sse"
+            )
+            assert (
+                decrypt(app.state.manager.settings, await s.get(McpServer, item["id"]))[
+                    "transport"
+                ]
+                == "sse"
+            )
         changed = await one.put(
             f"/api/mcp/{item['id']}",
             json={"url": "https://changed.example.com/other-sse"},
@@ -84,7 +92,7 @@ async def test_mcp_is_private_direct_settings_and_automatically_available(app):
             )
         ).status_code == 200
         async with app.state.db.sessions() as s:
-            assert await task_mcps(s, app.state.manager.settings, uid) == []
+            assert not (await s.get(McpServer, item["id"])).enabled
         cleared = await one.put(
             f"/api/mcp/{item['id']}",
             json={"url": item["url"], "clear_credentials": True},

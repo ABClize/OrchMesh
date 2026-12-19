@@ -49,6 +49,7 @@ class ExecutionSpec(BaseModel):
     definition: dict
     model: dict
     platform_prompt: str
+    run_timeout: int
     grants: list[dict]
     mcps: list[dict]
     checkpoint: str | None
@@ -257,6 +258,7 @@ async def create_task(
         definition={k: v for k, v in effective.items() if base.get(k) != v},
         model=model,
         platform_prompt=prompts.platform,
+        run_timeout=settings.run_timeout,
         grants=await file_grants(session, conversation, parent, request.input_ids),
         mcps=[connection_grant(s) for s in servers],
         checkpoint=prior.get("checkpoint"),

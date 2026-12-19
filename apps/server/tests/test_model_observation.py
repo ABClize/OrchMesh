@@ -1,64 +1,86 @@
-"""Model timing uses the pinned SDK and its packed delta representation."""
+"""Only typed, public content and valid request timing cross the API."""
 
-import asyncio
-import json
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 
-from orchmesh.config import Settings
-from orchmesh.platform import sessions
+from pydantic_ai.messages import (
+    ModelRequest,
+    ModelResponse,
+    TextPart,
+    ThinkingPart,
+    ToolCallPart,
+    ToolReturnPart,
+)
+from pydantic_ai.usage import RequestUsage
+
 from orchmesh.platform.observation import public_event
+from orchmesh.platform.transcript import events, project
 
 
-async def test_native_packed_stream_timing_without_private_envelope(tmp_path):
-    settings = Settings(_env_file=None)
-    script = """
-import { Context } from '@deepseek-ai/cordis';
-import * as Jsonl from '@deepseek-ai/dsh-session-persistence-jsonl';
-import { AssistantStreamAccumulator,
-  createAssistantMessage } from '@deepseek-ai/dsh-llm';
-const ctx = new Context();
-await ctx.plugin(Jsonl, {root:process.argv[1], compression:'none'}).await();
-const handle = await ctx.sessionPersistence.create({version:4,id:'timing-test',
-  createdAt:1000,isSeeded:false});
-const stream = new AssistantStreamAccumulator();
-stream.push({time:1100,chunk:{type:'reasoning-delta',index:0,text:''}});
-stream.push({time:1200,chunk:{type:'reasoning-delta',index:0,text:'secret reasoning'}});
-stream.push({time:1300,chunk:{type:'reasoning-delta',index:0,text:'continued'}});
-stream.push({time:1400,chunk:{type:'finish',reason:{kind:'stop'}}});
-await handle.append([
-  {seq:0,time:900,type:'turn/start',data:{turn:1}},
-  {seq:1,time:1000,type:'step/start',data:{turn:1,step:1}},
-  {seq:2,time:1500,type:'assistant/message',surfaceOp:'append',data:{turn:1,step:1,
-    message:createAssistantMessage({content:[{type:'text',text:'OK'}],
-      source:{provider:'test',model:'test'}}),
-    stream:stream.snapshot(),usage:{inputTokens:3,outputTokens:2}}},
-]);
-await handle.flush(); await handle.close(); await ctx.fiber.dispose();
-"""
-    proc = await asyncio.create_subprocess_exec(
-        "node",
-        "--input-type=module",
-        "-e",
-        script,
-        str(tmp_path),
-        cwd=settings.runtime_dir,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
+def test_model_times_follow_recorded_request_and_duration_without_exposing_reasoning():
+    start = datetime(2026, 12, 20, tzinfo=UTC)
+    t = int(start.timestamp() * 1000)
+    task = SimpleNamespace(
+        id="proof",
+        created_at=start,
+        finished_at=start + timedelta(seconds=2),
+        status="succeeded",
     )
-    try:
-        output, error = await asyncio.wait_for(proc.communicate(), 15)
-    finally:
-        if proc.returncode is None:
-            proc.kill()
-            await proc.wait()
-    assert proc.returncode == 0, error.decode() + output.decode()
-    # Extraction works when the reader begins on the settlement page.
-    log = await sessions.read(settings, tmp_path, "timing-test", 2, 1)
-    projected = public_event("task", log.events[0])
-    assert projected is not None
-    assert projected.data["timing"] == {"firstTokenTime": 1200, "finishReason": "stop"}
-    assert projected.data["usage"] == {"inputTokens": 3, "outputTokens": 2}
-    assert "stream" not in projected.data
-    assert "secret reasoning" not in json.dumps(projected.model_dump())
+    messages = project(
+        [
+            ModelRequest.user_text_prompt(
+                "prompt", instructions="private instructions"
+            ),
+            ModelResponse(
+                [ThinkingPart("private reasoning"), TextPart("hello")],
+                request_timestamp=start + timedelta(milliseconds=20),
+                timestamp=start + timedelta(milliseconds=300),
+                duration=timedelta(milliseconds=500),
+                usage=RequestUsage(input_tokens=4, output_tokens=2),
+                finish_reason="stop",
+                provider_details={"raw": "private envelope"},
+                metadata={"orchmesh_visible": t + 100, "other": "private credential"},
+            ),
+        ]
+    )
+    raw = events(task, messages)
+    assert not any("private" in str(row) for row in [messages, raw])
+    assert next(e["time"] for e in raw if e["type"] == "step/start") == t + 20
+    reply = public_event(
+        task.id, next(e for e in raw if e["type"] == "assistant/message")
+    )
+    assert reply.time == t + 520 and reply.data["timing"] == {
+        "finishReason": "stop",
+        "firstTokenTime": t + 100,
+    }
+    assert reply.data["usage"] == {"inputTokens": 4, "outputTokens": 2}
+
+
+def test_tool_calls_and_answers_exclude_provider_metadata():
+    entries = project(
+        [
+            ModelResponse(
+                [
+                    ToolCallPart(
+                        "ask_user_question", {"questions": [{"header": "city"}]}, "what"
+                    )
+                ]
+            ),
+            ModelRequest(
+                [
+                    ToolReturnPart(
+                        "ask_user_question",
+                        {"city": ["Shanghai"]},
+                        "what",
+                        metadata={"secret": "private"},
+                    )
+                ]
+            ),
+        ]
+    )
+    assert entries[0]["content"][0]["arguments"]["questions"][0]["id"] == "city"
+    assert entries[1]["toolCallId"] == "what" and "Shanghai" in str(entries[1])
+    assert "private" not in str(entries)
 
 
 def test_timing_projection_rejects_diagnostic_and_nonfinite_fields():

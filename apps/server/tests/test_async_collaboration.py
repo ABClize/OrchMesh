@@ -1,177 +1,116 @@
-import uuid
-from unittest.mock import AsyncMock
+"""Only the creator owns stop. Waiting never grants access to another tree."""
+
+from contextlib import aclosing
 
 import pytest
-from sqlalchemy import select
+from conftest import authenticated
+from fastapi import HTTPException
+from test_task_coordination import series
 
-from orchmesh.storage import Task, TaskWait
+from orchmesh.platform.coordination import delegate, task_result, task_statuses
+from orchmesh.platform.lifecycle import advance, confirm_stop, finish
+from orchmesh.platform.pauses import Action, pause
+from orchmesh.storage import Task
 
 
-async def seed(app):
-    owner = uuid.uuid4()
-    async with app.state.db.sessions.begin() as session:
-        for identifier, parent in (("root", None), ("a", "root"), ("b", "root")):
-            session.add(
-                Task(
-                    id=identifier,
-                    owner_id=owner,
-                    root_id="root",
-                    parent_id=parent,
-                    request_id=f"a2a:root:{identifier}",
-                    conversation_id="c",
-                    agent_id="agent",
-                    prompt="work",
-                    definition={},
-                    status="running",
-                )
+async def test_result_requires_explicit_owned_terminal_read(app):
+    async with aclosing(await authenticated(app)) as client:
+        service, root, child = await series(app, client, 1)
+        before = await task_result(service, root, child.task_id)
+        assert before["status"] == "running" and "result" not in before
+        async with service.db.sessions.begin() as session:
+            await finish(
+                session,
+                service,
+                child,
+                "succeeded",
+                {"summary": "final", "private": "hidden"},
             )
-        session.add(
-            Task(
-                id="foreign",
-                owner_id=uuid.uuid4(),
-                root_id="root",
-                request_id="foreign",
-                conversation_id="other",
-                prompt="private",
-                definition={},
-                status="running",
+        assert "final" not in str(await task_statuses(service, root))
+        after = await task_result(service, root, child.task_id)
+        assert after["result"] == "final" and "hidden" not in str(after)
+        assert not ({"prompt", "messages", "model", "inputs"} & after.keys())
+        new_cid = (await client.post("/api/conversations")).json()["id"]
+        foreign = await service.admit(root.owner, new_cid, "Separate", "other")
+        with pytest.raises(HTTPException) as err:
+            await task_result(service, root, foreign)
+        assert err.value.status_code == 404
+        async with service.db.sessions.begin() as session:
+            p = await pause(
+                session,
+                root,
+                [
+                    Action(
+                        "read",
+                        "wait",
+                        {"task_ids": [child.task_id, foreign], "mode": "any"},
+                    )
+                ],
             )
-        )
-    async with app.state.db.sessions() as session:
-        return await session.get(Task, "root"), await session.get(Task, "a")
+        async with service.db.sessions.begin() as session:
+            results = (await advance(session, service, root.task_id, p)).results
+            assert set(results["read"]) == {"error"}
 
 
-async def test_start_reuses_admitted_work_without_wait_or_recovery_barrier(
-    app, monkeypatch
+async def test_parent_terminal_publication_waits_for_all_owned_children(app):
+    async with aclosing(await authenticated(app)) as client:
+        service, root, left, right = await series(app, client)
+        begin = service.db.sessions.begin
+        async with begin() as session:
+            joined = await finish(
+                session, service, root, "succeeded", {"summary": "finished"}
+            )
+        async with begin() as session:
+            assert (await session.get(Task, root.task_id)).resolution is None
+            await finish(session, service, left, "succeeded", {"summary": "partial"})
+        async with begin() as session:
+            assert (await advance(session, service, root.task_id, joined)).token is None
+            await finish(session, service, right, "failed", {"error": "failed"})
+        service.client.send_bulk_in_transaction.assert_called_once()
+        async with begin() as session:
+            assert await advance(session, service, root.task_id, joined) is None
+            task = await session.get(Task, root.task_id)
+            assert (
+                task.status == "succeeded" and task.resolution["summary"] == "finished"
+            )
+
+
+async def test_parent_failure_stops_active_descendants_and_publishes_original_failure(
+    app,
 ):
-    parent, _ = await seed(app)
-    protocol = app.state.manager.protocol
-    wait = AsyncMock(side_effect=AssertionError("start must not wait"))
-    monkeypatch.setattr(protocol, "wait_status", wait)
-    first = await protocol.start(
-        parent, {"agent_id": "agent", "task": "work", "work_key": "a"}
-    )
-    second = await protocol.start(
-        parent, {"agent_id": "agent", "task": "work", "work_key": "a"}
-    )
-    assert first == second == {"task_id": "a", "status": "running", "accepted": True}
-    assert await protocol.recover_dependencies(parent, include_children=False) == []
-    async with app.state.db.sessions() as session:
-        assert (await session.scalars(select(TaskWait))).all() == []
-    with pytest.raises(ValueError, match="different assignment"):
-        await protocol.start(
-            parent, {"agent_id": "agent", "task": "changed", "work_key": "a"}
-        )
+    async with aclosing(await authenticated(app)) as client:
+        service, root, child = await series(app, client, 1)
+        begin = service.db.sessions.begin
+        async with begin() as session:
+            pid = await finish(session, service, root, "failed", {"error": "provider"})
+        async with begin() as session:
+            assert (await session.get(Task, child.task_id)).status == "cancelling"
+            assert (await session.get(Task, root.task_id)).status == "waiting"
+            await confirm_stop(session, service, child.task_id)
+        async with begin() as session:
+            await advance(session, service, root.task_id, pid)
+            row = await session.get(Task, root.task_id)
+            assert row.status == "failed" and row.error == "provider"
 
 
-async def test_collect_validates_entire_batch_and_returns_individual_failure(
-    app, monkeypatch
-):
-    parent, child = await seed(app)
-    protocol = app.state.manager.protocol
+async def test_retry_is_explicit_and_limited_to_failed_work_of_caller(app):
+    async with aclosing(await authenticated(app)) as client:
+        service, root, left, right = await series(app, client)
+        agent = (await task_result(service, root, left.task_id))["agent_id"]
+        args = (agent, "补齐报价", "new-key")
 
-    async def finish(identifier, owner):
-        async with app.state.db.sessions.begin() as session:
-            row = await session.get(Task, identifier)
-            row.status = "failed" if identifier == "b" else "completed"
+        async def redo(token):
+            return await delegate(service, token, "retry", *args, retry_of=left.task_id)
 
-    wait = AsyncMock(side_effect=finish)
-    monkeypatch.setattr(protocol, "wait_status", wait)
-    with pytest.raises(ValueError, match="owned collaboration"):
-        await protocol.collect(parent, ["a", "foreign"])
-    with pytest.raises(ValueError, match="ancestor"):
-        await protocol.collect(child, ["root"])
-    with pytest.raises(ValueError, match="non-empty"):
-        await protocol.collect(parent, [])
-    async with app.state.db.sessions() as session:
-        assert (await session.scalars(select(TaskWait))).all() == []
-    wait.assert_not_awaited()
-    result = await protocol.collect(parent, ["a", "b", "a"])
-    assert [task["status"] for task in result["tasks"]] == ["completed", "failed"]
-    assert wait.await_count == 2
-    wait.reset_mock()
-    restored = await protocol.recover_dependencies(parent, include_children=False)
-    assert restored == []
-    assert all("result" not in item for item in result["tasks"])
-
-
-async def test_any_uses_dbos_and_preserves_mode_on_interruption(app, monkeypatch):
-    from dbos import DBOS
-
-    parent, _ = await seed(app)
-    protocol = app.state.manager.protocol
-    handles = AsyncMock(side_effect=lambda identifier: identifier)
-    monkeypatch.setattr(DBOS, "retrieve_workflow_async", handles)
-    first = AsyncMock(side_effect=RuntimeError("interrupted"))
-    monkeypatch.setattr(DBOS, "wait_first_async", first)
-    with pytest.raises(RuntimeError, match="interrupted"):
-        await protocol.collect(parent, ["a", "b"], "any")
-    async with app.state.db.sessions() as session:
-        assert [r.mode for r in await session.scalars(select(TaskWait))] == [
-            "any",
-            "any",
-        ]
-
-    async def finish(handles):
-        async with app.state.db.sessions.begin() as session:
-            row = await session.get(Task, "b")
-            row.status = "completed"
-
-    first.side_effect = finish
-    restored = await protocol.recover_dependencies(parent, include_children=False)
-    assert [r["status"] for r in restored] == ["running", "completed"]
-    assert all(set(r) == {"task_id", "agent_id", "name", "status"} for r in restored)
-    async with app.state.db.sessions() as session:
-        assert list(await session.scalars(select(TaskWait))) == []
-    first.reset_mock()
-    await protocol.collect(parent, ["a", "b"], "any")
-    first.assert_not_awaited()
-    with pytest.raises(ValueError, match="mode"):
-        await protocol.collect(parent, ["a"], "invalid")
-
-
-async def test_result_requires_explicit_owned_terminal_read(app, monkeypatch):
-    parent, _ = await seed(app)
-    protocol = app.state.manager.protocol
-    read = AsyncMock(return_value={"task_id": "a", "result": ["final only"]})
-    monkeypatch.setattr(protocol, "result", read)
-    assert "result" not in await protocol.read_result(parent, "a")
-    read.assert_not_awaited()
-    with pytest.raises(ValueError, match="owned collaboration"):
-        await protocol.read_result(parent, "foreign")
-    async with app.state.db.sessions.begin() as session:
-        row = await session.get(Task, "a")
-        row.status = "completed"
-    assert (await protocol.read_result(parent, "a"))["result"] == ["final only"]
-
-
-@pytest.mark.parametrize("status", ["completed", "waiting_message"])
-async def test_a2a_result_projects_final_text_not_history(app, monkeypatch, status):
-    await seed(app)
-    protocol = app.state.manager.protocol
-    async with app.state.db.sessions.begin() as session:
-        row = await session.get(Task, "a")
-        row.status = status
-        row.a2a_id = "a2a-a"
-        row.a2a_context = "context"
-        row.messages = [
-            {"role": "user", "content": [{"type": "text", "text": "private prompt"}]},
-            {"role": "toolResult", "content": [{"type": "text", "text": "tool log"}]},
-            {
-                "role": "assistant",
-                "content": [{"type": "text", "text": "final answer"}],
-            },
-        ]
-    monkeypatch.setattr(protocol.store, "get", AsyncMock(return_value=None))
-    save = AsyncMock()
-    monkeypatch.setattr(protocol.store, "save", save)
-    await protocol.project("a")
-    value = save.call_args.args[0]
-    from a2a.types import TaskState
-
-    assert value.status.state == (
-        TaskState.TASK_STATE_INPUT_REQUIRED
-        if status == "waiting_message"
-        else TaskState.TASK_STATE_COMPLETED
-    )
-    assert [p.text for a in value.artifacts for p in a.parts] == ["final answer"]
+        with pytest.raises(HTTPException):
+            await redo(root)
+        async with service.db.sessions.begin() as session:
+            await finish(session, service, left, "failed", {"error": "gone"})
+        with pytest.raises(HTTPException):
+            await redo(right)
+        new = await redo(root)
+        assert new["task_id"] != left.task_id and await redo(root) == new
+        async with service.db.sessions() as session:
+            assert (
+                await session.get(Task, new["task_id"])
+            ).inputs.retry_of == left.task_id

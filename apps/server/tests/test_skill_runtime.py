@@ -1,193 +1,110 @@
-"""Bound skills receive the official filesystem dependency before model input."""
+"""Reading authorized skills never implies permission to run code."""
 
-import asyncio
-import json
+import base64
 import uuid
 from contextlib import aclosing
-from pathlib import Path
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import Mock
 
 import pytest
 from conftest import authenticated
-from test_session_lifecycle import admit, configure
+from scenarios import task_row
 
-import orchmesh.platform.engine as engine_module
-import orchmesh.platform.skill_runtime as skill_runtime_module
-import orchmesh.platform.skills as skill_module
-from orchmesh.config import Settings
-from orchmesh.platform.sessions import SessionLog
-from orchmesh.storage import Task
+from orchmesh.platform.agent import prepare
+from orchmesh.platform.capabilities import authorize_invocation
+from orchmesh.platform.coordination import Claim
+from orchmesh.platform.tool_errors import PlatformToolError
+from orchmesh.platform.workspace_tools import invoke
+from orchmesh.storage import SkillRevision, Task
+
+
+def package():
+    return SkillRevision(
+        id="v1",
+        definition={
+            "name": "test-skill",
+            "invocation": {"userInvocable": True, "modelInvocable": False},
+        },
+        files={
+            "SKILL.md": base64.b64encode(b"Private body").decode(),
+            "scripts/example.py": base64.b64encode(b"print('sample')").decode(),
+        },
+    )
+
+
+BINDING = {
+    "id": "sample",
+    "name": "test-skill",
+    "revision": "v1",
+    "description": "A skill",
+}
 
 
 @pytest.mark.parametrize(
     "bound,executing", [(False, False), (True, False), (False, True), (True, True)]
 )
-@pytest.mark.parametrize("has_peer", [False, True])
-async def test_skill_environment_is_ready_without_granting_execution(
-    app, monkeypatch, bound, executing, has_peer
-):
-    manager = configure(app, monkeypatch)
-    client = await authenticated(app)
-    skill = {"name": "runtime-proof", "description": "Proof", "content": "SKILL_BODY"}
-    loader = AsyncMock(return_value=[skill] if bound else [])
-    monkeypatch.setattr(skill_module, "task_skills", loader)
-    guidance = [{"name": "runtime-proof", "guidance": "BOUND_RUNTIME_GUIDANCE"}]
-    guidance_loader = AsyncMock(return_value=guidance if bound else [])
-    monkeypatch.setattr(skill_runtime_module, "skill_runtime_guidance", guidance_loader)
-    start = AsyncMock(return_value=({"helper": "/fake/helper", "hash": "test"}, {}))
-    monkeypatch.setattr(manager.sandboxes, "start", start)
-    captured = {}
-
-    class Input:
-        def write(self, value):
-            packet = json.loads(value)
-            if "config" in packet:
-                captured.update(packet["config"])
-
-        async def drain(self):
-            pass
-
-    class Output:
-        async def __aiter__(self):
-            for packet in [
-                {
-                    "type": "scope",
-                    "id": "scope",
-                    "sessionId": captured["sessionId"],
-                    "startSeq": 0,
-                },
-                {
-                    "type": "result",
-                    "phase": "completed",
-                    "events": [],
-                    "endSeqExclusive": 0,
-                },
-            ]:
-                yield (json.dumps(packet) + "\n").encode()
-
-    class Process:
-        returncode = None
-        stdin = Input()
-        stdout = Output()
-        stderr = Mock(read=AsyncMock(return_value=b""))
-
-        async def wait(self):
-            self.returncode = 0
-            return 0
-
-    monkeypatch.setattr(
-        engine_module.asyncio,
-        "create_subprocess_exec",
-        AsyncMock(return_value=Process()),
-    )
-    monkeypatch.setattr(
-        engine_module, "read_session", AsyncMock(return_value=SessionLog(True, 0, []))
-    )
-    async with aclosing(client):
-        owner, cid, task_id = await admit(manager, client)
-        async with manager.db.sessions.begin() as session:
-            task = await session.get(Task, task_id)
-            task.sandbox = executing
-            task.definition = {
-                **task.definition,
-                "skills": [{"id": "frozen-skill", "revision": "frozen-revision"}]
-                if bound
-                else [],
-                "tools": []
-                if bound and not executing
-                else ["execution", "collaboration"],
-            }
-            # Root IDs are not a substitute for explicit owner filtering. The
-            # context should contain other assignments, never the caller itself.
-            for identifier, task_owner, root_id in (
-                ("foreign", uuid.uuid4(), task.root_id),
-                ("unrelated", owner, "another-root"),
-                *([("peer", owner, task.root_id)] if has_peer else []),
-            ):
-                session.add(
-                    Task(
-                        id=identifier,
-                        owner_id=task_owner,
-                        request_id=identifier,
-                        conversation_id=cid,
-                        root_id=root_id,
-                        parent_id=task_id,
-                        definition={},
-                        prompt="Other assignment",
-                        status="completed",
-                    )
-                )
-        await manager.run(task_id, False, None)
-    assert captured["skills"] == ([skill] if bound else [])
-    assert bool(captured["remote"]) is (bound or executing)
-    assert captured["execution"] is executing
-    collaboration = json.loads(
-        next(
-            part["text"]
-            for part in captured["promptParts"]
-            if part["name"] == "orchmesh-collaboration"
+async def test_file_tools_follow_only_admitted_authority(app, bound, executing):
+    service = app.state.manager
+    async with aclosing(await authenticated(app)) as client:
+        owner = uuid.UUID((await client.get("/api/me")).json()["id"])
+        cid = (await client.post("/api/conversations")).json()["id"]
+        task = task_row(
+            owner, cid, outcome=None, tools=["execution"] if executing else []
         )
-    )["collaboration"]
-    assert [item["id"] for item in collaboration] == (["peer"] if has_peer else [])
-    runtime_parts = [
-        part
-        for part in captured["promptParts"]
-        if part["name"] == "orchmesh-skill_runtime_guidance"
-    ]
-    assert bool(runtime_parts) is bound
-    if bound:
+        if bound:
+            task.inputs.execution_spec["definition"]["skills"] = [BINDING]
+        token = Claim.current(task)
+        async with service.db.sessions.begin() as session:
+            session.add_all([task, package()])
+        async with service.db.sessions.begin() as session:
+            task = await session.get(Task, token.task_id)
+            prepared = await prepare(session, task, token)
+        available = {t["name"] for t in prepared.catalog}
         assert (
-            json.loads(runtime_parts[0]["text"])["skill_runtime_guidance"] == guidance
+            not {"request_execution", "bash", "save_skill_draft", "save_agent_draft"}
+            & available
         )
-    guidance_loader.assert_awaited_once()
-    discovery = next(
-        part
-        for part in captured["promptParts"]
-        if part["name"] == "orchmesh-agent-discovery"
-    )
-    discovery_state = json.loads(discovery["text"])
-    assert discovery_state["discovery_tool"] == "discover_agents"
-    assert discovery_state["delegation_enabled"] == (not bound or executing)
-    assert discovery_state["catalog_included"]
-    assert discovery_state["agents"] == [] and discovery_state["total"] == 0
-    environment = json.loads(
-        next(
-            part["text"]
-            for part in captured["promptParts"]
-            if part["name"] == "orchmesh-execution_environment"
-        )
-    )["execution_environment"]
-    assert environment["workspace_scope"] == "conversation"
-    assert environment["workspace_persistent"]
-    assert environment["filesystem_ready"] is (bound or executing)
-    assert environment["filesystem_read_tools_ready"] is (bound or executing)
-    assert environment["execution_tools_ready"] is executing
-    if bound or executing:
-        start.assert_awaited_once()
-        assert start.await_args.args[0].id == task_id
-        assert start.await_args.kwargs == {"inputs": []}
-    else:
-        start.assert_not_awaited()
-    if bound and not executing:
-        assert "request_execution" not in {tool["name"] for tool in captured["tools"]}
-    if executing:
-        assert "request_execution" in {tool["name"] for tool in captured["tools"]}
+        assert ("test-skill" in prepared.instructions) == bound
+        assert "Private body" not in prepared.instructions
+        assert ("read" in available) == (bound or executing)
+        for name in ("run_command", "write", "edit", "present"):
+            assert (name in available) == executing
+        service.sandboxes.workspace = Mock(side_effect=AssertionError("No VM"))
+        if bound:
+            args = {"path": "/skills/test-skill/SKILL.md"}
+            assert "Private body" in await invoke(service, token, "read", args, "read")
+            for tool, pattern in [("grep", "print"), ("glob", "*.py")]:
+                matches = await invoke(
+                    service,
+                    token,
+                    tool,
+                    {"path": "/skills", "pattern": pattern},
+                    "search",
+                )
+                assert "example.py" in matches
+        with pytest.raises(PlatformToolError):
+            await invoke(
+                service, token, "read", {"path": "/skills/private/SKILL.md"}, "refused"
+            )
+        if not executing:
+            for name in ("run_command", "write", "edit", "present"):
+                with pytest.raises(PlatformToolError, match="EXECUTION_DENIED"):
+                    await invoke(service, token, name, {}, "no")
+        service.sandboxes.workspace.assert_not_called()
 
 
-async def test_filesystem_only_composition_keeps_execution_tools_unmounted():
-    runtime = Settings(_env_file=None).runtime_dir
-    fixture = Path(__file__).parent / "fixtures" / "remote_capabilities_probe.mjs"
-    proc = await asyncio.create_subprocess_exec(
-        "node",
-        str(fixture),
-        str(runtime),
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-    )
-    try:
-        output, error = await asyncio.wait_for(proc.communicate(), 15)
-    finally:
-        if proc.returncode is None:
-            proc.kill()
-            await proc.wait()
-    assert proc.returncode == 0, error.decode() + output.decode()
+@pytest.mark.parametrize(
+    "text,allowed",
+    [
+        (None, False),
+        ("do /test-skill please", True),
+        ("test-skill", False),
+        ("x/test-skill", False),
+        ("/test-skill-a", False),
+    ],
+)
+async def test_manual_skills_require_an_explicit_user_invocation(app, text, allowed):
+    async with app.state.db.sessions.begin() as session:
+        session.add(package())
+        definition = {"skills": [BINDING]}
+        await authorize_invocation(session, definition, text)
+        assert bool(definition["skills"]) == allowed

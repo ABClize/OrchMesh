@@ -41,6 +41,7 @@ class Turn:
     prompt: str
     catalog: list[dict]
     offset: int
+    timeout: int
 
 
 def object_schema(props: dict) -> dict:
@@ -137,7 +138,9 @@ async def prepare(session, task: Task, token: Claim) -> Turn:
         if not quote
         else f"引用内容（仅供参考）：\n{quote}\n\n用户请求：\n{task.prompt}"
     )
-    return Turn(token, task.model, instructions, prompt, catalog, 0)
+    return Turn(
+        token, task.model, instructions, prompt, catalog, 0, spec["run_timeout"]
+    )
 
 
 def resolve(ctx: ModelResolutionContext[Turn], model_id: str):
@@ -190,7 +193,7 @@ async def available(ctx: RunContext[Turn]):
     return FunctionToolset([tool(spec) for spec in ctx.deps.catalog], id="authorized")
 
 
-class InspectRequest(AbstractCapability):
+class InspectRequest(AbstractCapability[Turn]):
     async def before_model_request(self, ctx, request_context):
         from pydantic_ai.messages import ModelRequest
 
@@ -202,6 +205,21 @@ class InspectRequest(AbstractCapability):
                 "orchmesh_tools": [d.name for d in params.declared_function_tools],
             }
         return request_context
+
+    async def after_model_request(self, ctx, *, request_context, response):
+        # The public stream omits private reasoning. Only use its first visible
+        # event if it falls inside this response's recorded request interval.
+        live = current().live.get(ctx.deps.token.task_id)
+        if live and response.request_timestamp:
+            seen = live[-1].get("timestamp")
+            if type(seen) is int and seen >= transcript.milliseconds(
+                response.request_timestamp
+            ):
+                response.metadata = {
+                    **(response.metadata or {}),
+                    "orchmesh_visible": seen,
+                }
+        return response
 
 
 def build():
@@ -284,4 +302,5 @@ async def run(runtime, turn: Turn, conversation, answers):
         deps=turn,
         model="orchmesh:" + turn.model["key"],
         instructions=turn.instructions,
+        timeout=turn.timeout,
     )

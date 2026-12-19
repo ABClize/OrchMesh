@@ -24,7 +24,7 @@ async def test_bearer_auth_and_ownership(app):
         for method, suffix, body in [
             ("GET", "", None),
             ("POST", "/runs", {"text": "leak"}),
-            ("POST", "/stop", None),
+            ("POST", "/stop", {"task_id": "unavailable"}),
             ("GET", "/events", None),
         ]:
             response = await two.request(

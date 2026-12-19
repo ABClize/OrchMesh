@@ -2,30 +2,15 @@ import json
 import uuid
 from contextlib import aclosing
 from copy import deepcopy
+from datetime import timedelta
 from unittest.mock import AsyncMock
 
 from conftest import authenticated
+from scenarios import task_row
 
-from orchmesh.dsh.messages import Messages
-from orchmesh.storage import Conversation, Task
-
-
-def task(owner, conversation, identifier, start, messages, **kwargs):
-    return Task(
-        id=identifier,
-        owner_id=owner,
-        request_id=identifier,
-        conversation_id=conversation,
-        root_id=identifier,
-        session_id="native-session",
-        session_start_seq=start,
-        created_at="2026-11-03T00:00:00+00:00",
-        definition={},
-        prompt="same prompt",
-        messages=messages,
-        status="completed",
-        **kwargs,
-    )
+from orchmesh.platform.coordination import Claim
+from orchmesh.platform.lifecycle import finish
+from orchmesh.storage import Conversation, Task, now_utc
 
 
 def reply(text):
@@ -39,34 +24,31 @@ async def test_chat_snapshot_provenance_is_owner_scoped_and_display_only(app):
         owner = uuid.UUID((await one.get("/api/me")).json()["id"])
         other = uuid.UUID((await two.get("/api/me")).json()["id"])
         inherited = [{**reply("inherited"), "task_id": "source-conversation-task"}]
-        first = [{**reply("same response"), "task_id": "untrusted-stored-origin"}]
-        second = [reply("same response")]
+        at = now_utc()
         async with app.state.db.sessions.begin() as session:
             conversation = await session.get(Conversation, cid)
             conversation.legacy_messages = inherited
             session.add_all(
                 [
-                    task(owner, cid, "a-second", 20, second),
-                    task(owner, cid, "z-first", 0, first),
-                    task(owner, cid, "child", 0, [reply("child")], parent_id="z-first"),
-                    task(other, cid, "foreign", 100, [reply("private")]),
+                    task_row(
+                        owner, cid, tid="a-second", created=at + timedelta(seconds=1)
+                    ),
+                    task_row(owner, cid, tid="z-first", created=at),
+                    task_row(owner, cid, tid="child", root="z-first", parent="z-first"),
+                    task_row(other, cid, tid="foreign", prompt="private"),
                 ]
             )
         response = await one.get(f"/api/conversations/{cid}")
         assert response.status_code == 200
         state = response.json()
-        assert state["messages"] == [
-            reply("inherited"),
-            {**reply("same response"), "task_id": "z-first"},
-            {**reply("same response"), "task_id": "a-second"},
-        ]
+        assert state["messages"][0] == reply("inherited")
+        assert [m["task_id"] for m in state["messages"][1:]] == ["z-first", "a-second"]
+        assert "private" not in str(state)
         assert state["run_id"] == "a-second" and state["cursor"] == 3
         assert (await two.get(f"/api/conversations/{cid}")).status_code == 404
         assert (await two.get(f"/api/conversations/{cid}/events")).status_code == 404
         async with app.state.db.sessions() as session:
             assert (await session.get(Conversation, cid)).legacy_messages == inherited
-            assert (await session.get(Task, "z-first")).messages == first
-            assert (await session.get(Task, "a-second")).messages == second
 
 
 async def test_chat_live_sse_and_completed_snapshot_keep_actual_task_origin(
@@ -76,12 +58,10 @@ async def test_chat_live_sse_and_completed_snapshot_keep_actual_task_origin(
     async with aclosing(client):
         cid = (await client.post("/api/conversations")).json()["id"]
         owner = uuid.UUID((await client.get("/api/me")).json()["id"])
-        stored = [reply("previous checkpoint")]
-        live = Messages([reply("live partial")])
-        original = deepcopy(live.messages)
+        live = [{**reply("live partial"), "task_id": "untrusted-origin"}]
+        original = deepcopy(live)
         async with app.state.db.sessions.begin() as session:
-            current = task(owner, cid, "live-task", 0, stored)
-            current.status = "running"
+            current = task_row(owner, cid, tid="live-task", outcome=None)
             session.add(current)
         app.state.manager.live["live-task"] = live
         snapshot = (await client.get(f"/api/conversations/{cid}")).json()
@@ -103,13 +83,18 @@ async def test_chat_live_sse_and_completed_snapshot_keep_actual_task_origin(
         assert updates[0]["type"] == "snapshot"
         for field in ("messages", "status", "run_id", "cursor"):
             assert updates[0][field] == snapshot[field]
-        assert live.messages == original
+        assert live == original
         async with app.state.db.sessions.begin() as session:
             persisted = await session.get(Task, "live-task")
-            assert persisted.messages == stored
-            persisted.messages = deepcopy(original)
-            persisted.status = "completed"
-        app.state.manager.live.pop("live-task")
+            await finish(
+                session,
+                app.state.manager,
+                Claim.current(persisted),
+                "succeeded",
+                {"summary": "final"},
+            )
+        # A delayed stream frame cannot supersede a committed result.
         completed = (await client.get(f"/api/conversations/{cid}")).json()
-        assert completed["messages"] == snapshot["messages"]
-        assert completed["status"] == "completed"
+        assert completed["messages"][0]["task_id"] == "live-task"
+        assert "live partial" not in str(completed)
+        assert completed["status"] == "succeeded"

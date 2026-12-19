@@ -70,7 +70,11 @@ async def test_first_accepted_message_names_conversation_once(app, message, titl
 
         async with app.state.db.sessions.begin() as session:
             task = await session.get(Task, str(first.json()["id"]))
-            task.status = "failed"
+            from orchmesh.storage import now_utc
+
+            task.outcome = "failed"
+            task.finished_at = now_utc()
+            task.resolution = {"error": "test"}
         # Even if the title is changed back to the default, a later message
         # must not rename a conversation which already has task history.
         assert (

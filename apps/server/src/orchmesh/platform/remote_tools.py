@@ -19,7 +19,7 @@ from .operations import intent, record
 from .tool_errors import PlatformToolError
 
 
-def _client(headers=None, timeout=None, auth=None):
+def _client(headers=None, timeout=None, auth=None, *, follow_redirects=False):
     # Credentials are for one endpoint only. Never forward them to a redirect.
     return httpx2.AsyncClient(
         trust_env=False,

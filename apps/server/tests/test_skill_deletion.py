@@ -3,6 +3,7 @@ from contextlib import aclosing
 from unittest.mock import Mock
 
 from conftest import authenticated
+from scenarios import staged_packages
 from sqlalchemy import text
 from test_default_skills import alembic
 from test_model_settings import admin
@@ -10,7 +11,6 @@ from test_models import profiles
 from test_skill_authoring import content, create, submit
 
 from orchmesh.config import Settings
-from orchmesh.platform.skills import task_skills
 from orchmesh.storage import Base, Database, Skill, SkillDraft, SkillRevision, Task
 
 
@@ -79,7 +79,7 @@ async def test_owner_deletion_withdraws_pending_review_and_preserves_task_snapsh
             item = await session.get(SkillDraft, draft["id"])
             assert item.deleted_at and item.pending_id is None
             saved = await session.get(Task, task.json()["id"])
-            loaded = await task_skills(
+            loaded = await staged_packages(
                 session, saved.definition["skills"], tmp_path / "retained"
             )
             assert "PRIVATE_V1" in loaded[0]["content"]

@@ -1,36 +1,92 @@
-"""Official MCP server + official DSH bridge; no real model is used here."""
+"""The official Python MCP transports, authenticated and exercised over TCP."""
 
 import asyncio
-import json
+import socket
 import uuid
-from contextlib import aclosing
-from pathlib import Path
+from contextlib import aclosing, asynccontextmanager
 
-import httpx
 import pytest
+import uvicorn
 from conftest import authenticated
+from mcp.server import MCPServer
+from scenarios import configure, start
+from starlette.responses import PlainTextResponse
 from test_agent_mcp import publish_trial
 from test_platform import DEFINITION
-from test_runtime_policies import model_server, worker_probe
-from test_session_lifecycle import configure
 
-from orchmesh.config import Settings
-from orchmesh.platform.mcp import agent_task_mcps
+from orchmesh.platform.remote_tools import (
+    discover,
+    invoke,
+    local_schema,
+    profiles,
+    public_name,
+)
 from orchmesh.storage import Task
 
-FIXTURES = Path(__file__).parent / "fixtures"
+
+@asynccontextmanager
+async def endpoint(transport):
+    mcp = MCPServer("test", log_level="ERROR")
+    effects = []
+    seen = []
+
+    @mcp.tool()
+    def get_marker(value: str) -> str:
+        effects.append(value)
+        return "verified"
+
+    sse = transport == "sse"
+    api = (
+        mcp.sse_app()
+        if sse
+        else mcp.streamable_http_app(stateless_http=True, json_response=True)
+    )
+
+    async def protected(scope, receive, send):
+        if scope["type"] == "http":
+            seen.append(scope["method"])
+            headers = dict(scope["headers"])
+            if (
+                headers.get(b"authorization") != b"Bearer local-mcp-acceptance-token"
+                or headers.get(b"x-acceptance-key") != b"header-proof"
+            ):
+                await PlainTextResponse("denied", 403)(scope, receive, send)
+                return
+        await api(scope, receive, send)
+
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+        server = uvicorn.Server(uvicorn.Config(protected, log_level="error", ws="none"))
+        serving = asyncio.create_task(server.serve(sockets=[sock]))
+        try:
+            async with asyncio.timeout(10):
+                while not server.started:
+                    if serving.done():
+                        await serving
+                        pytest.fail("MCP did not start")
+                    await asyncio.sleep(0.01)
+            yield f"http://127.0.0.1:{port}/" + ("sse" if sse else "mcp"), effects, seen
+        finally:
+            server.should_exit = True
+            await asyncio.wait_for(serving, 5)
 
 
-@pytest.mark.parametrize("loading", ["eager", "on-demand"])
-async def test_published_agent_uses_shared_author_mcp_in_the_production_worker(
-    app, monkeypatch, mcp_service, tmp_path, loading
-):
-    manager = configure(app, monkeypatch)
+@pytest.mark.parametrize(
+    "transport,loading",
+    [("streamable-http", "eager"), ("streamable-http", "on-demand"), ("sse", "eager")],
+)
+async def test_published_agent_uses_only_shared_author_mcp(app, transport, loading):
+    manager = configure(app)
     author, caller = (
         await authenticated(app),
         await authenticated(app, "two@example.com"),
     )
-    async with aclosing(author), aclosing(caller):
+    async with (
+        aclosing(author),
+        aclosing(caller),
+        endpoint(transport) as (url, effects, methods),
+    ):
         author_id = uuid.UUID((await author.get("/api/me")).json()["id"])
         caller_id = uuid.UUID((await caller.get("/api/me")).json()["id"])
         shared = (
@@ -39,7 +95,8 @@ async def test_published_agent_uses_shared_author_mcp_in_the_production_worker(
                 json={
                     "name": "shared",
                     "tool_loading": loading,
-                    "url": mcp_service.replace("/mcp", "/auth"),
+                    "url": url,
+                    "transport": transport,
                     "token": "local-mcp-acceptance-token",
                     "headers": {"X-Acceptance-Key": "header-proof"},
                 },
@@ -69,7 +126,7 @@ async def test_published_agent_uses_shared_author_mcp_in_the_production_worker(
             caller_id, cid, "Shared connection proof", "shared-proof"
         )
         async with manager.db.sessions() as session:
-            configs = await agent_task_mcps(
+            configs = await profiles(
                 session, manager.settings, await session.get(Task, tid)
             )
         assert len(configs) == 1
@@ -78,117 +135,25 @@ async def test_published_agent_uses_shared_author_mcp_in_the_production_worker(
             author_id, main_cid, "Main tool isolation", "main-mcp-proof"
         )
         async with manager.db.sessions() as session:
-            main_configs = await agent_task_mcps(
+            main_configs = await profiles(
                 session, manager.settings, await session.get(Task, main_tid)
             )
         assert main_configs == []
-        async with model_server("mcp__shared__get_marker") as (url, main_requests):
-            await worker_probe(
-                tmp_path / "main",
-                url,
-                {
-                    "name": "unused_platform_tool",
-                    "description": "Not called",
-                    "parameters": {},
-                },
-                mcps=main_configs,
-            )
-        assert all(
-            not tool["function"]["name"].startswith("mcp__")
-            for tool in main_requests[0]["tools"]
-        )
-        main_result = next(
-            message
-            for message in main_requests[1]["messages"]
-            if message["role"] == "tool"
-        )
-        assert "unknown tool" in main_result["content"]
-        target = "mcp__shared__get_marker"
-        loader = "mcp__shared__load_tools"
-        actions = [(target, {})]
-        if loading == "on-demand":
-            actions.insert(0, (loader, {"tools": ["get_marker"]}))
-        async with model_server(sequence=actions) as (url, requests):
-            packets = await worker_probe(
-                tmp_path / "child",
-                url,
-                {
-                    "name": "unused_platform_tool",
-                    "description": "Not called",
-                    "parameters": {},
-                },
-                mcps=configs,
-            )
-        names = [
-            {
-                t["function"]["name"]
-                for t in req["tools"]
-                if t["function"]["name"].startswith("mcp__")
-            }
-            for req in requests
-        ]
-        assert len(names) == len(actions) + 1
-        assert names[0] == ({loader} if loading == "on-demand" else {target})
-        assert target in names[-1]
-        assert "MCP_AUTOLOAD_OK" in requests[-1]["messages"][-1]["content"]
-        if loading == "on-demand":
-            assert "get_marker" in requests[0]["messages"][0]["content"]
-            async with model_server(None) as (url, fresh):
-                await worker_probe(
-                    tmp_path / "child",
-                    url,
-                    {
-                        "name": "unused_platform_tool",
-                        "description": "Not called",
-                        "parameters": {},
-                    },
-                    mcps=configs,
-                    task_id="fresh-worker",
-                )
-            assert {
-                t["function"]["name"]
-                for t in fresh[0]["tools"]
-                if t["function"]["name"].startswith("mcp__")
-            } == {loader}
-        assert "local-mcp-acceptance-token" not in json.dumps(requests)
-        assert any(
-            packet["type"] == "result" and packet["phase"] == "completed"
-            for packet in packets
-        )
-        # Resuming the same native Session must use the current task's tools,
-        # even when its history contains a successful MCP call.
-        async with model_server() as (url, resumed_requests):
-            resumed = await worker_probe(
-                tmp_path / "child",
-                url,
-                {
-                    "name": "unused_platform_tool",
-                    "description": "Not called",
-                    "parameters": {},
-                },
-                mcps=main_configs,
-                task_id="after-mcp-disabled",
-            )
-        assert (
-            "On-demand tools from MCP server shared"
-            not in resumed_requests[0]["messages"][0]["content"]
-        )
-        assert any(
-            message["role"] == "tool" and "MCP_AUTOLOAD_OK" in message["content"]
-            for message in resumed_requests[0]["messages"]
-        )
-        assert all(
-            not tool["function"]["name"].startswith("mcp__")
-            for request in resumed_requests
-            for tool in request["tools"]
-        )
-        assert any(
-            packet["type"] == "result" and packet["phase"] == "completed"
-            for packet in resumed
-        )
-        async with httpx.AsyncClient() as client:
-            stats = (await client.get(mcp_service.replace("/mcp", "/stats"))).json()
-            assert stats["calls"] == 1 and stats["sessions"] == 0
+
+        assert "header-proof" not in str((await caller.get("/api/agents")).json())
+        specs, failed = await discover(configs)
+        assert not failed
+        [spec] = specs
+        assert spec["name"] == "mcp__shared__get_marker"
+        assert spec["deferred"] == (loading == "on-demand")
+        assert "acceptance-token" not in str(spec)
+        token = await start(manager, tid)
+        for _ in range(2):
+            result = await invoke(manager, token, spec, {"value": "once"}, "call")
+            assert "verified" in str(result)
+        assert effects == ["once"]
+        if transport == "sse":
+            assert "GET" in methods and "POST" in methods
 
 
 async def connection_for_unselected(client, name):
@@ -203,77 +168,19 @@ async def connection_for_unselected(client, name):
     assert response.status_code == 200
 
 
-@pytest.fixture
-async def mcp_service():
-    process = await asyncio.create_subprocess_exec(
-        "node",
-        str(FIXTURES / "mcp_server.mjs"),
-        str(Settings().runtime_dir),
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-    )
-    try:
-        assert process.stdout
-        ready = await asyncio.wait_for(process.stdout.readline(), 10)
-        assert ready, "MCP fixture did not start"
-        yield json.loads(ready)["url"]
-    finally:
-        if process.returncode is None:
-            process.terminate()
-            try:
-                await asyncio.wait_for(process.wait(), 5)
-            except TimeoutError:
-                process.kill()
-                await process.wait()
-
-
 @pytest.mark.parametrize("transport", ["streamable-http", "sse"])
-async def test_official_dsh_bridge_discovers_and_invokes_mcp_tool_once(
-    mcp_service, transport
-):
-    endpoint = (
-        mcp_service.replace("/mcp", "/sse") if transport == "sse" else mcp_service
-    )
-    process = await asyncio.create_subprocess_exec(
-        "node",
-        str(FIXTURES / "mcp_bridge_probe.mjs"),
-        str(Settings().runtime_dir),
-        endpoint,
-        transport,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-    )
-    try:
-        output, error = await asyncio.wait_for(process.communicate(), 15)
-    finally:
-        if process.returncode is None:
-            process.kill()
-            await process.wait()
-    assert process.returncode == 0, error.decode()
-    result = json.loads(output)
-    assert result["schemas"][0]["name"] == "mcp__acceptance__get_marker"
-    assert not result["result"]["isError"]
-    assert "MCP_AUTOLOAD_OK" in result["result"]["content"][0]["text"]
-    async with httpx.AsyncClient() as client:
-        stats = await client.get(mcp_service.replace("/mcp", "/stats"))
-        assert stats.json()["calls"] == 1
-        assert stats.json()["sessions"] == 0
-
-
-@pytest.mark.parametrize("transport", ["streamable-http", "sse"])
-async def test_real_http_probe_authentication_and_credential_isolation(
-    app, mcp_service, transport
-):
+async def test_real_http_probe_authentication_and_credential_isolation(app, transport):
     one = await authenticated(app)
     two = await authenticated(app, "two@example.com")
-    async with aclosing(one), aclosing(two):
-        endpoint = mcp_service.replace(
-            "/mcp", "/sse-auth" if transport == "sse" else "/auth"
-        )
+    async with (
+        aclosing(one),
+        aclosing(two),
+        endpoint(transport) as (url, effects, methods),
+    ):
         saved = await one.post(
             "/api/mcp",
             json={
-                "url": endpoint,
+                "url": url,
                 "transport": transport,
                 "token": "wrong-token",
                 "headers": {"X-Acceptance-Key": "header-proof"},
@@ -288,7 +195,7 @@ async def test_real_http_probe_authentication_and_credential_isolation(
         assert "wrong-token" not in checked.text
         updated = await one.put(
             f"/api/mcp/{item['id']}",
-            json={"url": endpoint, "token": "local-mcp-acceptance-token"},
+            json={"url": url, "token": "local-mcp-acceptance-token"},
         )
         assert updated.status_code == 200
         assert updated.json()["transport"] == transport
@@ -299,12 +206,9 @@ async def test_real_http_probe_authentication_and_credential_isolation(
         assert len(checked.json()["tools"]) == 1
         assert "local-mcp-acceptance-token" not in (await one.get("/api/mcp")).text
         assert (await two.get("/api/mcp")).json() == []
-        async with httpx.AsyncClient() as client:
-            stats = (await client.get(mcp_service.replace("/mcp", "/stats"))).json()
-            assert stats["calls"] == 0
-            assert stats["sessions"] == 0
-            if transport == "sse":
-                assert stats["sseGet"] > 0 and stats["ssePost"] > 0
+        assert not effects
+        if transport == "sse":
+            assert "GET" in methods and "POST" in methods
 
 
 async def test_tool_loading_is_per_connection_and_sse_is_eager(app):
@@ -331,3 +235,15 @@ async def test_tool_loading_is_per_connection_and_sse_is_eager(app):
         sse = (await client.put(path, json={**body, "transport": "sse"})).json()
         assert sse["tool_loading"] == "eager"
         assert sse["has_credentials"]
+
+
+def test_names_bound_provider_length_and_external_schema_lookups_are_denied():
+    long = "🧾" * 80
+    label = public_name("source", long)
+    assert len(label) <= 64 and label.isascii()
+    assert label != public_name("source", long + "a")
+    for ref in ("$ref", "$recursiveRef", "$dynamicRef"):
+        assert not local_schema(
+            {"anyOf": [{"items": {ref: "https://outside.invalid"}}]}
+        )
+        assert local_schema({"items": {ref: "#/$defs/Item"}})

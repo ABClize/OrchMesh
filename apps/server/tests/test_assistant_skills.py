@@ -4,10 +4,9 @@ from importlib.resources import files
 
 import pytest
 from conftest import authenticated
+from scenarios import complete, configure, staged_packages
 from sqlalchemy import select
-from test_session_lifecycle import configure
 
-from orchmesh.platform.skills import task_skills
 from orchmesh.storage import Skill, SkillInstallation, SkillRevision, Task, User
 
 
@@ -49,7 +48,7 @@ async def default_skill(app):
 async def test_builtin_orchmesh_freezes_default_skill_for_all_users(
     app, monkeypatch, default_skill
 ):
-    manager = configure(app, monkeypatch)
+    manager = configure(app)
     for email in ("one@example.com", "two@example.com"):
         client = await authenticated(app, email)
         async with aclosing(client):
@@ -76,15 +75,14 @@ async def test_bound_task_keeps_original_skill_after_library_update_and_deletion
 ):
     import uuid
 
-    manager = configure(app, monkeypatch)
+    manager = configure(app)
     client = await authenticated(app)
     async with aclosing(client):
         owner = uuid.UUID((await client.get("/api/me")).json()["id"])
         cid = (await client.post("/api/conversations")).json()["id"]
         first = await manager.admit(owner, cid, "First", "first")
+        await complete(manager, first)
         async with app.state.db.sessions.begin() as session:
-            task = await session.get(Task, first)
-            task.status = "completed"
             session.add(
                 SkillRevision(
                     id="next-revision",
@@ -105,7 +103,7 @@ async def test_bound_task_keeps_original_skill_after_library_update_and_deletion
             ] == "next-revision"
             await session.delete(await session.get(Skill, "creator-default"))
         async with app.state.db.sessions() as session:
-            loaded = await task_skills(
+            loaded = await staged_packages(
                 session, (await session.get(Task, first)).definition["skills"], tmp_path
             )
             assert loaded[0]["content"] == default_skill["definition"]["content"]
@@ -117,7 +115,7 @@ async def test_disabled_or_deleted_default_does_not_block_chat(
 ):
     import uuid
 
-    manager = configure(app, monkeypatch)
+    manager = configure(app)
     async with app.state.db.sessions.begin() as session:
         item = await session.get(Skill, "creator-default")
         if available is None:
@@ -138,7 +136,7 @@ async def test_only_explicit_agents_keep_their_own_skill_configuration(
 ):
     import uuid
 
-    manager = configure(app, monkeypatch)
+    manager = configure(app)
     client = await authenticated(app)
     async with aclosing(client):
         owner = uuid.UUID((await client.get("/api/me")).json()["id"])

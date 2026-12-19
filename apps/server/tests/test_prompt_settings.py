@@ -2,6 +2,7 @@ from contextlib import aclosing
 from unittest.mock import Mock
 
 from conftest import authenticated
+from scenarios import complete
 from test_model_settings import admin
 from test_models import profiles
 
@@ -54,7 +55,6 @@ async def test_prompt_admission_snapshot_and_legacy_creator(app):
         cid = (await client.post("/api/conversations")).json()["id"]
         before = await manager.admit(owner, cid, "before", "before")
         modified = {
-            "continuation": "Resume with saved rules",
             "assistant": "New assistant",
             "platform": "New common rules",
         }
@@ -66,103 +66,39 @@ async def test_prompt_admission_snapshot_and_legacy_creator(app):
         async with app.state.db.sessions.begin() as session:
             task = await session.get(Task, before)
             assert task.definition["instructions"] == DEFAULTS.assistant
-            assert task.continuation_prompt == DEFAULTS.continuation
-            assert task.platform_prompt == DEFAULTS.platform
-            task.status = "completed"
+            assert task.inputs.execution_spec["platform_prompt"] == DEFAULTS.platform
+        await complete(manager, before)
         after = await manager.admit(owner, cid, "after", "after")
         builder_cid = (await client.post("/api/conversations")).json()["id"]
         async with app.state.db.sessions.begin() as session:
             (await session.get(Conversation, builder_cid)).creator = True
         builder = await manager.admit(owner, builder_cid, "builder", "builder")
         async with app.state.db.sessions() as session:
-            assert (
-                await session.get(Task, after)
-            ).continuation_prompt == "Resume with saved rules"
             assert (await session.get(Task, after)).definition[
                 "instructions"
             ] == "New assistant"
-            assert (
-                await session.get(Task, after)
-            ).platform_prompt == "New common rules"
+            assert (await session.get(Task, after)).inputs.execution_spec[
+                "platform_prompt"
+            ] == "New common rules"
             assert (await session.get(Task, builder)).definition[
                 "instructions"
             ] == "New assistant"
-            assert (
-                await session.get(Task, before)
-            ).platform_prompt == DEFAULTS.platform
+            assert (await session.get(Task, before)).inputs.execution_spec[
+                "platform_prompt"
+            ] == DEFAULTS.platform
 
 
-async def test_effective_prompt_is_readable_by_owner_and_admin_only(app):
-    import json
-    import uuid
+async def test_effective_prompt_requires_authority_and_real_request(app):
+    from scenarios import seed
 
     client = await authenticated(app)
-    owner = uuid.UUID((await client.get("/api/me")).json()["id"])
     other = await authenticated(app, "two@example.com")
-    task_id = str(uuid.uuid4())
-    async with app.state.db.sessions.begin() as session:
-        session.add(
-            Task(
-                id=task_id,
-                owner_id=owner,
-                request_id=task_id,
-                conversation_id="prompt-view",
-                root_id=task_id,
-                definition={},
-                prompt="inspect",
-                status="completed",
-            )
-        )
-    url = f"/api/tasks/{task_id}/effective-prompt"
     async with aclosing(client), aclosing(other):
-        import httpx
+        _, tid, _ = await seed(app, client)
+        path = f"/api/tasks/{tid}/effective-prompt"
+        assert (await other.get(path)).status_code == 404
+        assert (await client.get(path)).json() == {"available": False, "snapshot": None}
+        from test_admin_task_deletion import promote
 
-        async with httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=app), base_url="http://test"
-        ) as anonymous:
-            assert (await anonymous.get(url)).status_code == 401
-        assert (await other.get(url)).status_code == 404
-        assert (
-            await client.get(f"/api/tasks/{uuid.uuid4()}/effective-prompt")
-        ).status_code == 404
-        assert (await client.get(url)).json() == {"available": False, "snapshot": None}
-        root = app.state.manager.sandboxes.root(task_id)
-        root.mkdir(parents=True, exist_ok=True)
-        repeated = {
-            "role": "user",
-            "content": [{"type": "text", "text": "  repeated input\n"}],
-        }
-        snapshot = {
-            "captured_at": "2026-11-03T00:00:00Z",
-            "task_id": task_id,
-            "session_id": "native-session",
-            "model": "test-model",
-            "boundary": "dsh-llm-stream",
-            "input": {
-                "system": "separate system slot",
-                "messages": [
-                    repeated,
-                    {
-                        "role": "system",
-                        "content": [
-                            {"type": "text", "text": "SECOND_BLOCK"},
-                            {"type": "text", "text": "FIRST_BLOCK"},
-                        ],
-                    },
-                    repeated,
-                ],
-                "tools": [
-                    {"name": "z_tool", "parameters": {}},
-                    {"name": "a_tool", "parameters": {}},
-                ],
-            },
-        }
-        (root / "effective-prompt.json").write_text(json.dumps(snapshot))
-        assert (await client.get(url)).json()["snapshot"] == snapshot
-        assert (await other.get(url)).status_code == 404
-        from orchmesh.storage import User
-
-        other_id = uuid.UUID((await other.get("/api/me")).json()["id"])
-        async with app.state.db.sessions.begin() as session:
-            (await session.get(User, other_id)).is_superuser = True
-        assert (await other.get(url)).json()["snapshot"] == snapshot
+        await promote(app, other)
+        assert (await other.get(path)).status_code == 200

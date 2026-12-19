@@ -5,7 +5,7 @@ from conftest import authenticated
 
 from orchmesh.config import Settings
 from orchmesh.model_registry import catalog_path
-from orchmesh.storage import Task, User
+from orchmesh.storage import User
 
 
 async def admin(app):
@@ -75,19 +75,12 @@ async def test_admin_model_persistence_secrets_conflicts_and_capabilities(
         assert loaded.resolve_model().name == "Edited"
         taskid = str(uuid.uuid4())
         async with app.state.db.sessions.begin() as session:
-            session.add(
-                Task(
-                    id=taskid,
-                    owner_id=uid,
-                    request_id=taskid,
-                    conversation_id="c",
-                    root_id=taskid,
-                    definition={},
-                    prompt="test",
-                    status="waiting",
-                    model={"key": "new"},
-                )
-            )
+            from scenarios import task_row
+
+            task = task_row(uid, "c", tid=taskid, outcome=None)
+            task.inputs.execution_spec["model"] = {"key": "new"}
+            task.pause_id = "waiting"
+            session.add(task)
         edit["revision"] = (await client.get(base)).json()["revision"]
         assert (await client.put(base, json=edit)).status_code == 409
         # Invalid payloads never echo their body, even if it includes a secret.

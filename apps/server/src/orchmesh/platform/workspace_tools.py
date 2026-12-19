@@ -12,11 +12,12 @@ from pydantic_ai_harness.file_system import FileSystemToolset
 from pydantic_core import SchemaError, SchemaValidator, core_schema
 
 from ..logging import failure
-from ..storage import Operation, SkillRevision
+from ..storage import Operation
 from . import artifacts, workfiles
 from .coordination import Claim, authorized
 from .operations import acknowledged, check_receipt, intent, local_receipt, record
 from .sandboxes import check_execution
+from .skills import bound_packages
 from .tool_errors import PlatformToolError
 
 MUTATIONS = {"write", "edit", "run_command"}
@@ -158,11 +159,8 @@ def inspect_resources(files: dict[str, str], name: str, path: str, args: dict) -
 
 async def inspect_skill(session, task, name, path, args):
     files = {}
-    for binding in task.definition.get("skills", []):
-        rev = await session.get(SkillRevision, binding["revision"])
-        if not rev or rev.definition["name"] != binding["name"]:
-            raise ValueError("Skill snapshot unavailable")
-        prefix = "/skills/" + binding["name"] + "/"
+    for rev in await bound_packages(session, task.definition.get("skills", [])):
+        prefix = "/skills/" + rev.definition["name"] + "/"
         files.update({prefix + k: v for k, v in rev.files.items()})
     return inspect_resources(files, name, path, args)
 

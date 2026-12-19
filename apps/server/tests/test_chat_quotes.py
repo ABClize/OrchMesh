@@ -2,7 +2,7 @@ import uuid
 from contextlib import aclosing
 
 from conftest import authenticated
-from test_session_lifecycle import configure
+from scenarios import configure
 
 from orchmesh.storage import Skill, Task
 
@@ -10,7 +10,7 @@ from orchmesh.storage import Skill, Task
 async def test_quote_is_persisted_as_context_without_selecting_quoted_skills(
     app, monkeypatch
 ):
-    configure(app, monkeypatch)
+    configure(app)
     client = await authenticated(app)
     async with aclosing(client):
         cid = (await client.post("/api/conversations")).json()["id"]
@@ -35,10 +35,8 @@ async def test_quote_is_persisted_as_context_without_selecting_quoted_skills(
         tid = response.json()["id"]
         async with app.state.db.sessions() as session:
             task = await session.get(Task, tid)
-            assert (
-                task.prompt == "解释这段话\n\n引用内容：\n"
-                "> /quoted-disabled\n> 第二行\n> \n> 最后一行"
-            )
+            assert task.prompt == body["text"]
+            assert task.inputs.request_body["quote"] == body["quote"]
             assert "quoted-disabled" not in {
                 s["name"] for s in task.definition.get("skills", [])
             }

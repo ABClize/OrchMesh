@@ -2,10 +2,9 @@ from contextlib import aclosing
 
 import pytest
 from conftest import authenticated
+from scenarios import configure, execute_tool
 from test_model_settings import admin
-from test_session_lifecycle import configure
 
-from orchmesh.platform.tools import invoke
 from orchmesh.storage import Task
 
 
@@ -24,7 +23,7 @@ async def public_skill(client, name, description):
 
 
 async def test_find_skill_searches_the_public_market_with_pagination(app, monkeypatch):
-    manager = configure(app, monkeypatch)
+    manager = configure(app)
     client, owner = await admin(app)
     other = await authenticated(app, "two@example.com")
     async with aclosing(client), aclosing(other):
@@ -53,14 +52,14 @@ async def test_find_skill_searches_the_public_market_with_pagination(app, monkey
         async with app.state.db.sessions() as session:
             task = await session.get(Task, tid)
 
-        first = await invoke(
+        first = await execute_tool(
             manager, task, "find_skill", {"query": "地图", "limit": 1}, "first"
         )
         assert first["source"] == "skill_marketplace" and first["total"] == 2
         assert first["has_more"] and first["offset"] == 0 and first["limit"] == 1
         assert first["skills"][0]["id"] == planner["id"]
         assert first["skills"][0]["installed"]
-        second = await invoke(
+        second = await execute_tool(
             manager,
             task,
             "find_skill",
@@ -72,16 +71,16 @@ async def test_find_skill_searches_the_public_market_with_pagination(app, monkey
         assert not second["skills"][0]["installed"]
 
         for index, query in enumerate(("MAP 规划", "map-planner")):
-            matched = await invoke(
+            matched = await execute_tool(
                 manager, task, "find_skill", {"query": query}, f"matched-{index}"
             )
             assert [item["id"] for item in matched["skills"]] == [planner["id"]]
         for index, query in enumerate(("%", "_", "missing-skill")):
-            missing = await invoke(
+            missing = await execute_tool(
                 manager, task, "find_skill", {"query": query}, f"missing-{index}"
             )
             assert missing["total"] == 0 and missing["skills"] == []
-        all_skills = await invoke(manager, task, "find_skill", {}, "browse")
+        all_skills = await execute_tool(manager, task, "find_skill", {}, "browse")
         assert all_skills["total"] == 3
         assert {item["name"] for item in all_skills["skills"]} == {
             "map-planner",
@@ -90,7 +89,7 @@ async def test_find_skill_searches_the_public_market_with_pagination(app, monkey
         }
         assert "current_task_skills" not in all_skills
         assert all("definition" not in item for item in all_skills["skills"])
-        preview = await invoke(
+        preview = await execute_tool(
             manager,
             task,
             "inspect_skill",
@@ -105,7 +104,7 @@ async def test_find_skill_searches_the_public_market_with_pagination(app, monkey
             {"limit": 51},
             {"offset": -1},
             {"query": "x" * 201},
-            {"scope": "mine"},
+            {"scope": "unknown"},
         ):
             with pytest.raises(ValueError):
-                await invoke(manager, task, "find_skill", args, "invalid")
+                await execute_tool(manager, task, "find_skill", args, "invalid")

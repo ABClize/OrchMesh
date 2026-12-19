@@ -2,20 +2,19 @@ from contextlib import aclosing
 
 import pytest
 from conftest import authenticated
+from scenarios import configure, execute_tool
 from test_agent_mcp import connection
 from test_model_settings import admin
-from test_session_lifecycle import configure
 from test_skill_installations import public_skill
 
 from orchmesh.platform.tool_errors import PlatformToolError
-from orchmesh.platform.tools import invoke
 from orchmesh.storage import AgentDefinition, Knowledge, Task
 
 
 async def test_agent_partial_edits_preserve_resources_and_bad_ids_do_not_create(
     app, monkeypatch
 ):
-    manager = configure(app, monkeypatch)
+    manager = configure(app)
     client, owner = await admin(app)
     async with aclosing(client):
         skill = await public_skill(client)
@@ -37,8 +36,8 @@ async def test_agent_partial_edits_preserve_resources_and_bad_ids_do_not_create(
             "knowledge_ids": ["source"],
             "mcps": [{"id": mcp["id"]}],
         }
-        created = await invoke(manager, task, "save_agent_draft", args, "create")
-        edited = await invoke(
+        created = await execute_tool(manager, task, "save_agent_draft", args, "create")
+        edited = await execute_tool(
             manager,
             task,
             "save_agent_draft",
@@ -50,13 +49,13 @@ async def test_agent_partial_edits_preserve_resources_and_bad_ids_do_not_create(
             "description": "Changed",
         }
         with pytest.raises(PlatformToolError) as missing:
-            await invoke(
+            await execute_tool(
                 manager, task, "save_agent_draft", {**args, "id": "wrong-id"}, "wrong"
             )
         assert missing.value.code == "AGENT_DRAFT_NOT_FOUND"
         async with app.state.db.sessions() as session:
             assert await session.get(AgentDefinition, "wrong-id") is None
-        cleared = await invoke(
+        cleared = await execute_tool(
             manager,
             task,
             "save_agent_draft",
@@ -68,7 +67,7 @@ async def test_agent_partial_edits_preserve_resources_and_bad_ids_do_not_create(
             cleared["definition"][key] == []
             for key in ("skills", "knowledge_ids", "mcps")
         )
-        minimal = await invoke(
+        minimal = await execute_tool(
             manager,
             task,
             "save_agent_draft",
@@ -81,7 +80,7 @@ async def test_agent_partial_edits_preserve_resources_and_bad_ids_do_not_create(
 async def test_invalid_tool_arguments_explain_fields_without_echoing_content(
     app, monkeypatch
 ):
-    manager = configure(app, monkeypatch)
+    manager = configure(app)
     client = await authenticated(app)
     async with aclosing(client):
         import uuid
@@ -106,11 +105,11 @@ async def test_invalid_tool_arguments_explain_fields_without_echoing_content(
             )
         ):
             with pytest.raises(PlatformToolError) as invalid:
-                await invoke(manager, task, name, args, f"invalid-{index}")
+                await execute_tool(manager, task, name, args, f"invalid-{index}")
             assert invalid.value.code == "INVALID_TOOL_ARGUMENTS"
             assert field in invalid.value.public_message
             assert marker not in str(invalid.value)
-        empty = await invoke(
+        empty = await execute_tool(
             manager, task, "search_knowledge", {"query": "proof"}, "empty-knowledge"
         )
         assert empty["sources"] == [] and empty["searched_documents"] == 0
@@ -119,39 +118,39 @@ async def test_invalid_tool_arguments_explain_fields_without_echoing_content(
 
 
 async def test_collaboration_errors_give_the_next_valid_action(app):
-    from test_async_collaboration import seed
+    from test_task_coordination import series
 
-    parent, _ = await seed(app)
-    manager = app.state.manager
-    for index, (name, args, code, recovery) in enumerate(
-        (
-            (
-                "wait_for_tasks",
-                {"task_ids": []},
-                "TASK_IDS_REQUIRED",
-                "list_agent_tasks",
-            ),
-            (
-                "wait_for_tasks",
-                {"task_ids": ["root"]},
-                "COLLABORATION_WAIT_CYCLE",
-                "ancestor",
-            ),
+    from orchmesh.platform.lifecycle import advance
+    from orchmesh.platform.pauses import Action, pause
+    from orchmesh.platform.tools import invoke
+
+    async with aclosing(await authenticated(app)) as client:
+        manager, parent = await series(app, client, 0)
+        for name, args, code, recovery in [
+            ("wait_for_tasks", {"task_ids": []}, "INVALID_TARGETS", "list_agent_tasks"),
             (
                 "get_task_result",
-                {"task_id": "foreign"},
+                {"task_id": "unrelated"},
                 "TASK_UNAVAILABLE",
                 "list_agent_tasks",
             ),
             (
                 "start_agent_task",
-                {"agent_id": "missing", "task": "Work", "work_key": "new-key"},
+                {"agent_id": "missing", "task": "Work", "work_key": "work"},
                 "AGENT_UNAVAILABLE",
                 "discover_agents",
             ),
-        )
-    ):
-        with pytest.raises(PlatformToolError) as failure:
-            await invoke(manager, parent, name, args, f"recoverable-{index}")
-        assert failure.value.code == code
-        assert recovery in failure.value.public_message
+        ]:
+            with pytest.raises(PlatformToolError) as failure:
+                await invoke(manager, parent, name, args, name)
+            assert failure.value.code == code
+            assert recovery in failure.value.public_message
+        async with manager.db.sessions.begin() as session:
+            pid = await pause(
+                session,
+                parent,
+                [Action("loop", "wait", {"task_ids": [parent.task_id], "mode": "any"})],
+            )
+        async with manager.db.sessions.begin() as session:
+            next_turn = await advance(session, manager, parent.task_id, pid)
+            assert "循环" in next_turn.results["loop"]["error"]

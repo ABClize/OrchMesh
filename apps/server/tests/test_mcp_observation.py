@@ -1,10 +1,10 @@
 import copy
+import uuid
 from contextlib import aclosing
 
 from conftest import authenticated
-from test_observation import seed
+from scenarios import seed, task_row
 
-from orchmesh.dsh.messages import Messages
 from orchmesh.platform.observation import observe_mcps
 from orchmesh.storage import Task
 
@@ -26,19 +26,32 @@ def messages(*calls):
     ]
 
 
-async def test_graph_mcps_use_task_projection_and_frozen_shared_binding(app):
+async def test_graph_mcps_use_task_projection_and_frozen_shared_binding(
+    app, monkeypatch
+):
+    from orchmesh.platform import transcript
+
+    records = {}
+    original = transcript.display
+
+    async def display(session, task, live=None):
+        if task.status == "running":
+            return await original(session, task, live)
+        return records[task.id]
+
+    monkeypatch.setattr(transcript, "display", display)
     client = await authenticated(app)
     async with aclosing(client):
         cid, root, child = await seed(app, client)
         async with app.state.db.sessions.begin() as session:
             for identifier in (root, child):
                 task = await session.get(Task, identifier)
-                task.agent_id = "agent-" + identifier
-                task.definition = {
-                    "name": identifier,
+                task.inputs.execution_spec = {
+                    **task.inputs.execution_spec,
+                    "agent_id": "agent-" + identifier,
                     "mcps": [{"id": "shared-connection", "name": "maps"}],
                 }
-                task.messages = [
+                records[task.id] = [
                     *messages(("call-1", "mcp__maps__weather")),
                     {
                         "role": "toolResult",
@@ -71,8 +84,8 @@ async def test_graph_mcps_use_task_projection_and_frozen_shared_binding(app):
         # Live updates replace stale persisted output without spawning log readers.
         async with app.state.db.sessions.begin() as session:
             task = await session.get(Task, child)
-            task.status = "running"
-        live = Messages(messages(("call-2", "mcp__maps__route")))
+            task.outcome = task.resolution = task.finished_at = None
+        live = messages(("call-2", "mcp__maps__route"))
         app.state.manager.live[child] = live
         try:
             graph = (await client.get(f"/api/conversations/{cid}/graph")).json()
@@ -80,9 +93,7 @@ async def test_graph_mcps_use_task_projection_and_frozen_shared_binding(app):
             assert len(calls) == 1
             assert calls[0]["tool_name"] == "route"
             assert calls[0]["status"] == "executing"
-            live.messages.append(
-                {"role": "toolResult", "toolCallId": "call-2", "isError": True}
-            )
+            live.append({"role": "toolResult", "toolCallId": "call-2", "isError": True})
             graph = (await client.get(f"/api/conversations/{cid}/graph")).json()
             assert (
                 next(call for call in graph["mcp_calls"] if call["task_id"] == child)[
@@ -95,7 +106,7 @@ async def test_graph_mcps_use_task_projection_and_frozen_shared_binding(app):
 
 
 def test_legacy_mcp_calls_are_deduplicated_and_not_inferred_successful():
-    task = Task(id="task", definition={}, status="completed", version_id="assistant-v1")
+    task = task_row(uuid.uuid4(), "cid", tid="task", legacy=True)
     projection = messages(
         ("one", "mcp__maps__route"),
         ("one", "mcp__maps__route"),
@@ -107,7 +118,7 @@ def test_legacy_mcp_calls_are_deduplicated_and_not_inferred_successful():
     assert calls[0].status == "unknown"
     assert calls[0].mcp_id == "mcp:task:task:maps"
     assert projection == original
-    task.status = "stopped"
+    task.outcome = "cancelled"
     assert observe_mcps(task, projection, attached=False)[0].status == "stopped"
     task.id = "another-task"
     assert observe_mcps(task, projection, attached=False)[0].mcp_id != calls[0].mcp_id

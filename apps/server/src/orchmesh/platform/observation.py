@@ -285,8 +285,7 @@ def public_data(event: dict) -> dict | None:
         return None
     payload = {key: data[key] for key in FIELDS[kind] if key in data}
     if kind in ("assistant/message", "assistant/attempt"):
-        # session-info derives this through the pinned SDK. Keep only scalars,
-        # never its raw stream, provider errors, or future timing envelope fields.
+        # Only public timing scalars cross this boundary.
         timing = data.get("timing")
         if isinstance(timing, dict):
             first = timing.get("firstTokenTime")
@@ -559,7 +558,7 @@ class Observation:
                 conversation_id=anchor.conversation_id,
                 tasks=tasks,
                 events=events,
-                next_after=events[-1].seq if events else after,
+                next_after=max(after, min(after + limit, count - 1)),
                 available=True,
                 has_more=count > after + 1 + limit,
             )

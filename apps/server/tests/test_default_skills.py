@@ -5,10 +5,11 @@ import subprocess
 from importlib.resources import files
 
 import pytest
+from scenarios import staged_packages
 from sqlalchemy import select
 
 from orchmesh.config import ROOT, Settings
-from orchmesh.platform.skills import freeze_skills, parse_bundle, task_skills, unpack
+from orchmesh.platform.skills import freeze_skills, parse_bundle, unpack
 from orchmesh.storage import Base, Database, Skill, SkillRevision
 
 
@@ -56,7 +57,7 @@ async def test_default_skill_seed_is_once_only_and_preserves_edits_disable_and_d
         bindings = await freeze_skills(
             session, [{"id": item.id, "revision": item.revision}]
         )
-        loaded = await task_skills(session, bindings, tmp_path / "task")
+        loaded = await staged_packages(session, bindings, tmp_path / "task")
         assert loaded[0]["name"] == "skill-creator"
         assert (
             tmp_path / "task/skills/skill-creator/scripts/package_skill.py"
@@ -99,7 +100,7 @@ async def test_existing_same_name_skill_is_preserved_by_default_seed(catalog):
         assert await session.scalar(select(SkillRevision)) is None
 
 
-async def test_vendored_bundle_uses_the_official_dsh_parser_and_preserves_resources(
+async def test_vendored_bundle_uses_the_official_harness_parser_and_preserves_resources(
     tmp_path,
 ):
     bundle = json.loads(
@@ -109,7 +110,7 @@ async def test_vendored_bundle_uses_the_official_dsh_parser_and_preserves_resour
     )
     directory = tmp_path / "skill-creator"
     unpack(bundle["files"], directory)
-    parsed = await parse_bundle(Settings(_env_file=None), directory)
+    parsed = await parse_bundle((directory / "SKILL.md").read_bytes())
     assert parsed == bundle["definition"]
     assert parsed["warnings"] == []
     assert "Apache License" in (directory / "LICENSE.txt").read_text()
@@ -123,5 +124,5 @@ async def test_agent_creator_mcp_bundle_matches_the_official_parser(tmp_path):
 
     bundle = bundles()["agent-creator"]
     unpack(bundle["files"], tmp_path / "agent-creator")
-    parsed = await parse_bundle(Settings(_env_file=None), tmp_path / "agent-creator")
+    parsed = await parse_bundle((tmp_path / "agent-creator" / "SKILL.md").read_bytes())
     assert parsed == bundle["definition"]

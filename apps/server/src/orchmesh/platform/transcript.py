@@ -91,6 +91,26 @@ def result(part: ToolReturnPart | RetryPromptPart) -> dict:
     }
 
 
+def timing(response: ModelResponse) -> dict:
+    start = response.request_timestamp
+    end = (
+        (start + response.duration)
+        if start and response.duration is not None
+        else response.timestamp
+    )
+    seen = (response.metadata or {}).get("orchmesh_visible")
+    return {
+        "timestamp": milliseconds(end),
+        "requestAt": milliseconds(start) if start else None,
+        "finishReason": response.finish_reason,
+        "firstTokenTime": seen
+        if type(seen) is int
+        and start
+        and milliseconds(start) <= seen <= milliseconds(end)
+        else None,
+    }
+
+
 def project(messages) -> list[dict]:
     out = []
     for m in messages:
@@ -101,7 +121,7 @@ def project(messages) -> list[dict]:
                     {
                         "role": "assistant",
                         "content": blocks,
-                        "timestamp": milliseconds(m.timestamp),
+                        **timing(m),
                         "usage": {
                             "inputTokens": m.usage.input_tokens,
                             "outputTokens": m.usage.output_tokens,
@@ -159,8 +179,9 @@ async def display(session, task: Task, live=None) -> list[dict]:
             or []
         )
     if live and task.status == "running" and live.get(task.id):
-        return deepcopy(live[task.id])
-    messages = project([e.message for e in await entries(session, task)])
+        messages = deepcopy(live[task.id])
+    else:
+        messages = project([e.message for e in await entries(session, task)])
     if not messages:
         messages = [user_message(task)]
     if messages[0]["role"] == "user":
@@ -173,7 +194,7 @@ async def stream(ctx, events):
     """Optional live text, replaceable after disconnect or replay."""
     app = current()
     tid = ctx.deps.token.task_id
-    stamp = milliseconds(now_utc())
+    stamp = None
     parts = {}
     base = project(ctx.messages[ctx.deps.offset :])
     async for event in events:
@@ -187,9 +208,17 @@ async def stream(ctx, events):
             continue
         blocks = [block for p in parts.values() if (block := assistant_part(p))]
         if blocks:
+            if stamp is None and any(
+                b["type"] == "toolCall" or b.get("text") for b in blocks
+            ):
+                stamp = milliseconds(now_utc())
             app.live[tid] = [
                 *base,
-                {"role": "assistant", "content": blocks, "timestamp": stamp},
+                {
+                    "role": "assistant",
+                    "content": blocks,
+                    "timestamp": stamp or milliseconds(now_utc()),
+                },
             ]
 
 
@@ -198,6 +227,11 @@ async def effective_prompt(session, task):
         return None
     root = await (await store(session)).load(task.session_id, scope=str(task.owner_id))
     if not root:
+        return None
+    # Opening a continuation forks an inherited prefix before the first request.
+    # Never attribute that prior task's last request to the new task.
+    own = await entries(session, task)
+    if not any(isinstance(e.message, ModelRequest) for e in own):
         return None
     for i in reversed(range(len(root.messages))):
         m = root.messages[i]
@@ -234,10 +268,11 @@ def events(task: Task, messages: list[dict]) -> list[dict]:
         if role == "user":
             add("user/message", ts, turn=1, content=blocks, source={"kind": "user"})
         if role == "assistant":
+            request = message.get("requestAt") or ts
             if step:
-                add("step/end", ts, turn=1, step=step)
+                add("step/end", request, turn=1, step=step)
             step += 1
-            add("step/start", ts, turn=1, step=step)
+            add("step/start", request, turn=1, step=step)
             add(
                 "assistant/message",
                 ts,
@@ -245,6 +280,10 @@ def events(task: Task, messages: list[dict]) -> list[dict]:
                 step=step,
                 message=message,
                 usage=message.get("usage", {}),
+                timing={
+                    "firstTokenTime": message.get("firstTokenTime"),
+                    "finishReason": message.get("finishReason"),
+                },
             )
             for part in blocks if isinstance(blocks, list) else []:
                 if part.get("type") == "toolCall":

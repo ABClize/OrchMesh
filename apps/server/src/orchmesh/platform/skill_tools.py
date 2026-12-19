@@ -146,10 +146,12 @@ async def manage(session, task, name, args):
                 "OrchMesh conversation."
             ),
         )
-    if name == "find_skill":
-        return await find_skill(session, saved.owner_id, args)
-    if name == "inspect_skill":
-        scope = args.get("scope", "mine")
+    scope = args.get("scope", "catalog" if name == "find_skill" else "mine")
+    if name == "find_skill" and scope == "catalog":
+        return await find_skill(
+            session, saved.owner_id, {k: v for k, v in args.items() if k != "scope"}
+        )
+    if name in ("find_skill", "inspect_skill"):
         rows = await skill_choices(session, saved, scope)
         current = await skill_choices(session, saved, "current")
         current_versions = {
@@ -172,6 +174,27 @@ async def manage(session, task, name, args):
             "current_task_skills": current,
             "notice": SKILL_QUERY_NOTICE,
         }
+        if name == "find_skill":
+            search = validate_tool_arguments(
+                SkillSearch, {k: v for k, v in args.items() if k != "scope"}
+            )
+            matching = [
+                x
+                for x in entries
+                if all(
+                    w in (x["name"] + " " + x.get("description", "")).casefold()
+                    for w in search.query.casefold().split()
+                )
+            ]
+            end = search.offset + search.limit
+            return {
+                **result,
+                "skills": matching[search.offset : end],
+                "total": len(matching),
+                "offset": search.offset,
+                "limit": search.limit,
+                "has_more": len(matching) > end,
+            }
         identifier, skill_name = args.get("id"), args.get("name")
         if not identifier and not skill_name:
             raise PlatformToolError(

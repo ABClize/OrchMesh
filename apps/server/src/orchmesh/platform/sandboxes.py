@@ -13,10 +13,10 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..logging import failure
-from ..storage import Artifact, Operation, SandboxBinding, SkillRevision, Task, now_utc
+from ..storage import Artifact, Operation, SandboxBinding, Task, now_utc
 from . import boxes, workfiles
 from .coordination import Claim, NoLongerActive, authorized, locked_task
-from .skills import safe_path, unpack
+from .skills import bound_packages, safe_path, unpack
 from .tool_errors import PlatformToolError
 
 
@@ -111,15 +111,11 @@ class Sandboxes:
             return item
 
     async def prepare(self, token: Claim, binding: SandboxBinding, root: Path) -> None:
-        skills = []
         inputs = []
         async with self.db.sessions.begin() as session:
             task = await authorized(session, token)
-            for item in task.definition.get("skills", []):
-                rev = await session.get(SkillRevision, item["revision"])
-                if not rev or rev.definition["name"] != item["name"]:
-                    raise ValueError("Skill binding changed")
-                skills.append((item["name"], rev.files))
+            revisions = await bound_packages(session, task.definition.get("skills", []))
+            skills = [(rev.definition["name"], rev.files) for rev in revisions]
             for grant in task.inputs.execution_spec["grants"]:
                 source = await session.get(Artifact, grant["id"])
                 if (

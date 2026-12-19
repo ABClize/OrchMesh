@@ -2,6 +2,7 @@ import uuid
 from contextlib import aclosing
 
 from conftest import authenticated
+from scenarios import task_row
 from test_admin_task_deletion import promote
 
 from orchmesh.storage import AgentDefinition, AgentVersion, Task
@@ -61,21 +62,17 @@ async def test_agent_batch_keeps_versions_running_tasks_and_history(app):
             (
                 await session.get(AgentDefinition, published)
             ).published_version = version_id
-            session.add(
-                Task(
-                    id=task_id,
-                    root_id=task_id,
-                    request_id=task_id,
-                    owner_id=owner_id,
-                    conversation_id=conversation,
-                    agent_id=published,
-                    version_id=version_id,
-                    definition=DEFINITION,
-                    prompt="保留已接收的任务",
-                    status="running",
-                    messages=[{"role": "assistant", "content": "保留的输出"}],
-                )
+            row = task_row(
+                owner_id,
+                conversation,
+                tid=task_id,
+                agent=published,
+                version=version_id,
+                prompt="保留已接收的任务",
+                outcome=None,
             )
+            row.inputs.execution_spec["definition"] = {}
+            session.add(row)
         response = await admin.post(
             "/api/admin/agents/delete", json={"agent_ids": [draft, published, draft]}
         )
@@ -102,7 +99,7 @@ async def test_agent_batch_keeps_versions_running_tasks_and_history(app):
             task = await session.get(Task, task_id)
             assert task.status == "running"
             assert task.definition == DEFINITION
-            assert task.messages == [{"role": "assistant", "content": "保留的输出"}]
+            assert task.prompt == "保留已接收的任务"
             assert (await session.get(AgentDefinition, unrelated)).archived is False
         retry = await admin.post(
             "/api/admin/agents/delete", json={"agent_ids": [draft, published]}
