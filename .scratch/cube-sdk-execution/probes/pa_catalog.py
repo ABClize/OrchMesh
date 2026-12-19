@@ -2,7 +2,7 @@
 
 The catalog, account lookup, admission, A2A round trips and DBOS queue are real.
 Replace the workflow target at admission, use a scripted model, and seed synthetic
-accounts and MCP data. Only the no-argument entry point creates the test cluster.
+accounts and MCP data. Add --pg-crash to restart the test DB after each crash.
 """
 
 import asyncio
@@ -35,7 +35,7 @@ from orchmesh.platform import catalog, mcp
 from orchmesh.platform.engine import Engine
 from orchmesh.platform.tool_errors import PlatformToolError
 from orchmesh.storage import Answer, Base, Conversation, Database, McpServer, Task, User
-from platform_recovery import connect, database
+from platform_recovery import connect, database, docker
 from pydantic_ai import Agent, DeferredToolRequests, DeferredToolResults, RunContext
 from pydantic_ai.capabilities import PrepareTools, ResolveModelId, ToolSearch
 from pydantic_ai.durable_exec.dbos import DBOSDurability
@@ -795,6 +795,17 @@ def run(home, info, box, password):
             if p.poll() is None:
                 p.kill()
                 p.wait(timeout=8)
+        if "--pg-crash" in sys.argv and stage != "restart":
+            c.close()
+            docker("kill", box)
+            docker("start", box)
+            dsn, c = connect(box, password)
+            restored = c.execute(
+                "SELECT tag,val FROM trial_log WHERE stage=%s ORDER BY tag,val",
+                (stage,),
+            ).fetchall()
+            assert restored == rows
+            print(f"{stage}: PostgreSQL restarted, audit rows intact", flush=True)
     c.close()
 
 
