@@ -164,7 +164,6 @@ def answer_for(pause, value="华东"):
 
 
 async def test_multiple_waits_freeze_different_snapshots_and_atomic_answer(app):
-    import pytest
 
     from orchmesh.platform.lifecycle import advance, finish
     from orchmesh.platform.pauses import Action, pause
@@ -195,8 +194,10 @@ async def test_multiple_waits_freeze_different_snapshots_and_atomic_answer(app):
         assert (await client.post(url, json=answer_for(pid, "无"))).status_code == 422
         assert (await client.post(url, json=answer_for("stale"))).status_code == 409
         send.side_effect = RuntimeError("dbos rolled back")
-        with pytest.raises(RuntimeError, match="rolled back"):
-            await client.post(url, json=answer_for(pid))
+        before = send.call_count
+        failed = await client.post(url, json=answer_for(pid))
+        assert failed.status_code == 500 and "rolled back" not in failed.text
+        assert send.call_count == before + 1
         send.side_effect = None
         async with begin() as session:
             assert (await advance(session, service, root.task_id, pid)).token is None

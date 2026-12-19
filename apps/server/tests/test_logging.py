@@ -67,3 +67,30 @@ async def test_http_diagnostics_exclude_query_and_authorization(app):
     assert "route=/api/health status=200" in content
     assert "hidden-value" not in content
     assert "hidden-token" not in content
+
+
+async def test_unexpected_http_error_is_handled_without_disclosing_diagnostics(
+    app, tmp_path, monkeypatch
+):
+    from contextlib import aclosing
+    from unittest.mock import AsyncMock
+
+    from conftest import authenticated
+
+    async with aclosing(await authenticated(app)) as client:
+        cid = (await client.post("/api/conversations")).json()["id"]
+        fault = RuntimeError("private diagnostic marker")
+        monkeypatch.setattr(app.state.manager, "admit", AsyncMock(side_effect=fault))
+        failed = await client.post(
+            f"/api/conversations/{cid}/runs", json={"text": "private message marker"}
+        )
+        assert failed.status_code == 500
+        assert failed.json()["detail"]
+        request_id = failed.headers["x-request-id"]
+        assert len(request_id) == 32
+        assert (await client.get(f"/api/conversations/{cid}")).is_success
+        log = (tmp_path / "logs" / "orchmesh.log").read_text()
+        assert "http.failure exception=RuntimeError" in log
+        assert f"request_id={request_id}" in log
+        for secret in ("private diagnostic marker", "private message marker"):
+            assert secret not in failed.text and secret not in log

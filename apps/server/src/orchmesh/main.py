@@ -190,8 +190,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         try:
             response = await call_next(request)
         except Exception as exc:
+            # Before response headers are sent, return one complete error.
+            # Re-raising here would log raw exceptions in Uvicorn and close
+            # the socket after Starlette already sent its 500 response.
             failure("http.failure", exc, request_id=request_id)
-            raise
+            response = JSONResponse(
+                status_code=500,
+                content={"detail": "请求处理失败，请先核对操作结果，避免重复提交。"},
+            )
         # Route templates exclude query strings, credentials and user-supplied paths.
         route = getattr(request.scope.get("route"), "path", "unmatched")
         logger.info(

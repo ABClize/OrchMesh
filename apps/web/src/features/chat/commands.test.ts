@@ -155,17 +155,25 @@ test("first prompt creates its conversation in the selected project", async () =
   ]);
 });
 
-test("an uncertain HTTP failure reuses request identity on explicit retry", async () => {
-  const post = vi.spyOn(api, "POST");
-  post.mockResolvedValueOnce({
-    error: { detail: "unavailable" },
-    response: new Response(null, { status: 503 }),
-  } as never);
-  post.mockResolvedValueOnce({ data: {}, response: new Response() } as never);
-  await expect(sendPrompt("durable-retry", "same operation")).rejects.toThrow();
-  await sendPrompt("durable-retry", "same operation");
-  expect(post.mock.calls[0]).toEqual(post.mock.calls[1]);
-});
+test.each([
+  [500, "请求处理失败，请先核对操作结果，避免重复提交。", "核对操作结果"],
+  [503, "unavailable", "发送失败"],
+] as const)(
+  "HTTP %i retains the request identity only for an explicit retry",
+  async (status, detail, message) => {
+    const post = vi.spyOn(api, "POST");
+    post.mockResolvedValueOnce({
+      error: { detail },
+      response: new Response(null, { status }),
+    } as never);
+    post.mockResolvedValueOnce({ data: {}, response: new Response() } as never);
+    const send = () => sendPrompt("durable-retry", "same operation");
+    await expect(send()).rejects.toThrow(message);
+    expect(post).toHaveBeenCalledTimes(1);
+    await send();
+    expect(post.mock.calls[0]).toEqual(post.mock.calls[1]);
+  },
+);
 
 test("an agent draft creates nothing until submission and retries in the selected agent conversation", async () => {
   const post = vi.spyOn(api, "POST");

@@ -18,8 +18,9 @@ async def test_failed_admission_rolls_back_entire_request_including_title(app):
         url = f"/api/conversations/{cid}/runs"
         post = manager.client.enqueue_in_transaction
         post.side_effect = RuntimeError("DBOS")
-        with pytest.raises(RuntimeError, match="DBOS"):
-            await client.post(url, json={"request_id": "key", "text": "first"})
+        failed = await client.post(url, json={"request_id": "key", "text": "first"})
+        assert failed.status_code == 500 and "DBOS" not in failed.text
+        assert post.call_count == 1
         async with manager.db.sessions() as session:
             for model in Task, TaskInput:
                 assert (
@@ -59,8 +60,9 @@ async def test_answer_and_wakeup_rollback_allow_a_different_retry(app):
         url = f"/api/tasks/{root.task_id}/answers"
         send = service.client.send_bulk_in_transaction
         send.side_effect = RuntimeError("unavailable")
-        with pytest.raises(RuntimeError, match="unavailable"):
-            await client.post(url, json=answer_for(pid))
+        failed = await client.post(url, json=answer_for(pid))
+        assert failed.status_code == 500 and "unavailable" not in failed.text
+        assert send.call_count == 1
         async with service.db.sessions() as session:
             row = await session.get(PendingAction, (root.task_id, pid, "ask"))
             assert row.resolution is None and row.resolved_at is None
@@ -76,8 +78,10 @@ async def test_failed_stop_does_not_revoke_writers_until_commit(app):
         data = {"task_id": root.task_id}
         post = service.client.enqueue_in_transaction
         post.side_effect = RuntimeError("unavailable")
-        with pytest.raises(RuntimeError, match="unavailable"):
-            await client.post(url, json=data)
+        before = post.call_count
+        failed = await client.post(url, json=data)
+        assert failed.status_code == 500 and "unavailable" not in failed.text
+        assert post.call_count == before + 1
         async with service.db.sessions() as session:
             for token in root, child:
                 token.verify(await session.get(Task, token.task_id))

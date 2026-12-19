@@ -51,6 +51,22 @@ def inject_failures(db):
     """)
 
 
+def assert_commit_rejected(app, response):
+    # An unhandled ASGI error can send 500 and then close a socket that
+    # HTTPX has already returned to its pool. Reuse it immediately, no retries.
+    assert response.status_code == 500
+    stream = response.extensions["network_stream"]
+    address = stream.get_extra_info("client_addr")
+    after = app.client.get("health")
+    assert after.status_code == 200
+    assert (
+        address
+        and after.extensions["network_stream"].get_extra_info("client_addr") == address
+    )
+    assert len(response.headers["x-request-id"]) == 32
+    assert response.json()["detail"] and "Rejected by test" not in response.text
+
+
 def crash_during_model(app, model, pg):
     inflight = threading.Event()
     release = threading.Event()
@@ -88,7 +104,7 @@ def run(data, model, pg):
         response = app.client.post(
             f"conversations/{cid}/runs", json={"text": "approve", "request_id": "one"}
         )
-        assert response.status_code == 500
+        assert_commit_rejected(app, response)
         assert not db.execute("SELECT 1 FROM task").fetchone()
         assert not db.execute("SELECT 1 FROM task_input").fetchone()
         assert not db.execute("""
@@ -104,7 +120,7 @@ def run(data, model, pg):
         }
         path = f"tasks/{tid}/answers"
         response = app.client.post(path, json=answer)
-        assert response.status_code == 500
+        assert_commit_rejected(app, response)
         assert not db.execute("""
             SELECT 1 FROM pending_action WHERE resolved_at IS NOT NULL
         """).fetchone()
