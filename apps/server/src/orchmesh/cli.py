@@ -36,13 +36,19 @@ def setup():
     if not path.exists():
         path.write_text((ROOT / ".env.example").read_text())
         path.chmod(0o600)
-    content = path.read_text()
-    lines = content.splitlines()
-    if not any(
-        line.startswith("ORCHMESH_DB_PASSWORD=") and line.partition("=")[2]
-        for line in lines
-    ):
-        lines = [line for line in lines if not line.startswith("ORCHMESH_DB_PASSWORD=")]
+    settings = Settings()
+    settings.data_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if settings.database_dsn.get_secret_value():
+        return
+    # Create the parent as the service user before Docker creates the
+    # ./.data/postgres bind mount. Compose always uses this path.
+    (ROOT / ".data").mkdir(exist_ok=True, mode=0o700)
+    if not settings.db_password.get_secret_value():
+        lines = [
+            line
+            for line in path.read_text().splitlines()
+            if line.partition("=")[0].strip() != "ORCHMESH_DB_PASSWORD"
+        ]
         lines.append("ORCHMESH_DB_PASSWORD=" + secrets.token_urlsafe(32))
         path.write_text("\n".join(lines) + "\n")
         path.chmod(0o600)

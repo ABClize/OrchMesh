@@ -1,4 +1,3 @@
 **
 !deploy/
 !deploy/sandbox.Dockerfile
-!deploy/sandbox-sshd_config
