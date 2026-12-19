@@ -78,6 +78,6 @@ flowchart TB
 
 ## 当前代码和目标的差距
 
-当前已有按 Task 复用 Docker 容器的行为。图里的任务执行协调对应现有 [Engine](../../apps/server/src/orchmesh/platform/engine.py#L610-L730)。计划把 [Sandboxes](../../apps/server/src/orchmesh/platform/sandbox.py#L41-L95) 管的目录和实例分开，把 Docker 执行路径换成 Cube。DSH 已经由 [Worker 装配会话持久化](../../apps/runtime/task-worker.mjs#L109-L118)，并在[恢复会话](../../apps/runtime/task-session.mjs#L72-L103)时读取历史。Session 不挂进微虚拟机。
+当前已有按 Task 复用 Docker 容器的行为。图里的任务执行协调对应现有 [Engine](https://github.com/ABClize/OrchMesh/blob/79919a2/apps/server/src/orchmesh/platform/engine.py#L610-L730)。计划把 [Sandboxes](https://github.com/ABClize/OrchMesh/blob/79919a2/apps/server/src/orchmesh/platform/sandbox.py#L41-L95) 管的目录和实例分开，把 Docker 执行路径换成 Cube。DSH 已经由 [Worker 装配会话持久化](https://github.com/ABClize/OrchMesh/blob/79919a2/apps/runtime/task-worker.mjs#L109-L118)，并在[恢复会话](https://github.com/ABClize/OrchMesh/blob/79919a2/apps/runtime/task-session.mjs#L72-L103)时读取历史。Session 不挂进微虚拟机。
 
 详细依据见 [CubeSandbox 源码审视、模块拆分和故障验收矩阵](../research/cubesandbox-task-refactor-20261218.md)与[当前工作区生命周期](task-workspace-lifecycle.md)。

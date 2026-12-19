@@ -66,7 +66,7 @@ Workspace 抽象把执行、上传、下载、资源回收分开；DockerWorkspa
 
 ## 对 OrchMesh 的最小设计推论
 
-仓库目前的词汇已区分 Conversation、Session、Task Run、Turn 和 Step。现有 `SandboxManager.workspace()` 也已让根 Task 使用按 owner/conversation 定位的工作目录，而子 Task 使用按 task 定位的独立目录；本节建议扩展持续协作者的归属，保留现有执行职责。[术语表](../../GLOSSARY.md)、[沙盒目录选择](../../apps/server/src/orchmesh/platform/sandbox.py#L51)
+仓库目前的词汇已区分 Conversation、Session、Task Run、Turn 和 Step。现有 `SandboxManager.workspace()` 也已让根 Task 使用按 owner/conversation 定位的工作目录，而子 Task 使用按 task 定位的独立目录；本节建议扩展持续协作者的归属，保留现有执行职责。[术语表](../../GLOSSARY.md)、[沙盒目录选择](https://github.com/ABClize/OrchMesh/blob/7058ea4/apps/server/src/orchmesh/platform/sandbox.py#L51)
 
 | 长期保留的信息 | 设计建议 |
 | --- | --- |

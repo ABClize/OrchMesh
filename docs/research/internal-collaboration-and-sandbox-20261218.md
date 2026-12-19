@@ -25,7 +25,7 @@
 
 ## 2. 可以直接删掉哪一段
 
-[现有 Agent Card](../../apps/server/src/orchmesh/platform/protocol.py#L61-L77)指向同一服务的 `127.0.0.1/a2a`。[发起委派](../../apps/server/src/orchmesh/platform/protocol.py#L375-L464)会生成短期令牌并经过 HTTP、A2A Handler，最终仍调用 [Engine.admit](../../apps/server/src/orchmesh/platform/protocol.py#L90-L113)。[取结果](../../apps/server/src/orchmesh/platform/protocol.py#L490-L515)又要先将业务结果写入协议表，再通过协议读回。
+[现有 Agent Card](https://github.com/ABClize/OrchMesh/blob/79919a2/apps/server/src/orchmesh/platform/protocol.py#L61-L77)指向同一服务的 `127.0.0.1/a2a`。[发起委派](https://github.com/ABClize/OrchMesh/blob/79919a2/apps/server/src/orchmesh/platform/protocol.py#L375-L464)会生成短期令牌并经过 HTTP、A2A Handler，最终仍调用 [Engine.admit](https://github.com/ABClize/OrchMesh/blob/79919a2/apps/server/src/orchmesh/platform/protocol.py#L90-L113)。[取结果](https://github.com/ABClize/OrchMesh/blob/79919a2/apps/server/src/orchmesh/platform/protocol.py#L490-L515)又要先将业务结果写入协议表，再通过协议读回。
 
 [A2A 的主要价值是独立系统互通](https://a2a-protocol.org/latest/specification/)。此前[产品记录](../product/agent-platform-discovery.md#L53-L69)将它列为技术要求。按当前只求实现站内功能的方向，建议取消这一限制。若有外部调用方依赖 `/a2a`，移除端点会影响兼容性，切换前应核对。以后确有跨平台接入需求，可以在外层加适配器。
 

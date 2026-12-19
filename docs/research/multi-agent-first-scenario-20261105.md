@@ -128,7 +128,7 @@ flowchart TD
 
 这里的节点表示工作阶段；分工与收集复用已有 `start_agent_task`、`wait_for_tasks`、`get_task_result`。不把图另做成一套 workflow 引擎，不移植 Claude Code 的 TaskCreate/SendMessage，也不引入第二个 agent loop。[现有架构](../architecture/agent-platform-v1.md)
 
-首轮在产品和提示词中采用该分工，但**当前没有按 Agent 配置 MCP 权限的功能**。仓库 `task_mcps()` 按用户取全部已启用 MCP，`engine.py` 在每个任务准备阶段加载。因此职责描述只是分工，不是工具隔离保证；需保留这种现有语义。若未来有明确的隔离需求，再单独设计权限能力。[当前能力契约](../api/chat-capabilities.md)、[实现](../../apps/server/src/orchmesh/platform/mcp.py)、[任务准备](../../apps/server/src/orchmesh/platform/engine.py)
+首轮在产品和提示词中采用该分工，但**当前没有按 Agent 配置 MCP 权限的功能**。仓库 `task_mcps()` 按用户取全部已启用 MCP，`engine.py` 在每个任务准备阶段加载。因此职责描述只是分工，不是工具隔离保证；需保留这种现有语义。若未来有明确的隔离需求，再单独设计权限能力。[当前能力契约](../api/chat-capabilities.md)、[实现](../../apps/server/src/orchmesh/platform/mcp.py)、[任务准备](https://github.com/ABClize/OrchMesh/blob/87f6d01/apps/server/src/orchmesh/platform/engine.py)
 
 ### 协作输入与证据约定
 

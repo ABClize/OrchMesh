@@ -1,6 +1,8 @@
 # OrchMesh 的多智能体协作领域模型
 
-2026-12-19 · 设计提案，代码基线为 `research` 的 [79919a2](https://github.com/ABClize/OrchMesh/commit/79919a2aeeb814aaed79676f4e324b264becad11)。项目现行运行时仍为 DSH、DBOS 和 A2A。[术语](../../GLOSSARY.md) · [复现实验](../research/collaboration-recovery-20261219.md) · [重构顺序](../research/orchmesh-technical-roadmap-20261219.md)
+> 这是重构前的方案。当前运行方式见 [V2 架构](../architecture/agent-platform-v2.md)和[切换与验收](../development/task-runtime-v2.md)。旧源码和实验请对照 [2c05332](https://github.com/ABClize/OrchMesh/tree/2c05332)。
+
+2026-12-19 · 设计提案，代码基线为 `research` 的 [79919a2](https://github.com/ABClize/OrchMesh/commit/79919a2aeeb814aaed79676f4e324b264becad11)。当时的运行时为 DSH、DBOS 和 A2A。[术语](../../GLOSSARY.md) · [复现实验](../research/collaboration-recovery-20261219.md) · [重构顺序](../research/orchmesh-technical-roadmap-20261219.md)
 
 **把一次协作看成一棵任务树。** 树记录谁创建了谁，决定收尾和停止的范围。再单独记录谁在等谁、谁能读取哪些结果。一个助手可以被委派很多次，也可以复用别人已完成的工作。每项独立工作有自己的 Task，重启后沿用原编号。
 
@@ -48,7 +50,7 @@ flowchart LR
 | 任务结果、交付成果 | 每个任务至多提交一次终态结论，可附零到多份文件版本 | 读摘要、读结果、读文件、看原始会话、停止任务分别授权。文件保留独立于沙盒寿命 |
 | 沙盒、保存点、操作回执 | 一个 Task 可从未开机，或依次使用多代隔离环境，同一时刻最多一个获准写入 | 保存点说明哪些文件已确认，回执说明哪次操作已完成。两者都无法证明旧进程退出 |
 
-[现有数据模型](../../apps/server/src/orchmesh/storage.py#L37-L100)已经分开定义、版本和对话。[Task](../../apps/server/src/orchmesh/storage.py#L202-L254)也有归属、版本、会话区间、修订号、答案和回执。保留这些概念。Pydantic 的一次 `agent.run()` 可以因缺信息而结束，下一次调用仍属于原业务 Task。流程重放可以再次执行 Python 函数，不能靠函数调用次数统计任务数或模型账单。
+[现有数据模型](https://github.com/ABClize/OrchMesh/blob/2c05332/apps/server/src/orchmesh/storage.py#L37-L100)已经分开定义、版本和对话。[Task](https://github.com/ABClize/OrchMesh/blob/2c05332/apps/server/src/orchmesh/storage.py#L202-L254)也有归属、版本、会话区间、修订号、答案和回执。保留这些概念。Pydantic 的一次 `agent.run()` 可以因缺信息而结束，下一次调用仍属于原业务 Task。流程重放可以再次执行 Python 函数，不能靠函数调用次数统计任务数或模型账单。
 
 ### 建议的持久化边界
 
@@ -78,14 +80,14 @@ erDiagram
 | 委派 | 唯一调用身份取发起 Task、持久轮次编号和调用号。另以使用者、根任务、工作键唯一定位这项工作。复用记录指向既有 Task，不能覆盖首次创建者。不同意图的重做用新工作键并记录 `retry_of` |
 | 轮次与待办 | 轮次有固定的消息前缀和暂停点。每个待办身份含 Task、暂停编号和原工具调用号，并记录种类、条件、题面、期限、是否已解决、冻结结果。禁止复用到后续轮次 |
 | 等待成员 | 一次等待调用就是一个等待批次，使用对应待办 ID。成员逻辑身份为 `(wait_id, dependency_id)`，条件 `any / all` 属于批次。目标终结后保留该批观察到的结果引用。仅按本批 ID 关闭或清理 |
-| 答案与回执 | 每个问题调用至多一份生效答案，题内各题逐项校验。将 [ToolReceipt](../../apps/server/src/orchmesh/storage.py#L241-L247) 扩展为含派发前记录的操作表，唯一操作号与参数摘要绑定。保留等待核实和回执证据 |
+| 答案与回执 | 每个问题调用至多一份生效答案，题内各题逐项校验。将 [ToolReceipt](https://github.com/ABClize/OrchMesh/blob/2c05332/apps/server/src/orchmesh/storage.py#L241-L247) 扩展为含派发前记录的操作表，唯一操作号与参数摘要绑定。保留等待核实和回执证据 |
 | 文件 | 正式成果指向不可变版本，工作副本记录来源保存点、任务、实例代次和写入许可。确认文件落地后再在业务事务里发布引用 |
 
 无需为图中的每个对象建立独立服务。轮次可由已保存的会话边界标识，等待条件与问题可以共用待办表。面板从这些事实查询，实时事件只降低界面延迟。
 
 ## 3. 委派如何避免重复、越权和循环
 
-建议把现有六个协作工具收敛为五个。将 [collaboration_status](../../apps/server/src/orchmesh/platform/tools.py#L434-L453) 合入 [list_agent_tasks](../../apps/server/src/orchmesh/platform/protocol.py#L313-L340)，保留父级和获授权的工作摘要，避免向所有同根协作者返回完整提示词。同步更新模型说明、提示和测试。其余入口内部直接调用平台业务函数。[今天的工具分发](../../apps/server/src/orchmesh/platform/tools.py#L364-L383)及[原型](../../.scratch/cube-sdk-execution/probes/pa_internal.py#L24-L85)可作为起点。
+建议把现有六个协作工具收敛为五个。将 [collaboration_status](https://github.com/ABClize/OrchMesh/blob/2c05332/apps/server/src/orchmesh/platform/tools.py#L434-L453) 合入 [list_agent_tasks](https://github.com/ABClize/OrchMesh/blob/2c05332/apps/server/src/orchmesh/platform/protocol.py#L313-L340)，保留父级和获授权的工作摘要，避免向所有同根协作者返回完整提示词。同步更新模型说明、提示和测试。其余入口内部直接调用平台业务函数。[今天的工具分发](https://github.com/ABClize/OrchMesh/blob/2c05332/apps/server/src/orchmesh/platform/tools.py#L364-L383)及[原型](../../.scratch/cube-sdk-execution/probes/pa_internal.py#L24-L85)可作为起点。
 
 | 操作 | 行为 |
 | --- | --- |
@@ -101,7 +103,7 @@ erDiagram
 2. 两个分支都想查同一仓库的库存。先查根任务内的已有分工，共享已知工作键。目标、输入、材料版本和授权范围相符时，复用相同 Task。不同调用号可指向同一工作。不同键的自然语言相似度不构成自动合并的依据。
 3. 库存查询明确失败后要求重新查。另建 Task 关联旧任务。旧等待的结论不变，父任务明确选择是否等新尝试。操作结果仍未知时先核实，不能借新键再次派发。
 
-**一次受理事务。** 从已认证身份取得使用者。涉及对话时先锁对话，再锁根任务，按稳定顺序锁相关任务。重新检查父任务、根任务都允许派发，拒绝已进入收尾的请求。先查原调用和复用身份，再为确需新建的工作解析并冻结版本。调用明确指定了旧版本而当前授权不符时返回冲突，禁止静默替换。写委派记录、新 Task、独立会话绑定，复用[同连接事务入队](../../apps/server/src/orchmesh/platform/engine.py#L508-L546)。唯一键冲突时回滚冲突事务，在新事务中回读并核对输入。涉及多行操作遵守固定的[加锁顺序](https://www.postgresql.org/docs/16/explicit-locking.html)。只在提交后回复，事务内不等模型、文件或网络。
+**一次受理事务。** 从已认证身份取得使用者。涉及对话时先锁对话，再锁根任务，按稳定顺序锁相关任务。重新检查父任务、根任务都允许派发，拒绝已进入收尾的请求。先查原调用和复用身份，再为确需新建的工作解析并冻结版本。调用明确指定了旧版本而当前授权不符时返回冲突，禁止静默替换。写委派记录、新 Task、独立会话绑定，复用[同连接事务入队](https://github.com/ABClize/OrchMesh/blob/2c05332/apps/server/src/orchmesh/platform/engine.py#L508-L546)。唯一键冲突时回滚冲突事务，在新事务中回读并核对输入。涉及多行操作遵守固定的[加锁顺序](https://www.postgresql.org/docs/16/explicit-locking.html)。只在提交后回复，事务内不等模型、文件或网络。
 
 **等待环还要算上收尾。** 例如 A 创建 C，C 等 B，B 想等 A。即使 A 还没调用等待工具，A 交付前也必须等 C 结束。当前代码会把循环拖到 A 收尾时才发现。建议在根任务锁内，把活动父子收尾义务和未满足的等待边一起检查。若新目标能沿这些边回到请求方，整批拒绝并给出有权查看的冲突路径。已满足的批次不再占边。第一版对尚未满足的 `any` 保守拒绝潜在环，代价是可能拒绝本可通过其他目标解除的等待。允许独立查询或改派，避免用固定深度限制替代检测。
 
@@ -178,7 +180,7 @@ sequenceDiagram
 - **停止范围。** 用户可以停整组或指定分支。先按创建关系确定仍活动的子树，在一个事务里关闭这些任务的派发和答题入口，提交后按明确的 ID 请求 DBOS 取消。建议首版让复用者只能结束自己的等待。取消原创建分支会影响外部复用者，界面应展示影响，等待者得到真实结局。复用不转移所有权。停止按具体 Task ID 发起，避免迟到的旧对话停止请求误伤下一任务。
 - **停止完成。** 核对关联子任务、模型及工具执行、会话单写者、沙盒进程。已确认未派发或相关执行确已结束后才进入 `cancelled`。远端已产生的效果仍保留回执，无法核实的单独提示。父任务失败或到期时先关闭新工作并安排活动子任务收尾，保留拟结算原因，不能把父级失败伪装成用户取消。
 
-**面板示例。** 「2 项已结束，1 项成功，1 项失败」和「已完成 2/2」含义不同。按唯一任务数统计进度，按等待批次说明谁需要谁。独立显示可回答、可停止、可读结果和待核实事项。[现有面板](../../apps/server/src/orchmesh/platform/observation.py#L329-L350)使用进程内连接推断活动，建议只将它保留为在线提示。换手机和重启后，完整状态应从持久记录恢复。
+**面板示例。** 「2 项已结束，1 项成功，1 项失败」和「已完成 2/2」含义不同。按唯一任务数统计进度，按等待批次说明谁需要谁。独立显示可回答、可停止、可读结果和待核实事项。[现有面板](https://github.com/ABClize/OrchMesh/blob/2c05332/apps/server/src/orchmesh/platform/observation.py#L329-L350)使用进程内连接推断活动，建议只将它保留为在线提示。换手机和重启后，完整状态应从持久记录恢复。
 
 ## 6. 故障恢复和组件分工
 
@@ -195,9 +197,9 @@ sequenceDiagram
 
 ### 现有 Engine 应该留下什么
 
-把 [Engine.admit](../../apps/server/src/orchmesh/platform/engine.py#L232-L300) 的验权与版本冻结抽成业务受理函数，供用户请求和委派复用。将等待、应答、停止、提交结果各自收成短事务。保留一个固定的 Task 工作流，负责调用 Agent、接收待办、等待通知、取回裁决。平台只在获得新输入或需要结算时推进一次，模型选工具与工具结果处理由 Pydantic AI 驱动。
+把 [Engine.admit](https://github.com/ABClize/OrchMesh/blob/2c05332/apps/server/src/orchmesh/platform/engine.py#L232-L300) 的验权与版本冻结抽成业务受理函数，供用户请求和委派复用。将等待、应答、停止、提交结果各自收成短事务。保留一个固定的 Task 工作流，负责调用 Agent、接收待办、等待通知、取回裁决。平台只在获得新输入或需要结算时推进一次，模型选工具与工具结果处理由 Pydantic AI 驱动。
 
-[目前的 run_session](../../apps/server/src/orchmesh/platform/engine.py#L56-L68) 把整段 DSH 执行包成一个步骤。切换后从工作流内直接调用带 DBOSDurability 的 Agent，由能力层记录模型与工具步骤。避免再把整个 Agent 包在一个大步骤里。受理、委派、停止和面板仍是同一应用里的模块。内部 A2A 投影可在新路径验收后删除，独立子任务和权限检查继续保留。
+[目前的 run_session](https://github.com/ABClize/OrchMesh/blob/2c05332/apps/server/src/orchmesh/platform/engine.py#L56-L68) 把整段 DSH 执行包成一个步骤。切换后从工作流内直接调用带 DBOSDurability 的 Agent，由能力层记录模型与工具步骤。避免再把整个 Agent 包在一个大步骤里。受理、委派、停止和面板仍是同一应用里的模块。内部 A2A 投影可在新路径验收后删除，独立子任务和权限检查继续保留。
 
 ### 接管顺序
 
@@ -221,7 +223,7 @@ sequenceDiagram
 
 ### 资源与自托管沙盒
 
-- **容量限制放到真正消耗资源的地方。** 本轮在同一队列只给一个并发名额，等待的父任务一直占着名额，库存任务无法启动。[源码](https://github.com/dbos-inc/dbos-transact-py/blob/3.9.0/dbos/_sys_db.py#L5970-L5980)会计算处于 PENDING 的工作流。保留[现有队列未设业务并发上限的做法](../../apps/server/src/orchmesh/platform/engine.py#L207-L223)，分别限制模型请求、同时运行的命令和虚机。禁止父任务持有子任务需要的最后一个资源再等待。开源基线不能依赖 [Enterprise 的 suspend 模式](https://github.com/dbos-inc/dbos-transact-py/blob/3.9.0/dbos/_core.py#L3457-L3466)。大量长等待会占用进程资源，需要压测，并在容量不足时推迟受理新请求，保留回答、取消与现有子任务的执行能力。
+- **容量限制放到真正消耗资源的地方。** 本轮在同一队列只给一个并发名额，等待的父任务一直占着名额，库存任务无法启动。[源码](https://github.com/dbos-inc/dbos-transact-py/blob/3.9.0/dbos/_sys_db.py#L5970-L5980)会计算处于 PENDING 的工作流。保留[现有队列未设业务并发上限的做法](https://github.com/ABClize/OrchMesh/blob/2c05332/apps/server/src/orchmesh/platform/engine.py#L207-L223)，分别限制模型请求、同时运行的命令和虚机。禁止父任务持有子任务需要的最后一个资源再等待。开源基线不能依赖 [Enterprise 的 suspend 模式](https://github.com/dbos-inc/dbos-transact-py/blob/3.9.0/dbos/_core.py#L3457-L3466)。大量长等待会占用进程资源，需要压测，并在容量不足时推迟受理新请求，保留回答、取消与现有子任务的执行能力。
 - **只用自托管环境。** 优先验证 [Pydantic Workspace 的 BoxLiteSandbox](https://pydantic.dev/docs/ai/harness/boxlite-sandbox/)。本机跑通过 KVM 命令，部署机仍要验硬件、网络、挂载、退出和回收。[官方后端源码](https://github.com/pydantic/pydantic-ai/blob/v2.83.0/src/pydantic_ai_harness/pydantic_ai_harness/boxlite_sandbox/_backend.py#L7-L22)说明同一运行目录有单进程约束，Linux 上虚机引擎还可能依赖 bubblewrap。若这项依赖或部署条件不可接受，再单独比较 Cube SDK 直连。二者不叠加，禁止托管回退和用 Docker 执行 Agent 代码。
 - **聊天、只读 Skill、站外 MCP 请求不分配执行环境。** [持久化运行开始时可能提前绑定工作区](https://github.com/pydantic/pydantic-ai/blob/v2.83.0/pydantic_ai_slim/pydantic_ai/durable_exec/_workspace.py#L482-L498)。应把纯对话与执行能力分开装配。实际访问工作文件或运行命令时再分配，操作串行。代码默认断网，仅按批准源开放。长等待前停止写入、保存版本并释放资源。旧环境未核实时隔离其副本，不共享可写目录。下一 Task 只从已确认版本继续。
 

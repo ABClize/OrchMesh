@@ -48,4 +48,4 @@ Python 只接受专用解析进程、约定退出码、约定消息种类与白�
 - `make check` 通过；后端全量 **296 项通过**。前端未改，本轮未重复跑前端测试。
 - 证据在忽略目录 `.data/acceptance/tool-usability-20261106/`，含工具轨迹、提示词精确改动核验和测试日志。真实任务不代替跨用户授权、幂等与故障恢复的确定性回归；本次没有宣称消除所有模型误操作。
 
-代码定位：[官方解析桥接](../../apps/runtime/skill-probe.mjs)、[校验错误白名单](../../apps/server/src/orchmesh/platform/skills.py)、[回归测试](../../apps/server/tests/test_skill_validation_errors.py)、[公共默认规则](../../apps/server/src/orchmesh/prompts/platform.md)。
+代码定位：[官方解析桥接](https://github.com/ABClize/OrchMesh/blob/ff4cd32/apps/runtime/skill-probe.mjs)、[校验错误白名单](../../apps/server/src/orchmesh/platform/skills.py)、[回归测试](../../apps/server/tests/test_skill_validation_errors.py)、[公共默认规则](../../apps/server/src/orchmesh/prompts/platform.md)。

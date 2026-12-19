@@ -16,7 +16,7 @@
 | --- | --- | --- |
 | 任务和执行进度 | FastAPI 管授权、版本和业务 Task，DBOS 管调度与持久等待，DSH 管 Session、工具和检查点，A2A 管委派协议 | 接管继续使用已有身份和历史。沙盒快照无法判断远端写入是否已完成。[架构约束](../architecture/agent-platform-v1.md#L109-L127) |
 | 工作区和正式成果 | 平台管理工作目录、授权输入和成果归档 | 账号与主对话复用目录，子任务和历史分支独立。输入不覆盖已编辑副本，正式成果单独保存并校验摘要。[生命周期](../development/task-workspace-lifecycle.md) |
-| 执行实例 | 每个 Task 按需申请，可替换 | 新实例能接回原工作区。只有旧写入者确定退出，才能交给新写入者。封存后核验成果，通过后回收，失败可重试。[回收实现](../../apps/server/src/orchmesh/platform/task_workspace.py#L47-L94) |
+| 执行实例 | 每个 Task 按需申请，可替换 | 新实例能接回原工作区。只有旧写入者确定退出，才能交给新写入者。封存后核验成果，通过后回收，失败可重试。[回收实现](https://github.com/ABClize/OrchMesh/blob/79919a2/apps/server/src/orchmesh/platform/task_workspace.py#L47-L94) |
 
 [上次故障演练](dsh-upgrade-20261217.md#L27-L41)已经验证同机、原卷保留时，API 和 PostgreSQL 两次中断后，父子任务能继续、旧文件能读回。还暴露了 SSH helper 从协议 2 升到 3 时旧容器不能直接复用的问题。**跨节点恢复仍缺两份证据**，一是新节点能取得相同的工作文件和 Session，二是失联的旧节点已无法继续写入。只恢复数据库或重启一台微虚拟机都不足以证明这两点。
 
@@ -24,12 +24,12 @@
 
 | 观察 | 影响和建议 |
 | --- | --- |
-| [任务装配](../../apps/server/src/orchmesh/platform/engine.py#L677-L729)在有 Skill 或已启用执行时创建环境。[远程工具](../../apps/runtime/task-remote.mjs#L14-L36)按授权隐藏写工具和 Bash，策略仍为 `workspace-write`，[工作区挂载](../../apps/server/src/orchmesh/platform/sandbox.py#L151-L182)仍可写。 | `task.sandbox` 表示执行工具授权。状态面板应另报实例是否存在、实际挂载模式、网络策略。只读阶段同时收紧工具、文件策略和挂载。无 Skill 且无执行的对话继续零实例。 |
+| [任务装配](https://github.com/ABClize/OrchMesh/blob/79919a2/apps/server/src/orchmesh/platform/engine.py#L677-L729)在有 Skill 或已启用执行时创建环境。[远程工具](https://github.com/ABClize/OrchMesh/blob/79919a2/apps/runtime/task-remote.mjs#L14-L36)按授权隐藏写工具和 Bash，策略仍为 `workspace-write`，[工作区挂载](https://github.com/ABClize/OrchMesh/blob/79919a2/apps/server/src/orchmesh/platform/sandbox.py#L151-L182)仍可写。 | `task.sandbox` 表示执行工具授权。状态面板应另报实例是否存在、实际挂载模式、网络策略。只读阶段同时收紧工具、文件策略和挂载。无 Skill 且无执行的对话继续零实例。 |
 | 现有容器发布 `127.0.0.1::22`，没有指定网络。Docker [默认网桥](https://docs.docker.com/engine/network/drivers/bridge/)通常允许容器间通信及外连。 | 限制宿主 SSH 入口只解决了一个方向。离线任务用 [none 网络](https://docs.docker.com/engine/network/drivers/none/)，不发布端口。联网任务单独验证目标服务、其他任务、内网、元数据地址、IPv6、DNS 和重定向边界。 |
-| [Web 和 MCP](../../apps/runtime/task-worker.mjs#L126-L157)由可信 worker 装配，独立于任务内 Bash。 | 容器断网后仍能按授权使用这些工具。若承诺整项任务离线，还要限制 worker 侧 Web、MCP 及模型可接收的数据。MCP 按需加载仅改变工具声明的时机。 |
-| [复用](../../apps/server/src/orchmesh/platform/sandbox.py#L112-L149)核验标签、挂载和 helper 摘要。[导出和删除](../../apps/server/src/orchmesh/platform/sandbox.py#L244-L297)仍依赖容器名。 | 统一按归属、工作区、实例代次和不可变 ID 操作。旧清理请求延迟到达时不得删除新实例。复用还需检查镜像、挂载读写位和网络配置，不能只检查 helper。 |
+| [Web 和 MCP](https://github.com/ABClize/OrchMesh/blob/79919a2/apps/runtime/task-worker.mjs#L126-L157)由可信 worker 装配，独立于任务内 Bash。 | 容器断网后仍能按授权使用这些工具。若承诺整项任务离线，还要限制 worker 侧 Web、MCP 及模型可接收的数据。MCP 按需加载仅改变工具声明的时机。 |
+| [复用](https://github.com/ABClize/OrchMesh/blob/79919a2/apps/server/src/orchmesh/platform/sandbox.py#L112-L149)核验标签、挂载和 helper 摘要。[导出和删除](https://github.com/ABClize/OrchMesh/blob/79919a2/apps/server/src/orchmesh/platform/sandbox.py#L244-L297)仍依赖容器名。 | 统一按归属、工作区、实例代次和不可变 ID 操作。旧清理请求延迟到达时不得删除新实例。复用还需检查镜像、挂载读写位和网络配置，不能只检查 helper。 |
 | 当前有 1 GiB 内存和 256 个进程的限制，未设 CPU 上限。持久目录不会随回收释放。[并发与空闲配置](../../apps/server/src/orchmesh/config.py#L116-L118)在服务端源码只找到定义。 | 为 CPU、临时盘、工作区字节和文件数分别设限，记录等待中的实例占用。单独验证超限行为和清理，避免将配置值当成已经生效的限制。[Docker 资源约束](https://docs.docker.com/engine/containers/resource_constraints/) |
-| [等待用户](../../apps/server/src/orchmesh/platform/engine.py#L1080-L1115)时 worker 可能还在轮询，[停止](../../apps/server/src/orchmesh/platform/engine.py#L1116-L1155)先写业务状态，再取消工作流和回收。 | 执行中的并发名额和仍占内存的实例分开计数。父任务等待时要让子任务能获得执行名额，并限制委派数量和等待时间。面板分别展示停止请求、进程退出、资源回收，外部工具结果未知时保留未知。 |
+| [等待用户](https://github.com/ABClize/OrchMesh/blob/79919a2/apps/server/src/orchmesh/platform/engine.py#L1080-L1115)时 worker 可能还在轮询，[停止](https://github.com/ABClize/OrchMesh/blob/79919a2/apps/server/src/orchmesh/platform/engine.py#L1116-L1155)先写业务状态，再取消工作流和回收。 | 执行中的并发名额和仍占内存的实例分开计数。父任务等待时要让子任务能获得执行名额，并限制委派数量和等待时间。面板分别展示停止请求、进程退出、资源回收，外部工具结果未知时保留未知。 |
 
 ## 本机验证了什么
 
@@ -42,7 +42,7 @@
 
 **通道做法。** 设置 `--network=none --cpus=1 --memory=1g --pids-limit=256`，不发布 SSH 端口。可信侧用 [OpenSSH ProxyCommand](https://man.openbsd.org/ssh_config.5#ProxyCommand) 经 [docker exec -i](https://docs.docker.com/reference/cli/docker/container/exec/) 启动固定的 node 字节转发程序，只连接该实例的 `127.0.0.1:22`。DSH 继续使用 SSH 主连接和[独立流转发](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-rc.3/packages/ssh/ssh/src/index.ts#L143-L197)。容器内不挂 Docker socket。产品化时由可信适配器固定实例 ID、命令和目的地，模型参数不得参与拼接。
 
-**两项容易误判的结果。** 当前[镜像](../../deploy/sandbox.Dockerfile)和 [sshd 配置](../../deploy/sandbox-sshd_config)复用同一个主机身份。客户端凭据彼此独立，未发现跨任务登录的证据。建议在镜像构建的安装步骤内移除生成的主机密钥，实例启动时单独生成并通过可信渠道绑定。另一个问题是，把 `AllowTcpForwarding` 设为 `no` 后仍能登录和读文件，命令流却失败，sshd 日志明确拒绝 stdout 和 stderr 的 socket 连接。两个转发项均为 `local` 时通过，再加 `PermitOpen none` 又失败。这是本机组合的实测，不能仅凭 SSH 登录验收后端。
+**两项容易误判的结果。** 当前[镜像](../../deploy/sandbox.Dockerfile)和 [sshd 配置](https://github.com/ABClize/OrchMesh/blob/79919a2/deploy/sandbox-sshd_config)复用同一个主机身份。客户端凭据彼此独立，未发现跨任务登录的证据。建议在镜像构建的安装步骤内移除生成的主机密钥，实例启动时单独生成并通过可信渠道绑定。另一个问题是，把 `AllowTcpForwarding` 设为 `no` 后仍能登录和读文件，命令流却失败，sshd 日志明确拒绝 stdout 和 stderr 的 socket 连接。两个转发项均为 `local` 时通过，再加 `PermitOpen none` 又失败。这是本机组合的实测，不能仅凭 SSH 登录验收后端。
 
 探针报告 `landlock/full`，它描述 DSH 文件限制。此次没有测试真实网络目标、容器逃逸、全部 Skill、平台端到端取消、真实模型或跨机恢复。没有修改宿主网络和项目配置。旧文档的延迟基线属于 DSH 0.2.1，本轮没有据此推算新版性能。
 

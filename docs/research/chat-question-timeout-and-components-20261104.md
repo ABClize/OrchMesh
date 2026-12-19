@@ -29,7 +29,7 @@ assistant-ui Elements 是复制进项目的源码，不是安装 `@assistant-ui/
 | AffectUI `ApprovalCard` / `PermissionRequest` | 对操作/能力进行允许、拒绝；ApprovalCard 有 UI 倒计时 | 审批包装，不是任意问题输入；ApprovalCard 超时调用 deny，悬停/聚焦还会暂停倒计时，不能承担服务端固定五分钟规则。[目录](https://www.affectui.com/components)、[ApprovalCard](https://www.affectui.com/components/approval-card) |
 | AffectUI Combobox / Stepper Form 等 | 通用选择或分步表单 | 需自行设计问题、自由文本、批提交和回执协议；不能据此声称发现现成问答组件。[官方分类](https://www.affectui.com/docs/introduction) |
 
-当前 `ActivityCards.tsx` 的 `RequestCard` 已实现题目与补充文本，`ChatQuestions.tsx` / `TaskQuestions.tsx` 负责真实 pending 身份与服务器提交。assistant-ui 官方示例的 `addResult` 面向其 human-tool runtime；OrchMesh 应继续由服务器 pending task/call 身份授权，不能仅根据流式工具参数允许提交。即使采用 standalone 选择组件，也只替换展示/输入，保留现有业务提交边界。[本地表单](../../apps/web/src/features/chat/ActivityCards.tsx)、[本地内联卡](../../apps/web/src/features/chat/ChatQuestions.tsx)、[官方 human-tool 示例](https://www.assistant-ui.com/elements/option-list)
+当前 `ActivityCards.tsx` 的 `RequestCard` 已实现题目与补充文本，`ChatQuestions.tsx` / `TaskQuestions.tsx` 负责真实 pending 身份与服务器提交。assistant-ui 官方示例的 `addResult` 面向其 human-tool runtime；OrchMesh 应继续由服务器 pending task/call 身份授权，不能仅根据流式工具参数允许提交。即使采用 standalone 选择组件，也只替换展示/输入，保留现有业务提交边界。[本地表单](https://github.com/ABClize/OrchMesh/blob/87c554f/apps/web/src/features/chat/ActivityCards.tsx)、[本地内联卡](../../apps/web/src/features/chat/ChatQuestions.tsx)、[官方 human-tool 示例](https://www.assistant-ui.com/elements/option-list)
 
 ## DSH 与 DBOS 的等待语义
 
@@ -41,16 +41,16 @@ assistant-ui Elements 是复制进项目的源码，不是安装 `@assistant-ui/
 | DSH continued | pending 或原进程结束后，投影仍保存可回答问题；`answer()` 通过 `agent.steer` 送入一条具 callId 的 user message | 不会重开已完成 tool call；普通聊天文本也不会自动完成结构化问题。关闭 UI 本身不放弃问题。[服务源码](https://github.com/deepseek-ai/deepseek-harness/blob/1f81c047fc48fa190a683e469daa699857e9afe8/packages/interaction/user-questions/src/index.ts) |
 | DBOS `recv_async(topic, timeout_seconds)` | 等待消息或超时返回 `None`；消息及 deadline 持久化，可在重启后继续等 | 适合持久等待，不负责结束 Node/容器。改成 300 后必须显式处理 `None`，否则只是再次等待。[Python API](https://docs.dbos.dev/python/reference/contexts#recv)、[HITL](https://docs.dbos.dev/ai/hitl)、[3.3.0 源码](https://github.com/dbos-inc/dbos-transact-py/blob/3.3.0/dbos/_sys_db.py) |
 
-本地读取快照：`task-worker.mjs` 用 timed 默认 1 秒；`Engine.wait_question()` 以 0.2 秒轮询 `Answer`；worker 完成后 `execute_task()` 的 question 分支反复 `DBOS.recv_async(...86400)`。`Engine.run()` 的 finally 才清理 `live` 与 sandbox。因此“持久等用户”与“持有运行资源”应分别检查，不能用界面 waiting 标签推断资源仍占用或已释放。[worker](../../apps/runtime/task-worker.mjs)、[engine](../../apps/server/src/orchmesh/platform/engine.py)、[sandbox](../../apps/server/src/orchmesh/platform/sandbox.py)
+本地读取快照：`task-worker.mjs` 用 timed 默认 1 秒；`Engine.wait_question()` 以 0.2 秒轮询 `Answer`；worker 完成后 `execute_task()` 的 question 分支反复 `DBOS.recv_async(...86400)`。`Engine.run()` 的 finally 才清理 `live` 与 sandbox。因此“持久等用户”与“持有运行资源”应分别检查，不能用界面 waiting 标签推断资源仍占用或已释放。[worker](https://github.com/ABClize/OrchMesh/blob/87c554f/apps/runtime/task-worker.mjs)、[engine](https://github.com/ABClize/OrchMesh/blob/87c554f/apps/server/src/orchmesh/platform/engine.py)、[sandbox](https://github.com/ABClize/OrchMesh/blob/87c554f/apps/server/src/orchmesh/platform/sandbox.py)
 
 ## 实现建议与边界
 
 1. 将五分钟设为平台不可覆盖的提问上限，包含模型 `timeout: -1`。在提问实际进入服务端等待时登记期限；回答和超时在同一授权/幂等边界竞争，以持久事实决定胜者。服务重启不能重置五分钟。超时不要返回 `answers: []` 冒充用户跳过。
 2. 到期向 DSH 返回明确的“无人回答、请说明等待并结束本轮”反馈；本次任务内禁用后续 ask，避免模型连续重问。官方 `tools/execute` 支持 dispatch 包装，`tools.guard()` 支持不可被后续 listener 推翻的拒绝，agent-scoped `tools.restrict({deny:[...]})` 可移除后续工具可见性；使用这些公开边界，不另建 Agent Loop。策略状态必须在恢复时重建，不能只放内存 boolean。[官方 tools 合约](https://github.com/deepseek-ai/deepseek-harness/blob/1f81c047fc48fa190a683e469daa699857e9afe8/packages/core/tools/README.md)
 3. 等正常 idle/flush、进程退出、容器清理、日志 end_seq 封存后，当前顶层 Task 进入明确的等待新消息结果。此状态在产品上须区别于失败、用户停止及目标已完成；旧结构化问题卡变为只读，晚到 answers 应拒绝，不能唤醒已结束 workflow。
-4. 下一条普通消息沿现有 `admit()` 创建新 Task，保留 Conversation 的 Session；该消息用新 Task 的稳定输入 ID 进入原生日志。现有 `questionsOf()` 只筛当前 Task 日志区间中的调用，能避免旧 pending 重新成为当前 Task 的阻塞。继续使用既有 Conversation 锁和 writer/live 排他，必须先完成旧 Task 封存，防两个 writer。[任务驱动](../../apps/runtime/task-session.mjs)、[受理与封存](../../apps/server/src/orchmesh/platform/engine.py)
+4. 下一条普通消息沿现有 `admit()` 创建新 Task，保留 Conversation 的 Session；该消息用新 Task 的稳定输入 ID 进入原生日志。现有 `questionsOf()` 只筛当前 Task 日志区间中的调用，能避免旧 pending 重新成为当前 Task 的阻塞。继续使用既有 Conversation 锁和 writer/live 排他，必须先完成旧 Task 封存，防两个 writer。[任务驱动](https://github.com/ABClize/OrchMesh/blob/87c554f/apps/runtime/task-session.mjs)、[受理与封存](https://github.com/ABClize/OrchMesh/blob/87c554f/apps/server/src/orchmesh/platform/engine.py)
 5. 若保留同一 Task，则须新增普通用户输入的持久身份、DBOS 通知、重启对账和原始 prompt 不变的语义；不能把 DBOS answer 通道中的任意字符串伪装为结构化答案。当前架构明确每次用户受理创建独立 Task，故此路径不是最小改动。[架构](../architecture/agent-platform-v1.md)
-6. Published 子 Task/A2A 要单独处理：父级 `TaskWait` 不能把“子任务等用户”误作已成功产出；新状态需贯穿协议投影、依赖等待、观测、历史与 UI。仅把新状态从 `ACTIVE` 移除不足以完成该语义。[架构](../architecture/agent-platform-v1.md)、[本地协议](../../apps/server/src/orchmesh/platform/protocol.py)
+6. Published 子 Task/A2A 要单独处理：父级 `TaskWait` 不能把“子任务等用户”误作已成功产出；新状态需贯穿协议投影、依赖等待、观测、历史与 UI。仅把新状态从 `ACTIVE` 移除不足以完成该语义。[架构](../architecture/agent-platform-v1.md)、[本地协议](https://github.com/ABClize/OrchMesh/blob/87c554f/apps/server/src/orchmesh/platform/protocol.py)
 
 验收重点：五分钟前回答成功；五分钟后卡冻结且可普通发言；`timeout:-1` 不绕过；重启不延长期限；回答/超时竞争只有一个结果；后续 ask 被限制；旧 workflow 不再等 answer；Node/live/容器均释放；新消息同 Session 新 Task、输入不重放；迟到答案与其他用户无权唤醒；子 Task 不被错误归为成功。
 

@@ -1,5 +1,7 @@
 # 智能体平台首版技术架构
 
+> 这是 V1 的历史记录。当前运行方式见 [V2 架构](../architecture/agent-platform-v2.md)和[切换与验收](../development/task-runtime-v2.md)。旧源码和实验请对照 [2c05332](https://github.com/ABClize/OrchMesh/tree/2c05332)。
+
 状态更新（2026-10-27）：用户已授权正式迁移，核心实现和旧数据导入已完成，正在进行产品级验收。以下保留设计目标；实际完成项、证据与未完成门槛以[迁移验收报告](../development/platform-acceptance.md)为准。
 
 ## 1. 主要决定

@@ -30,7 +30,7 @@
 - 下次委派显式传入所需成果或主工作区文件的受控快照，不把整份主工作区读写挂给子任务。
 - 父任务初始输入快照保持不变；运行中新收到的成果作为新的、可重放的交付记录。重试不得覆盖已修改文件或重复执行已经完成的子任务。
 
-当前 `Protocol.result` 只返回协议成果中的文本，父任务输入成果在受理时冻结，因此运行中子成果交接仍是需补齐的实现项。源码定位：[协议适配](../../apps/server/src/orchmesh/platform/protocol.py)、[任务受理与运行](../../apps/server/src/orchmesh/platform/engine.py)、[成果保存](../../apps/server/src/orchmesh/platform/artifacts.py)。
+当前 `Protocol.result` 只返回协议成果中的文本，父任务输入成果在受理时冻结，因此运行中子成果交接仍是需补齐的实现项。源码定位：[协议适配](https://github.com/ABClize/OrchMesh/blob/7058ea4/apps/server/src/orchmesh/platform/protocol.py)、[任务受理与运行](https://github.com/ABClize/OrchMesh/blob/7058ea4/apps/server/src/orchmesh/platform/engine.py)、[成果保存](../../apps/server/src/orchmesh/platform/artifacts.py)。
 
 ## A2A 与执行职责
 

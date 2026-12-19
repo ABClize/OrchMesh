@@ -127,6 +127,6 @@ flowchart TB
 - 读取 Task 投影和原生 `[session_start_seq, session_end_seq)`，统计工具、Step、Turn；读取有效提示词快照的 `input`，不读取或输出 provider 认证头。
 - 本地复现入口：`.data/acceptance/agent-execution-usability-20261106/inspect_tasks.py`。完整受限摘录保存在同目录 `tasks.json`。
 - 实际镜像的失败复现：`uv run --directory apps/server python /project/OrchMesh/.data/acceptance/agent-execution-usability-20261106/skill_environment_probe.py --require-basics`。当前返回 1，两个基础脚本均报告缺 `yaml`；结果在同目录 `image.json`。诊断容器自动删除，无网络访问。
-- 代码核查：[运行组合](../../apps/runtime/task-remote.mjs)、[原生 Task/Session 驱动](../../apps/runtime/task-session.mjs)、[执行工具回执](../../apps/server/src/orchmesh/platform/tools.py)、[输入和提示词装配](../../apps/server/src/orchmesh/platform/engine.py)、[实际镜像定义](../../deploy/sandbox.Dockerfile)、[内置 Skill 原包](../../apps/server/src/orchmesh/resources/default-skills/skill-creator-ca45fc49.json)。
+- 代码核查：[运行组合](https://github.com/ABClize/OrchMesh/blob/7058ea4/apps/runtime/task-remote.mjs)、[原生 Task/Session 驱动](https://github.com/ABClize/OrchMesh/blob/7058ea4/apps/runtime/task-session.mjs)、[执行工具回执](../../apps/server/src/orchmesh/platform/tools.py)、[输入和提示词装配](https://github.com/ABClize/OrchMesh/blob/7058ea4/apps/server/src/orchmesh/platform/engine.py)、[实际镜像定义](../../deploy/sandbox.Dockerfile)、[内置 Skill 原包](../../apps/server/src/orchmesh/resources/default-skills/skill-creator-ca45fc49.json)。
 
 现有确定性测试通过，并不覆盖所有实际镜像中的 Skill 脚本兼容性。本轮没有实际调用 Claude、没有执行远端 MCP 业务，也没有声称已修复上述问题。调整运行契约后应增加对应自动检查，并用同样的自然任务与追问做对照验收。

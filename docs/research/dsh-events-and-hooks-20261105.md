@@ -180,56 +180,56 @@ LLM 另有无 payload 的 `llm/adapters-updated`，供路由目录变更后重�
 
 | 项目中的接法 | 对应官方能力 | 当前实际用途 |
 |---|---|---|
-| [task-worker.mjs:110](../../apps/runtime/task-worker.mjs) 的 110–157 行 | 官方 Session、Projection、Agent Loop、Checkpoint、Skills、LLM、工具及策略插件 | 按任务组合运行能力。当前不是直接加载完整 sdk profile，也没有第二套模型循环 |
-| [task-worker.mjs:187](../../apps/runtime/task-worker.mjs) 的 187–202 行 | `agent/assistant-stream`、`session/event` | 把当前 Session 的实时输出和已提交日志事件转给平台 |
-| [prompt-observation.mjs:4](../../apps/runtime/prompt-observation.mjs) 的 4–35 行 | `llm/stream` | 只读保存实际模型输入快照，再继续 `next()`；这是现成 hook 的使用实例 |
-| [task-output.mjs:120](../../apps/runtime/task-output.mjs) 的 120–130 行 | `tools/post-execute` | 保留提问工具的结构化结果，尊重后续策略的拒绝和替换；大结果留存主体复用官方 SpillPolicy |
-| [task-questions.mjs:28](../../apps/runtime/task-questions.mjs) 的 28–40 行 | `user-questions/request` | 把官方问题接到网页回答入口，保留调用 ID 和取消信号 |
-| [task-policies.mjs:29](../../apps/runtime/task-policies.mjs) 的 29–60 行 | 官方超时、token、压缩、图片和重复工具插件 | 已经通过官方扩展点参与执行，不能仅凭没有页面开关就说 SDK 能力未启用 |
+| [task-worker.mjs:110](https://github.com/ABClize/OrchMesh/blob/e953866/apps/runtime/task-worker.mjs) 的 110–157 行 | 官方 Session、Projection、Agent Loop、Checkpoint、Skills、LLM、工具及策略插件 | 按任务组合运行能力。当前不是直接加载完整 sdk profile，也没有第二套模型循环 |
+| [task-worker.mjs:187](https://github.com/ABClize/OrchMesh/blob/e953866/apps/runtime/task-worker.mjs) 的 187–202 行 | `agent/assistant-stream`、`session/event` | 把当前 Session 的实时输出和已提交日志事件转给平台 |
+| [prompt-observation.mjs:4](https://github.com/ABClize/OrchMesh/blob/e953866/apps/runtime/prompt-observation.mjs) 的 4–35 行 | `llm/stream` | 只读保存实际模型输入快照，再继续 `next()`；这是现成 hook 的使用实例 |
+| [task-output.mjs:120](https://github.com/ABClize/OrchMesh/blob/e953866/apps/runtime/task-output.mjs) 的 120–130 行 | `tools/post-execute` | 保留提问工具的结构化结果，尊重后续策略的拒绝和替换；大结果留存主体复用官方 SpillPolicy |
+| [task-questions.mjs:28](https://github.com/ABClize/OrchMesh/blob/e953866/apps/runtime/task-questions.mjs) 的 28–40 行 | `user-questions/request` | 把官方问题接到网页回答入口，保留调用 ID 和取消信号 |
+| [task-policies.mjs:29](https://github.com/ABClize/OrchMesh/blob/e953866/apps/runtime/task-policies.mjs) 的 29–60 行 | 官方超时、token、压缩、图片和重复工具插件 | 已经通过官方扩展点参与执行，不能仅凭没有页面开关就说 SDK 能力未启用 |
 
 **SDK 有的节点，不等于网页已经能看到。** [observation.py:181](../../apps/server/src/orchmesh/platform/observation.py) 的 181–241 行仅公开 turn、step、真人输入、assistant、tool 和 retry 等指定类型及字段；request/header/context、system/developer、其他来源的 user/message 和未来 hook 审计节点不在这个通用接口的当前白名单里。它保留公开记录的原始 seq/time，过滤后 seq 有空号是正常现象，不应重新编号。模型输入另有任务授权的 effective-prompt 接口。这是产品展示和字段选择，不代表 SDK 没有记录。
 
-当前 [Agent Definition](../../apps/server/src/orchmesh/platform/catalog.py) 的 28–37 行只有职责、工具、知识和 Skill 等字段，且拒绝额外字段；[runtime 依赖](../../apps/runtime/package.json) 和上述 worker 没有挂载两个实验 command-hook 桥接器。因此 **当前用户尚不能在 OrchMesh 为智能体配置 hooks.json**，不能把 SDK 的可扩展性写成项目已上线功能。
+当前 [Agent Definition](../../apps/server/src/orchmesh/platform/catalog.py) 的 28–37 行只有职责、工具、知识和 Skill 等字段，且拒绝额外字段；[runtime 依赖](https://github.com/ABClize/OrchMesh/blob/e953866/apps/runtime/package.json) 和上述 worker 没有挂载两个实验 command-hook 桥接器。因此 **当前用户尚不能在 OrchMesh 为智能体配置 hooks.json**，不能把 SDK 的可扩展性写成项目已上线功能。
 
 ### 适合复用的扩展方式（建议，尚未实施）
 
 1. **平台自身的规则写成 DSH 原生插件。** 例如工具前检查、工具后整理结果、结束前检查成果，直接用已有扩展点和对应 Decision，不增加另一个 EventBus、HookRunner、模型循环或恢复队列。只需看过程的功能使用只读通知，不占用执行门禁。
 2. **需要导入已有 hooks.json 时复用官方兼容包。** 保留其明确支持的事件子集；若未来按智能体配置，应将配置随发布版本冻结，在该 Task worker 中装配，而不是让进程读取一份不断变化的全局用户配置。此项需要新增产品/API 配置，当前尚未实现。
-3. **脚本执行沿用任务已有 Shell。** 官方 runner 走 ctx.shell，当前 [task-remote.mjs](../../apps/runtime/task-remote.mjs) 的 13–42 行把执行能力接到 SSH Task 沙盒；有 execution 才挂载 Bash，纯聊天并不因此自动获得脚本能力。桥接器的 configPath 则由可信 Node 进程读取，不能把它误当远端工作区文件的自动发现。具体注入、路径和取消需在接入时动态验收。
+3. **脚本执行沿用任务已有 Shell。** 官方 runner 走 ctx.shell，当前 [task-remote.mjs](https://github.com/ABClize/OrchMesh/blob/e953866/apps/runtime/task-remote.mjs) 的 13–42 行把执行能力接到 SSH Task 沙盒；有 execution 才挂载 Bash，纯聊天并不因此自动获得脚本能力。桥接器的 configPath 则由可信 Node 进程读取，不能把它误当远端工作区文件的自动发现。具体注入、路径和取消需在接入时动态验收。
 4. **平台任务状态继续由平台处理。** [协作工具](../../apps/server/src/orchmesh/platform/tools.py) 的 49–70 行通过 A2A 发起独立的已发布智能体任务；这不是 DSH 进程内 subagent service。不能默认 Claude 桥接的 SubagentStart/Stop 会捕获这些 A2A 子任务。跨任务完成、等待与恢复仍由现有 DBOS/A2A/Task 路径负责；DSH hook 只处理它实际拥有的执行边界。职责划分见[当前架构](../architecture/agent-platform-v1.md)。
 
 从当前需求出发，扩展能力已经足够覆盖输入补充、工具门禁、结果整理、结束检查和模型配置选择。先按这些明确用途选官方入口，再决定页面是否需要展示其日志；无需为每个 hook 发明一个计时节点。
 
 ## 证据索引
 
-本机路径下的 `dsh-*` 均为 `0.2.1-rc.3`；`cordis` 为 `4.0.5`。文内 `L编号:起止行` 是以下文件的精确行号，指随当前 lock 安装后的文件，不借用远程 `.ts` 的行号。
+表内 L1 至 L23 链接到当时锁定的 npm 版本，链接文字给出包内文件路径。文内行号对应 [e953866 的依赖锁](https://github.com/ABClize/OrchMesh/blob/e953866/apps/runtime/package-lock.json) 安装出的文件。新版任务运行环境已移除这些依赖。
 
 | 编号 | 本机文件 |
 |---|---|
-| L0 | [apps/runtime/package.json](../../apps/runtime/package.json) |
-| L1 | [dsh-session/lib/types/types.d.ts](../../apps/runtime/node_modules/@deepseek-ai/dsh-session/lib/types/types.d.ts) |
-| L2 | [dsh-session/lib/types/index.d.ts](../../apps/runtime/node_modules/@deepseek-ai/dsh-session/lib/types/index.d.ts) |
-| L3 | [dsh-agent/lib/types/runtime-types.d.ts](../../apps/runtime/node_modules/@deepseek-ai/dsh-agent/lib/types/runtime-types.d.ts) |
-| L4 | [dsh-agent/lib/types/types.d.ts](../../apps/runtime/node_modules/@deepseek-ai/dsh-agent/lib/types/types.d.ts) |
-| L5 | [dsh-tools/lib/types/index.d.ts](../../apps/runtime/node_modules/@deepseek-ai/dsh-tools/lib/types/index.d.ts) |
-| L6 | [dsh-llm/lib/types/assistant-stream.d.ts](../../apps/runtime/node_modules/@deepseek-ai/dsh-llm/lib/types/assistant-stream.d.ts) |
-| L7 | [dsh-llm/lib/types/index.d.ts](../../apps/runtime/node_modules/@deepseek-ai/dsh-llm/lib/types/index.d.ts) |
-| L8 | [dsh-tools/lib/types/types.d.ts](../../apps/runtime/node_modules/@deepseek-ai/dsh-tools/lib/types/types.d.ts) |
-| L9 | [dsh-session-query/lib/types/types.d.ts](../../apps/runtime/node_modules/@deepseek-ai/dsh-session-query/lib/types/types.d.ts) |
-| L10 | [dsh-session-query/lib/types/index.d.ts](../../apps/runtime/node_modules/@deepseek-ai/dsh-session-query/lib/types/index.d.ts) |
-| L11 | [dsh-session/lib/index.js](../../apps/runtime/node_modules/@deepseek-ai/dsh-session/lib/index.js) |
-| L12 | [dsh-agent-loop/lib/index.js](../../apps/runtime/node_modules/@deepseek-ai/dsh-agent-loop/lib/index.js) |
-| L13 | [dsh-agent/lib/types/dispatch.js](../../apps/runtime/node_modules/@deepseek-ai/dsh-agent/lib/types/dispatch.js) |
-| L14 | [dsh-fs-observation-policy/lib/index.js](../../apps/runtime/node_modules/@deepseek-ai/dsh-fs-observation-policy/lib/index.js) |
-| L15 | [dsh-tools/lib/types/index.js](../../apps/runtime/node_modules/@deepseek-ai/dsh-tools/lib/types/index.js) |
-| L16 | [cordis/src/events.ts](../../apps/runtime/node_modules/@deepseek-ai/cordis/src/events.ts) |
-| L17 | [dsh-scope/lib/types/index.d.ts](../../apps/runtime/node_modules/@deepseek-ai/dsh-scope/lib/types/index.d.ts) |
-| L18 | [dsh-llm-retry/lib/types/index.js](../../apps/runtime/node_modules/@deepseek-ai/dsh-llm-retry/lib/types/index.js) |
-| L19 | [dsh-session-checkpoint-policy/lib/index.js](../../apps/runtime/node_modules/@deepseek-ai/dsh-session-checkpoint-policy/lib/index.js) |
-| L20 | [dsh-tool-call-timeout-policy/lib/index.js](../../apps/runtime/node_modules/@deepseek-ai/dsh-tool-call-timeout-policy/lib/index.js) |
-| L21 | [dsh-compaction-basic/lib/index.js](../../apps/runtime/node_modules/@deepseek-ai/dsh-compaction-basic/lib/index.js) |
-| L22 | [dsh-spill-policy/lib/index.js](../../apps/runtime/node_modules/@deepseek-ai/dsh-spill-policy/lib/index.js) |
-| L23 | [dsh-repeat-tool-reminder/lib/index.js](../../apps/runtime/node_modules/@deepseek-ai/dsh-repeat-tool-reminder/lib/index.js) |
+| L0 | [apps/runtime/package.json](https://github.com/ABClize/OrchMesh/blob/e953866/apps/runtime/package.json) |
+| L1 | [dsh-session/lib/types/types.d.ts](https://www.npmjs.com/package/@deepseek-ai/dsh-session/v/0.2.1-rc.3) |
+| L2 | [dsh-session/lib/types/index.d.ts](https://www.npmjs.com/package/@deepseek-ai/dsh-session/v/0.2.1-rc.3) |
+| L3 | [dsh-agent/lib/types/runtime-types.d.ts](https://www.npmjs.com/package/@deepseek-ai/dsh-agent/v/0.2.1-rc.3) |
+| L4 | [dsh-agent/lib/types/types.d.ts](https://www.npmjs.com/package/@deepseek-ai/dsh-agent/v/0.2.1-rc.3) |
+| L5 | [dsh-tools/lib/types/index.d.ts](https://www.npmjs.com/package/@deepseek-ai/dsh-tools/v/0.2.1-rc.3) |
+| L6 | [dsh-llm/lib/types/assistant-stream.d.ts](https://www.npmjs.com/package/@deepseek-ai/dsh-llm/v/0.2.1-rc.3) |
+| L7 | [dsh-llm/lib/types/index.d.ts](https://www.npmjs.com/package/@deepseek-ai/dsh-llm/v/0.2.1-rc.3) |
+| L8 | [dsh-tools/lib/types/types.d.ts](https://www.npmjs.com/package/@deepseek-ai/dsh-tools/v/0.2.1-rc.3) |
+| L9 | [dsh-session-query/lib/types/types.d.ts](https://www.npmjs.com/package/@deepseek-ai/dsh-session-query/v/0.2.1-rc.3) |
+| L10 | [dsh-session-query/lib/types/index.d.ts](https://www.npmjs.com/package/@deepseek-ai/dsh-session-query/v/0.2.1-rc.3) |
+| L11 | [dsh-session/lib/index.js](https://www.npmjs.com/package/@deepseek-ai/dsh-session/v/0.2.1-rc.3) |
+| L12 | [dsh-agent-loop/lib/index.js](https://www.npmjs.com/package/@deepseek-ai/dsh-agent-loop/v/0.2.1-rc.3) |
+| L13 | [dsh-agent/lib/types/dispatch.js](https://www.npmjs.com/package/@deepseek-ai/dsh-agent/v/0.2.1-rc.3) |
+| L14 | [dsh-fs-observation-policy/lib/index.js](https://www.npmjs.com/package/@deepseek-ai/dsh-fs-observation-policy/v/0.2.1-rc.3) |
+| L15 | [dsh-tools/lib/types/index.js](https://www.npmjs.com/package/@deepseek-ai/dsh-tools/v/0.2.1-rc.3) |
+| L16 | [cordis/src/events.ts](https://www.npmjs.com/package/@deepseek-ai/cordis/v/4.0.5) |
+| L17 | [dsh-scope/lib/types/index.d.ts](https://www.npmjs.com/package/@deepseek-ai/dsh-scope/v/0.2.1-rc.3) |
+| L18 | [dsh-llm-retry/lib/types/index.js](https://www.npmjs.com/package/@deepseek-ai/dsh-llm-retry/v/0.2.1-rc.3) |
+| L19 | [dsh-session-checkpoint-policy/lib/index.js](https://www.npmjs.com/package/@deepseek-ai/dsh-session-checkpoint-policy/v/0.2.1-rc.3) |
+| L20 | [dsh-tool-call-timeout-policy/lib/index.js](https://www.npmjs.com/package/@deepseek-ai/dsh-tool-call-timeout-policy/v/0.2.1-rc.3) |
+| L21 | [dsh-compaction-basic/lib/index.js](https://www.npmjs.com/package/@deepseek-ai/dsh-compaction-basic/v/0.2.1-rc.3) |
+| L22 | [dsh-spill-policy/lib/index.js](https://www.npmjs.com/package/@deepseek-ai/dsh-spill-policy/v/0.2.1-rc.3) |
+| L23 | [dsh-repeat-tool-reminder/lib/index.js](https://www.npmjs.com/package/@deepseek-ai/dsh-repeat-tool-reminder/v/0.2.1-rc.3) |
 
 以下 `R*` 全部是官方仓库同一 rc.3 commit 的永久链接，文内行号对应这些 `.ts` / Markdown 文件；不以两份桥接 README 中关于参考产品“当前事件总数”的描述代表 Claude Code/Codex 今日产品能力。
 

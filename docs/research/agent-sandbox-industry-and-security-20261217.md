@@ -130,8 +130,8 @@
 
 以下按项目接入顺序排列，属于建议，未在本次文档整理中实施。
 
-1. **先确定默认权限。** [当前工具装配](../../apps/runtime/task-remote.mjs)区分文件读取和代码执行。[任务容器](../../apps/server/src/orchmesh/platform/sandbox.py)已有内存及进程限制。优先补任务间网络隔离、出站规则、CPU 和持久目录限额。对执行命令、Web 和 MCP 分别检查授权。
-2. **让停止操作可验证。** 对照[现有停止流程](../../apps/server/src/orchmesh/platform/engine.py#L1116)和[超时保护边界](../development/runtime-safeguards.md)，关联工具、实例与出口日志。验收中模拟等待、断连和子任务执行，检查停止后是否仍有写入者，能否区分本地已停止与外部结果未知。
+1. **先确定默认权限。** [当前工具装配](https://github.com/ABClize/OrchMesh/blob/79919a2/apps/runtime/task-remote.mjs)区分文件读取和代码执行。[任务容器](https://github.com/ABClize/OrchMesh/blob/79919a2/apps/server/src/orchmesh/platform/sandbox.py)已有内存及进程限制。优先补任务间网络隔离、出站规则、CPU 和持久目录限额。对执行命令、Web 和 MCP 分别检查授权。
+2. **让停止操作可验证。** 对照[现有停止流程](https://github.com/ABClize/OrchMesh/blob/79919a2/apps/server/src/orchmesh/platform/engine.py#L1116)和[超时保护边界](../development/runtime-safeguards.md)，关联工具、实例与出口日志。验收中模拟等待、断连和子任务执行，检查停止后是否仍有写入者，能否区分本地已停止与外部结果未知。
 3. **用同一批任务验证替换后端。** 覆盖只读 Skill、表格处理、跨轮继续编辑和并行委派。新后端必须保留 DSH 文件和进程语义、DBOS 持久等待以及 FastAPI 的文件归属检查。按[工作区生命周期](../development/task-workspace-lifecycle.md)核验成果封存、清理失败重试与恢复。优先验证受限命令能否执行，再比较启动延迟。
 
 ## 证据范围

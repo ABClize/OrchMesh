@@ -72,20 +72,20 @@ sandbox = Sandbox.create(
 
 `hostPath` 按 **Cubelet 所在的挂载命名空间** 解析。[官方示例](https://github.com/TencentCloud/CubeSandbox/blob/2e20c5e33cfc72febb80987eec03efe5af328c34/examples/host-mount/README.md#L34-L61)默认批准 `/data/shared/`。若项目用 Docker 部署，给平台和 Cubelet 配置指向同一持久存储的固定根映射。容器内部路径不能直接透传。只允许专用的工作区根、委派目录根和 Skill 快照根，不能放行整个 `.data`。可将子任务 work 和 skills 叶目录迁到专用根，保留原 task ID、归档和会话位置。禁止将 `tasks/` 整棵树列入可挂范围。
 
-平台从受信的 owner、对话和任务记录生成路径。挂载祖先和叶目录由平台控制，逐层禁止链接，拒绝不预期的子挂载。目录内容仍视为不可信。设置固定非 root 身份、最小读写权限、字节和文件数限制。禁止沿用[旧版根目录 0777](../../apps/server/src/orchmesh/platform/sandbox.py#L70-L81)作为新方案的权限保证。只读挂载、非 root、模板默认启动行为、管理面隔离与网络限制必须单独验证。
+平台从受信的 owner、对话和任务记录生成路径。挂载祖先和叶目录由平台控制，逐层禁止链接，拒绝不预期的子挂载。目录内容仍视为不可信。设置固定非 root 身份、最小读写权限、字节和文件数限制。禁止沿用[旧版根目录 0777](https://github.com/ABClize/OrchMesh/blob/79919a2/apps/server/src/orchmesh/platform/sandbox.py#L70-L81)作为新方案的权限保证。只读挂载、非 root、模板默认启动行为、管理面隔离与网络限制必须单独验证。
 
 ## 交接规则和现有代码改动
 
 ### 保留现有分工，补一处必须拦住的路径
 
-[Sandboxes.workspace](../../apps/server/src/orchmesh/platform/sandbox.py#L51-L62) 已经按 owner 和对话计算主任务目录，委派则按 Task 计算。建议把这段确定目录的逻辑放到 [TaskWorkspaces](../../apps/server/src/orchmesh/platform/task_workspace.py#L19-L46)。Cube 客户端只接受平台构造好的挂载清单。DSH Worker 在调用工具前向平台要本 Task 的连接，DBOS 继续负责等待和恢复。无需另建调度器。
+[Sandboxes.workspace](https://github.com/ABClize/OrchMesh/blob/79919a2/apps/server/src/orchmesh/platform/sandbox.py#L51-L62) 已经按 owner 和对话计算主任务目录，委派则按 Task 计算。建议把这段确定目录的逻辑放到 [TaskWorkspaces](https://github.com/ABClize/OrchMesh/blob/79919a2/apps/server/src/orchmesh/platform/task_workspace.py#L19-L46)。Cube 客户端只接受平台构造好的挂载清单。DSH Worker 在调用工具前向平台要本 Task 的连接，DBOS 继续负责等待和恢复。无需另建调度器。
 
-- [受理事务](../../apps/server/src/orchmesh/platform/engine.py#L255-L300)锁住对话，拒绝重复的活动主任务。它约束业务记录，无法撤销已经打开的文件句柄。
-- [目前 prepare](../../apps/server/src/orchmesh/platform/task_workspace.py#L25-L48)会重试上一轮清理，但没有使用 `reclaim()` 的返回值。[旧 Docker 按工作区标签排查占用并核对绑定源](../../apps/server/src/orchmesh/platform/sandbox.py#L94-L139)另有一层保护。移除 Docker 时必须把写权检查移到平台。重试后重读持久状态，确认确实释放再授权。不能仅根据布尔值判断，因为已清理和清理失败都可能返回 False。
-- [现有 publish](../../apps/server/src/orchmesh/platform/engine.py#L90-L132)记录 DSH 会话范围与成果，[reclaim](../../apps/server/src/orchmesh/platform/task_workspace.py#L46-L106)校验成果、释放环境并记下清理时间。继续区分任务已完成、文件已保存、写权已释放、资源已清理。资源回收失败不能反向把已交付结果改成失败。
-- [旧入口](../../apps/server/src/orchmesh/platform/engine.py#L678-L741)因存在 Skill 就预建环境。目标是 `read`、`glob`、`grep`、`write`、`edit` 首次触及工作区或 `run_command` 首次执行时才建。允许只查阅绑定版本 Skill，不给未获授权的任务工作区或命令权限。
+- [受理事务](https://github.com/ABClize/OrchMesh/blob/79919a2/apps/server/src/orchmesh/platform/engine.py#L255-L300)锁住对话，拒绝重复的活动主任务。它约束业务记录，无法撤销已经打开的文件句柄。
+- [目前 prepare](https://github.com/ABClize/OrchMesh/blob/79919a2/apps/server/src/orchmesh/platform/task_workspace.py#L25-L48)会重试上一轮清理，但没有使用 `reclaim()` 的返回值。[旧 Docker 按工作区标签排查占用并核对绑定源](https://github.com/ABClize/OrchMesh/blob/79919a2/apps/server/src/orchmesh/platform/sandbox.py#L94-L139)另有一层保护。移除 Docker 时必须把写权检查移到平台。重试后重读持久状态，确认确实释放再授权。不能仅根据布尔值判断，因为已清理和清理失败都可能返回 False。
+- [现有 publish](https://github.com/ABClize/OrchMesh/blob/79919a2/apps/server/src/orchmesh/platform/engine.py#L90-L132)记录 DSH 会话范围与成果，[reclaim](https://github.com/ABClize/OrchMesh/blob/79919a2/apps/server/src/orchmesh/platform/task_workspace.py#L46-L106)校验成果、释放环境并记下清理时间。继续区分任务已完成、文件已保存、写权已释放、资源已清理。资源回收失败不能反向把已交付结果改成失败。
+- [旧入口](https://github.com/ABClize/OrchMesh/blob/79919a2/apps/server/src/orchmesh/platform/engine.py#L678-L741)因存在 Skill 就预建环境。目标是 `read`、`glob`、`grep`、`write`、`edit` 首次触及工作区或 `run_command` 首次执行时才建。允许只查阅绑定版本 Skill，不给未获授权的任务工作区或命令权限。
 
-[导入](../../apps/server/src/orchmesh/platform/sandbox.py#L183-L209)和[成果及草稿导出](../../apps/server/src/orchmesh/platform/sandbox.py#L244-L286)目前依赖 `docker exec`。本地直挂时，平台可在独占准备和受控归档阶段，对选定的叶目录调用现有的文件操作函数，沿用受限身份、目录句柄、大小和时间限制。还需验证导入的文件归受限用户可编辑，以及归档时能读取其创建的文件。不要在宿主机调用目录里的解释器、脚本或依赖。模型的五个文件工具始终操作 VM 内的工作区。平台只查绑定 Skill 时单独读取版本库。
+[导入](https://github.com/ABClize/OrchMesh/blob/79919a2/apps/server/src/orchmesh/platform/sandbox.py#L183-L209)和[成果及草稿导出](https://github.com/ABClize/OrchMesh/blob/79919a2/apps/server/src/orchmesh/platform/sandbox.py#L244-L286)目前依赖 `docker exec`。本地直挂时，平台可在独占准备和受控归档阶段，对选定的叶目录调用现有的文件操作函数，沿用受限身份、目录句柄、大小和时间限制。还需验证导入的文件归受限用户可编辑，以及归档时能读取其创建的文件。不要在宿主机调用目录里的解释器、脚本或依赖。模型的五个文件工具始终操作 VM 内的工作区。平台只查绑定 Skill 时单独读取版本库。
 
 ### 每次挂载都要有明确的持有者
 
@@ -138,7 +138,7 @@ sandbox = Sandbox.create(
 ### 本轮验证范围
 
 - 通过 GitHub 树对象复核固定提交，SDK、CubeAPI、Master、Cubelet、virtiofsd 和示例选取的 353 个文件与本地提取内容一致。
-- [现有工作区](../../apps/server/tests/test_task_workspace.py)、[执行续接](../../apps/server/tests/test_execution_continuity.py)和[会话](../../apps/server/tests/test_native_sessions.py)共 56 个确定性测试通过。另用临时测试让 `release` 持续失败，证实 `prepare` 正常返回、清理时间为空、下一 Task 仍解析出同一目录。没有启动真正的第二个写者。
+- [现有工作区](../../apps/server/tests/test_task_workspace.py)、[执行续接](../../apps/server/tests/test_execution_continuity.py)和[会话](https://github.com/ABClize/OrchMesh/blob/79919a2/apps/server/tests/test_native_sessions.py)共 56 个确定性测试通过。另用临时测试让 `release` 持续失败，证实 `prepare` 正常返回、清理时间为空、下一 Task 仍解析出同一目录。没有启动真正的第二个写者。
 - 固定源码的 Python SDK 采用模拟 HTTP 的 24 个选中测试通过。另用请求替身运行本文 Python 片段，验证有无 Skill 两种清单。Node SDK 0.9.0 使用禁止联网的 MockAgent 走两轮 create、getInfo、kill，确认相同工作目录、不同只读 Skill 和指定节点选项被发出。Node 的 `distributionScope` 需要[受控 extra](https://github.com/TencentCloud/CubeSandbox/blob/2e20c5e33cfc72febb80987eec03efe5af328c34/sdk/node/src/sandbox.ts#L568-L575)，不要接受模型透传参数。
 - 本地临时目录实验复用了 OrchMesh 的 `stage_input` 和 `read_file`。重复导入保住已改副本。旧文件描述符写入改变了同一文件和硬链接，独立归档和不同文件身份的副本不变。这个实验验证文件共享语义，未经过 virtiofs。
 - 未部署 Cube 控制面、未运行真实 VM、故障演练或真实模型。未验证延迟、吞吐、断电耐久性和自动接管。以上测试不能替代真实的 A 销毁后 B 重挂。

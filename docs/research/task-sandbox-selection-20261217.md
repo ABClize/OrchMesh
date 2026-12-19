@@ -25,10 +25,10 @@
 
 例如用户让智能体整理表格，第二轮又让它复用脚本重算。第一轮的机器可以销毁，脚本要在，第一版下载链接也要继续指向原文件。此时恢复整台机器的内存并非必要。若中途委派给两个智能体，两个子任务还要分开写文件。
 
-- [任务启动](../../apps/server/src/orchmesh/platform/engine.py#L678-L720)和[远程工具装配](../../apps/runtime/task-remote.mjs)分两步。无 Skill 且无需执行时不分配容器。绑定 Skill 后首次模型请求前就需要 SSH 文件服务，获准执行后才提供写入、命令、搜索和交付。启动成本也会影响只读任务。
-- [沙盒供给](../../apps/server/src/orchmesh/platform/sandbox.py#L41-L225)按 Task 创建和回收。主对话按账号与对话复用工作区，子任务独立。输入以 node 身份安全导入。技能、依赖、公钥和 rg 只读挂载。Docker socket、模型密钥与 Session 不挂进容器。
+- [任务启动](https://github.com/ABClize/OrchMesh/blob/79919a2/apps/server/src/orchmesh/platform/engine.py#L678-L720)和[远程工具装配](https://github.com/ABClize/OrchMesh/blob/79919a2/apps/runtime/task-remote.mjs)分两步。无 Skill 且无需执行时不分配容器。绑定 Skill 后首次模型请求前就需要 SSH 文件服务，获准执行后才提供写入、命令、搜索和交付。启动成本也会影响只读任务。
+- [沙盒供给](https://github.com/ABClize/OrchMesh/blob/79919a2/apps/server/src/orchmesh/platform/sandbox.py#L41-L225)按 Task 创建和回收。主对话按账号与对话复用工作区，子任务独立。输入以 node 身份安全导入。技能、依赖、公钥和 rg 只读挂载。Docker socket、模型密钥与 Session 不挂进容器。
 - [官方 SSH 组件](https://github.com/deepseek-ai/deepseek-harness/blob/22ddee3792402c3e70ec5f86a63c3e3e895a2f60/packages/ssh/ssh/README.zh.md)需要 OpenSSH 连接复用、Unix socket 转发、严格主机密钥校验和匹配的 helper。只支持远程运行一条命令，不能证明能保持原子编辑、流式输出和取消行为。
-- [成果捕获](../../apps/server/src/orchmesh/platform/artifacts.py)、[回收](../../apps/server/src/orchmesh/platform/task_workspace.py)与[工作区规则](../development/task-workspace-lifecycle.md)要求先封存、校验成果和确认写入者退出，再回收。等待提问或子任务期间保留环境。回收失败有持久标记，下一次接管前重试。沙盒快照无法证明外部操作是否已发生。继续由 DBOS 管等待和调度、DSH 管 Session 和工具，见[恢复约束](../architecture/agent-platform-v1.md#L109-L127)。
+- [成果捕获](../../apps/server/src/orchmesh/platform/artifacts.py)、[回收](https://github.com/ABClize/OrchMesh/blob/79919a2/apps/server/src/orchmesh/platform/task_workspace.py)与[工作区规则](../development/task-workspace-lifecycle.md)要求先封存、校验成果和确认写入者退出，再回收。等待提问或子任务期间保留环境。回收失败有持久标记，下一次接管前重试。沙盒快照无法证明外部操作是否已发生。继续由 DBOS 管等待和调度、DSH 管 Session 和工具，见[恢复约束](../architecture/agent-platform-v1.md#L109-L127)。
 
 ## 本机基线
 
@@ -61,7 +61,7 @@
 
 依据为 [bubblewrap 官方安全说明](https://github.com/containers/bubblewrap#sandbox-security)、[Debian Bookworm 参数手册](https://manpages.debian.org/bookworm/bubblewrap/bwrap.1.en.html)、[Cube 架构](https://github.com/TencentCloud/CubeSandbox/blob/v0.9.0/docs/architecture/overview.md)和[出口规则](https://github.com/TencentCloud/CubeSandbox/blob/v0.9.0/docs/guide/network-policy.md#L46-L66)。没有把单个进程的启动和整台微虚拟机的创建拿来计算性能倍数。
 
-**本机复核。** 在上述 24 次基线之外，通过 [Sandboxes.start](../../apps/server/src/orchmesh/platform/sandbox.py#L60-L225) 创建一个临时任务容器，经 SSH 以 node 用户运行镜像内的 bubblewrap 0.8.0。按锁定包 `@deepseek-ai/dsh-sandbox-local/lib/index.js` 的 `bwrapProfileArgs` 和 `defaultProbeBwrap` 分别测试只读、workspace-write 两组参数，命令均为 `true`。两次都返回退出码 1，报 `No permissions to create new namespace`。同环境 `landlock-run --probe` 返回 0，报告 fully enforced。临时容器已删除。未区分具体由哪项系统或容器策略拦截，结果不外推至 Cube 客体或宿主原生环境。
+**本机复核。** 在上述 24 次基线之外，通过 [Sandboxes.start](https://github.com/ABClize/OrchMesh/blob/79919a2/apps/server/src/orchmesh/platform/sandbox.py#L60-L225) 创建一个临时任务容器，经 SSH 以 node 用户运行镜像内的 bubblewrap 0.8.0。按锁定包 `@deepseek-ai/dsh-sandbox-local/lib/index.js` 的 `bwrapProfileArgs` 和 `defaultProbeBwrap` 分别测试只读、workspace-write 两组参数，命令均为 `true`。两次都返回退出码 1，报 `No permissions to create new namespace`。同环境 `landlock-run --probe` 返回 0，报告 fully enforced。临时容器已删除。未区分具体由哪项系统或容器策略拦截，结果不外推至 Cube 客体或宿主原生环境。
 
 **对选型的影响。** 当前 DSH 的 bwrap 参数包含 `--ro-bind / /`，允许读取执行环境内按用户权限可读的文件，只限制写入范围，且没有 `--unshare-net`。若原样移到宿主执行，可读根目录将变成宿主的根目录。因此不建议删除外层任务容器、直接套用当前参数运行宿主 Shell。也不建议为了让 bwrap 通过而放宽整个容器的权限。
 
@@ -78,8 +78,8 @@
 
 ## 近期先解决哪些问题
 
-1. **分开控制入站、出站和任务间通信。** [启动参数](../../apps/server/src/orchmesh/platform/sandbox.py#L116-L148)把 SSH 发布到宿主回环地址，但没有指定网络。本机默认 bridge 的容器互通开关开启，[Docker 默认桥接](https://docs.docker.com/engine/network/drivers/bridge/)允许同网容器通信。本次没有探测其他容器或内网。建议按任务隔离网络，保留可信服务到 SSH 的通道，默认拒绝访问宿主敏感服务、其他任务、内网及元数据地址。普通任务默认拒绝公网，需要装包的 Skill 经受控镜像源放行。单独约束[可信 worker 上的 Web 和 MCP](../architecture/execution-directories-and-permissions.md#7-mcp-和联网的范围)，关闭 web 工具无法阻止 Bash 联网。
-2. **同时管住单任务和整机消耗。** 当前 1 GiB 内存、256 个进程，缺 CPU 硬上限和持久工作区磁盘硬配额。工作区是[宿主绑定目录](https://docs.docker.com/engine/storage/bind-mounts/)，容器销毁后文件仍占空间。应在存储层限制容量，监测空间和 inode。核对[配置项](../../apps/server/src/orchmesh/config.py#L114-L119)与[实际队列注册](../../apps/server/src/orchmesh/platform/engine.py#L220)，未见生产执行路径使用 max_active_runs 或 sandbox_idle_seconds，不能把默认值 4 和 300 当作生效的并发与回收保障。容量控制应让等待中的父任务释放执行槽，同时统计仍保留的沙盒。
+1. **分开控制入站、出站和任务间通信。** [启动参数](https://github.com/ABClize/OrchMesh/blob/79919a2/apps/server/src/orchmesh/platform/sandbox.py#L116-L148)把 SSH 发布到宿主回环地址，但没有指定网络。本机默认 bridge 的容器互通开关开启，[Docker 默认桥接](https://docs.docker.com/engine/network/drivers/bridge/)允许同网容器通信。本次没有探测其他容器或内网。建议按任务隔离网络，保留可信服务到 SSH 的通道，默认拒绝访问宿主敏感服务、其他任务、内网及元数据地址。普通任务默认拒绝公网，需要装包的 Skill 经受控镜像源放行。单独约束[可信 worker 上的 Web 和 MCP](../architecture/execution-directories-and-permissions.md#7-mcp-和联网的范围)，关闭 web 工具无法阻止 Bash 联网。
+2. **同时管住单任务和整机消耗。** 当前 1 GiB 内存、256 个进程，缺 CPU 硬上限和持久工作区磁盘硬配额。工作区是[宿主绑定目录](https://docs.docker.com/engine/storage/bind-mounts/)，容器销毁后文件仍占空间。应在存储层限制容量，监测空间和 inode。核对[配置项](../../apps/server/src/orchmesh/config.py#L114-L119)与[实际队列注册](https://github.com/ABClize/OrchMesh/blob/79919a2/apps/server/src/orchmesh/platform/engine.py#L220)，未见生产执行路径使用 max_active_runs 或 sandbox_idle_seconds，不能把默认值 4 和 300 当作生效的并发与回收保障。容量控制应让等待中的父任务释放执行槽，同时统计仍保留的沙盒。
 3. **按同一套用例决定是否替换。** 用相同任务镜像内容、相同有效资源、相同附件和并发，分别测无 Skill、只读 Skill、Python 表格处理和并行委派。记录从申请到第一条受限工具成功、任务总时长、等待期驻留内存、导出和清理的 P50/P95 及失败率。必须通过跨账号和子任务隔离、只读技能、同会话续写、二进制文件摘要一致、断线取消、超时恢复、重复接管和回收失败重试。失败时不降级到宿主 Shell。只有现有方案无法满足实际信任边界、容量或延迟目标时，才承担新增运维成本。
 
 **核查范围**　通读本地沙盒、远端插件装配、镜像和回收模块，查阅引擎、锁定依赖、架构和验收记录相关段落。外部证据来自上文链接的官方指南、发布说明、源码及基准报告相关章节。没有在本机部署候选方案，也没有完成生产安全审计、跨主机故障演练或真实模型回归。

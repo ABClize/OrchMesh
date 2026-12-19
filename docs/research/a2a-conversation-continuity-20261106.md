@@ -63,11 +63,11 @@
 
 ## 当前 OrchMesh 接线事实
 
-- [`Protocol.start`](../../apps/server/src/orchmesh/platform/protocol.py#L395-L446) 以 `a2a:{parent.root_id}:{work_key}` 去重；新请求仅传 `message_id`、`role`、`parts`，没有 `context_id`、`task_id` 或 `reference_task_ids`。结合上面 SDK 的生成路径，每项新委派会得到新的 A2A context。
-- [`Executor.execute`](../../apps/server/src/orchmesh/platform/protocol.py#L90-L128) 将 `context.task_id/context.context_id` 传给 `engine.admit`。该入口没有按 A2A context 查找既有协作者 Session，也没有把 `current_task/related_tasks` 用作 DSH 恢复入口。
-- [`statuses/read_result`](../../apps/server/src/orchmesh/platform/protocol.py#L307-L373) 与 [`attach_waits`](../../apps/server/src/orchmesh/platform/protocol.py#L261-L275) 限定同 owner、同 root。因此同一 Conversation 的下一项主 Task 不能直接读取或等待上一 root 的协作者；续用设计需要按会话级协作者身份重新定义授权范围，同时保留隔离与等待环校验。
-- [`Protocol.result`](../../apps/server/src/orchmesh/platform/protocol.py#L490-L514) 经官方 A2A GetTask 取回成果后，只返回 artifact parts 的文本列表；该返回值没有工作区绑定或文件成果引用契约。协议允许更多类型，不代表当前适配已经提供它们。
-- 已使用官方 [`VersionedDatabaseTaskStore` 与 `DatabaseTaskEventStream`](../../apps/server/src/orchmesh/platform/protocol.py#L60-L65)。保留这层存储，与现有 [DSH/DBOS 状态归属](../architecture/agent-platform-v1.md#状态归属) 一致；无需另造 TaskStore 或执行循环。
+- [`Protocol.start`](https://github.com/ABClize/OrchMesh/blob/7058ea4/apps/server/src/orchmesh/platform/protocol.py#L395-L446) 以 `a2a:{parent.root_id}:{work_key}` 去重；新请求仅传 `message_id`、`role`、`parts`，没有 `context_id`、`task_id` 或 `reference_task_ids`。结合上面 SDK 的生成路径，每项新委派会得到新的 A2A context。
+- [`Executor.execute`](https://github.com/ABClize/OrchMesh/blob/7058ea4/apps/server/src/orchmesh/platform/protocol.py#L90-L128) 将 `context.task_id/context.context_id` 传给 `engine.admit`。该入口没有按 A2A context 查找既有协作者 Session，也没有把 `current_task/related_tasks` 用作 DSH 恢复入口。
+- [`statuses/read_result`](https://github.com/ABClize/OrchMesh/blob/7058ea4/apps/server/src/orchmesh/platform/protocol.py#L307-L373) 与 [`attach_waits`](https://github.com/ABClize/OrchMesh/blob/7058ea4/apps/server/src/orchmesh/platform/protocol.py#L261-L275) 限定同 owner、同 root。因此同一 Conversation 的下一项主 Task 不能直接读取或等待上一 root 的协作者；续用设计需要按会话级协作者身份重新定义授权范围，同时保留隔离与等待环校验。
+- [`Protocol.result`](https://github.com/ABClize/OrchMesh/blob/7058ea4/apps/server/src/orchmesh/platform/protocol.py#L490-L514) 经官方 A2A GetTask 取回成果后，只返回 artifact parts 的文本列表；该返回值没有工作区绑定或文件成果引用契约。协议允许更多类型，不代表当前适配已经提供它们。
+- 已使用官方 [`VersionedDatabaseTaskStore` 与 `DatabaseTaskEventStream`](https://github.com/ABClize/OrchMesh/blob/7058ea4/apps/server/src/orchmesh/platform/protocol.py#L60-L65)。保留这层存储，与现有 [DSH/DBOS 状态归属](../architecture/agent-platform-v1.md#状态归属) 一致；无需另造 TaskStore 或执行循环。
 
 以上是源码接线证据，不是已经证明历史、文件都丢失；持久文件可能仍存在。要区分“数据仍在磁盘”“平台能找到它”“下次协作者真正加载了它”三个验收层次。
 

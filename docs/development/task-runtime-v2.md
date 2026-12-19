@@ -1,24 +1,139 @@
-# 任务执行架构与切换验收
+# V2 运行、升级与验收
 
-本次在 `research` 分支实施[任务数据与事务设计](../architecture/task-data-and-transactions.md)和[多智能体协作规则](../architecture/multi-agent-collaboration.md)。旧运行时的最后一份代码与调研材料保存在 [2c05332](https://github.com/ABClize/OrchMesh/tree/2c05332)。历史实验应在对应修订上复现。
+2026-12-20 · 适用于 `research` · [执行架构](../architecture/agent-platform-v2.md) · [安装入口](../../README.md) · [环境变量](../../.env.example)
 
-## 验证范围
+**范围**　单台 Linux 主机，一个 FastAPI 服务进程，PostgreSQL 保存业务、DBOS 与 Harness 数据，本机目录保存密钥、文件和虚拟机状态。代码推送不会迁移已有服务。启动 `make dev` 或 `make run` 会先运行 `alembic upgrade head`。
 
-| 公开入口 | 必须守住的行为 | 还需独立验证 |
+## 新环境
+
+1. 按 [README](../../README.md) 安装。使用非 root 服务账号，确认 `test -r /dev/kvm && test -w /dev/kvm`。还需要 Linux 用户命名空间和可用的 BoxLite 宿主保护。云开发机没有 KVM 时允许看代码、跑纯对话和数据库验收，工作区执行会报不可用。
+2. `make setup` 安装依赖、准备数据库、构建本机 OCI 镜像。若已有 `ORCHMESH_DATABASE_URL`，使用 `postgresql+psycopg://...`，不会启动项目 Compose 数据库。应用账号要能创建表和 DBOS 所需的 schema。无论方式如何，业务数据与 DBOS 都用同一数据库。SQLite 只用于独立测试与旧数据读取。
+3. 镜像构建需要支持 [OCI 导出](https://docs.docker.com/build/exporters/oci-docker/)的 Buildx。当前 builder 不支持时，可用 `docker buildx create --driver docker-container --name orchmesh-oci` 创建专用 builder，之后用 `BUILDX_BUILDER=orchmesh-oci make setup`。只升级镜像时执行 `uv run --directory apps/server --locked orchmesh build-image`。已有活动任务时保持原镜像和沙盒策略。
+4. 首次配置管理员、模型后启动 `make run`。管理员已有账号不会被引导设置覆盖。后台保存的模型目录优先于环境配置。先发纯文字，再上传文件要求生成一个可下载结果，下一条消息让助手在原文件上修改。只有需要工作区的步骤才应该分配虚拟机。
+
+### 容量与网络
+
+| 配置项（均以 `ORCHMESH_` 开头） | 默认 | 说明 |
 | --- | --- | --- |
-| FastAPI 受理、委派、答题、停止、分支与读取 | 授权、冻结版本、同号重试、拒绝冲突、停止不误伤下一个任务、文件与会话归属 | 真实工作流重放 |
-| Task 事务和待办 | 同根复用、重叠等待、环、期限、停止抢写、暂停认领、终态不可覆盖 | 多进程崩溃和真实投递 |
-| PostgreSQL 和 DBOS | 入队、会话保存、待办、交付、通知与重启结果一致。重启前后通过同一 API 验收 | 异机容灾、远端写入 |
-| Pydantic AI Agent | 发布、任务分工、模型与工具调用、延迟返回、轮次和完整历史 | 真实模型质量和成本 |
-| 自托管 Workspace | 首次使用才启动，单任务独占同一代，未决写入不重发，停止和封存后续用。绝不退回宿主执行 | 部署机器的虚拟化支持和生产容量 |
-| 对话和任务面板 | 断线重开、多个问题、停止进度、结果和下载 | 真实浏览器布局与操作 |
+| `MAX_ACTIVE_RUNS` | 4 | 同时执行的模型轮次。等待提问和依赖不占用 |
+| `MAX_TASKS_PER_ROOT` | 32 | 一次协作包含主任务在内的工作总数。复用不重复计数 |
+| `TASK_REQUEST_LIMIT` | 50 | 每 Task 的模型请求预算，恢复提问继续累计 |
+| `RUN_TIMEOUT` / `QUESTION_TIMEOUT` | 1,800 秒 / 86,400 秒 | 一轮 Agent 运行和一次提问的期限。任务可以跨多轮 |
+| `MAX_ACTIVE_SANDBOXES` | 4 | 已申请、运行中和待确认退出的 VM 总数。等待名额 15 秒仍无空位时工具返回 `SANDBOX_BUSY` |
+| `SANDBOX_MEMORY_MIB` / `SANDBOX_CHECKPOINT_MIB` | 1,024 / 64 | 每台 VM 的内存、每次保存普通工作文件的总量。最多 10,000 个条目。把大型临时依赖装在 `/tmp`，需要续用的脚本写入 `/workspace` |
+| `SANDBOX_DEPENDENCY_HOSTS` | `[]` | 虚拟机默认断网。示例 `["pypi.org","files.pythonhosted.org"]`。显式域名放行会引入 DNS 和站点访问，不保证阻断所有数据外发 |
+| `MCP_TRUSTED_ORIGINS` | `[]` | 私有 MCP 服务的精确来源，例如 `["http://127.0.0.1:8765"]`。该来源向整个平台用户开放直接连接，服务本身还需鉴权 |
 
-确定性测试、真实数据库故障验收、KVM 测试、真实模型和浏览器分开报告。使用临时数据库和私有测试目录，保留原账号、会话和文件。测试不修改现有开发库。发布前必须排空旧版活跃工作，再做备份和迁移。旧版工作流不能交给新版执行器重放。
+网页读取和 MCP 从平台端发起，独立于 VM。普通 `web_fetch` 用 Pydantic AI 的受限下载。若本地网络返回代理合成 IP，可选择配置 `ORCHMESH_PUBLIC_DNS_URL` 指向可信的 HTTPS DNS JSON 服务。此选项会把域名发送给该解析器，并允许网页读取使用已设置的 HTTP 代理。不能靠放行任意内网地址解决解析失败。`web_search` 需要单独的 `ORCHMESH_SEARCH_API_KEY`。MCP 修改 URL 后须重新填写认证，保存同一配置不影响正在运行的授权。
 
-## 实施顺序
+## 从旧版切换
 
-1. 记录旧版测试基线，验证 DBOS 升级。以事务和待办为中心改造任务受理、委派、等待、停止和确认。
-2. 将可用工具、不可变版本、MCP 身份、会话和结果接入一条 Pydantic AI 执行路径。平台维护权限，DBOS 维护重放与等待。
-3. 以自托管 BoxLite 作为唯一命令执行环境。先确认执行者和工作副本安全，再将成果以不可变引用发布。
-4. 调整用户端和管理端，重连后使用同一状态判断。更新安装、调试、迁移与流水线。
-5. 用正式入口注入故障，核对模型、数据库、文件、虚机和界面。推送目标为远端 `research`，不切换线上服务。
+**先停新请求，排空任务，再停止旧应用。** 在维护窗口用旧代码完成待答、取消和清理。保持 PostgreSQL 运行。V1 的检查语句如下，结果应为空。
+
+```sql
+SELECT status, count(*) FROM task
+WHERE status NOT IN ('completed', 'failed', 'stopped', 'waiting_message')
+GROUP BY status;
+```
+
+检查旧任务的工作区是否已回收，确认旧 Worker 已停止。迁移会锁定旧表，若仍有活跃状态直接失败。不得把旧任务强制改为成功来绕过检查。V2 后续升级需要额外确认以下结果为空，尤其在要更换工作流步骤、序列化格式、镜像或应用版本时。
+
+```sql
+SELECT id FROM task WHERE outcome IS NULL;
+SELECT task_id, generation FROM sandbox_binding WHERE released_at IS NULL;
+SELECT name, status, count(*) FROM dbos.workflow_status
+WHERE status IN ('ENQUEUED', 'PENDING', 'SUSPENDED', 'DELAYED')
+GROUP BY name, status;
+```
+
+### 做一份能恢复的备份
+
+下例用于默认 Compose 配置，服务已经停止，操作位置是仓库根目录。使用受保护的仓库外目录。命令不修改原数据库。
+
+```bash
+set -eu
+umask 077
+backup="$(mktemp -d "$HOME/orchmesh-backup.XXXXXXXX")"
+git rev-parse HEAD > "$backup/revision"
+docker compose exec -T db pg_dump -U orchmesh -Fc orchmesh > "$backup/platform.dump"
+docker compose exec -T db pg_restore --list < "$backup/platform.dump" > "$backup/contents"
+tar --exclude=.data/postgres -cpf "$backup/local.tar" .env .data
+tar -tf "$backup/local.tar" > "$backup/files"
+(cd "$backup" && sha256sum platform.dump local.tar > SHA256SUMS)
+printf '%s\n' "$backup"
+```
+
+- [`pg_dump`](https://www.postgresql.org/docs/16/app-pgdump.html) 导出整个数据库，包含业务表、DBOS、Harness 记录和 Alembic 版本。不要仅导出 `public`。数据库角色、实例配置和外部密钥管理另行备份。避免直接复制在线 PostgreSQL 数据目录。
+- 保留 `.env`、`.data/jwt-secret`、模型和提示词配置、用户目录、`inputs`、`artifacts`、`checkpoints`、镜像及原有历史文件。MCP 需要原密钥才能解密。自定义数据或镜像路径时单独备份原路径和权限。多处文件记录为绝对路径，恢复到相同挂载位置和服务账号。备份包含敏感信息，隔离保存，禁止提交 Git。
+- 部分宿主目录可能需要按运维权限单独归档。出现读取失败先处理备份，不要继续迁移。校验摘要并将备份实际还原到一套空数据库验证。只查看归档清单不足以证明能恢复。
+
+### 切换与回退
+
+1. 记录**实际运行的 Git 修订**和配置，保留旧环境。历史调研基线为 [2c05332](https://github.com/ABClize/OrchMesh/tree/2c05332)。切换到已验证的 `research` 修订，核对数据目录和数据库名，执行 `make setup` 和 `make run`。先限制新用户流量。
+2. 检查迁移后的 `task_v1_archive`，抽查只读对话与原文件下载。V1 的 `completed / failed / stopped / waiting_message` 分别映射成 `succeeded / failed / cancelled / expired` 并保留旧状态。旧记录没有新会话的工具配对和虚机状态。创建分支可以查看原历史并接着用授权文件。无需再次导入旧 PostgreSQL 数据。`tools/legacy-import` 只服务于更早的 SQLite 与 DSH 日志。
+3. 检查管理员自定义提示词中遗留的 `bash`、`request_execution` 和旧 MCP 加载器名称。新任务使用 `run_command` 和 `search_tools`，首次使用自动准备环境。模型、MCP 与普通任务均通过后再恢复流量。
+4. 回退时先停写和停进程，保留异常现场。恢复到与备份相配的**空数据库**和独立干净的原路径，使用原修订、原密钥、原文件与原配置。例中 `orchmesh_restore` 为事先准备好的空测试库。不要在现有业务库执行清空命令。
+
+```bash
+(cd "$backup" && sha256sum -c SHA256SUMS)
+docker compose exec -T db pg_restore -U orchmesh --single-transaction \
+  --no-owner -d orchmesh_restore < "$backup/platform.dump"
+```
+
+只恢复可信来源的备份。[`pg_restore`](https://www.postgresql.org/docs/16/app-pgrestore.html) 还原后分别检查用户、历史和文件，再让原代码指向恢复库。没有自动降级脚本。回退会丢失备份之后的数据库写入，不能撤销已发到外部的操作。若切换后已放开流量，先核对新增数据和效果回执。
+
+**两种升级必须分开看。** DBOS 3.3.0 → 3.9.0 的实验沿用相同工作流代码和应用版本，验证已保存步骤和等待可接管。V1 → V2 更换了 Agent 和业务工作流，必须离线排空。V2 当前版本是 `orchmesh-v2.2`，队列为 `orchmesh-tasks-v2`。执行协议变化时同步调整版本，禁止强行重放不兼容的旧任务。
+
+
+## 2026-12-20 本机验收
+
+以下记录来自 Linux x86_64、Python 3.12、Node 24、PostgreSQL 16、DBOS 3.9.0。验收使用独立数据库、临时数据目录和合成业务内容，没有升级开发者的原库。具体入口见 [Makefile](../../Makefile)。故障注入会故意杀进程、断开数据库和拒绝提交，日志中会出现连接失败和请求错误。以脚本退出码和恢复后的断言为准。
+
+### 本地模型替身与真实存储
+
+| 执行 | 检查结果 |
+| --- | --- |
+| `make check` | Python 与前端静态检查、格式和接口生成一致性通过 |
+| `make test` | 后端 298 项、前端 77 个文件 439 项通过。前端生产构建通过，仍有大分包提示。后端有一项依赖弃用警告 |
+| `make test-db-upgrade` | [V1 迁移](../../scripts/acceptance/migration.py)拒绝活跃任务并归档旧记录。[DBOS 跨版本实验](../../scripts/acceptance/dbos_upgrade.py)强停旧 Worker 并重启数据库，3.9 接回 3.3 的原等待，同一已记录操作只出现一次 |
+| `make test-platform-recovery` | 包含上一行。真实 PostgreSQL 和 DBOS 配合本地可控的模型、MCP 服务。详见下表 |
+| `make benchmark-history` | [52 次连续请求](../../scripts/acceptance/history_cost.py)产生 104 条消息，最后一次模型输入保留全部 52 个提问。检查恢复记录大小，原会话仍然完整 |
+
+| 场景 | 已验证的关键结果 |
+| --- | --- |
+| [父子任务接管](../../scripts/acceptance/platform_recovery.py) | 动态试运行、发布、委派并等待。两次同时强停应用与数据库后仍是两个原任务，共 7 次模型请求，用户答案只记一次，时间线保留原前缀 |
+| [数据库单独中断](../../scripts/acceptance/database_recovery.py) | 在事务提交时拒绝写入，分别验证新任务与入队、答案与唤醒一起回滚。应用存活时强停 PostgreSQL，恢复后能答题并开始下一轮。模型返回时中断数据库的样本中没有重复请求 |
+| [共享委派](../../scripts/acceptance/collaboration.py) | 一个可用执行名额、四个任务、两组等待。恢复后只执行一次共享工作，取消第二个调用方不影响第一个 |
+| [历史与预算](../../scripts/acceptance/history_recovery.py) | 中间位置分支、停止后继续、过期停止请求、流式历史、跨轮请求预算和会话隔离 |
+| [并发与失败](../../scripts/acceptance/task_failures.py) | 八次相同请求只产生一个 Task 和一次模型调用。结果提交失败回滚历史。验证预览到提交、模型超时释放资源、重启后提问过期和已过期请求不重发 |
+| [外部操作](../../scripts/acceptance/mcp_recovery.py) | HTTP 和 SSE 工具在搜索后可用。远端已执行但本地回执丢失时转人工核实，换智能体走同一连接也不能重复发起同一未决操作 |
+| [技能审核](../../scripts/acceptance/skill_review.py) | 八次并发提交只生成一个快照，八次审批仅发布一次，验证同名冲突、过期编辑、撤回及提交回滚 |
+
+**恢复时间**　仅重启数据库、监听连接尚未重新建立时提交答案，有一次从提交到任务完成用了 59.40 秒。DBOS 3.9 在启用监听时有 [60 秒兜底复查](https://github.com/dbos-inc/dbos-transact-py/blob/3.9.0/dbos/_sys_db.py#L5045-L5060)。这不是恢复时限承诺。先查询原任务，网络重试沿用原请求标识，避免重新创建工作。
+
+**恢复数据量**　同一组 52 个短问题，在[改进前的版本](https://github.com/ABClize/OrchMesh/tree/f303f13)上，DBOS 表及索引、TOAST 合计 25,550,848 字节。压缩可重放输入、只回传本任务的新增消息后，复测为 4,243,456 字节，约减少 83%。统计范围为临时库中 `dbos` 模式的普通表，使用 `pg_total_relation_size`。没有计入业务表、文件、WAL 或模型费用。真实对话的内容、长度和可压缩性会改变结果。
+
+### 本机 KVM 与还原
+
+- `make test-sandbox` 运行[真实虚拟机与进程接管](../../scripts/acceptance/sandbox_recovery.py)及[跨任务交付](../../scripts/acceptance/sandbox_delivery.py)。纯查阅 Skill 不开机。六个工具复用同一个非 root、默认离线环境，输入与技能只读。验证文本和二进制下载、分支隔离、等待释放 VM、回答后恢复文件、技能脚本修正。Worker 被杀后接回同一台可确认身份的 VM，文件只追加一次。命令中断且结果未知时进入核实。停止须确认退出。子任务只交付领取的文件，临时目录不可见。单名额下取消排队者后其他会话仍能使用该名额。
+- `make test-restore` 完成[离线还原](../../scripts/acceptance/restore.py)。排空后导出临时数据库和工作文件，在空库还原，不复制运行中的 VM。验证原账号、加密的 MCP 配置、历史、授权下载、相同请求去重，随后在新 VM 中接着使用原工作区。
+- `make test-sandbox-network` 需要外网。[两台虚拟机](../../scripts/acceptance/sandbox_network.py)分别只放行 PyPI 或 npm 的站点。两次允许的 HTTPS 请求都得到 200，另一个站点均被拦截。这项测试只覆盖指定目标。
+- 在干净的源码导出目录用独立 Compose 项目运行 `make setup`、`make run`，登录临时管理员账号、打开构建后的首页，在真实 VM 中运行 Python。桌面浏览器另用可控模型和真实服务检查刷新后恢复子任务提问、回答、下载字节、下一条消息读文件、停止和问题关闭。1280×720 和 390×844 视口均检查过，窄屏无横向溢出。
+
+### 真实模型与成本
+
+下面两项使用已配置的模型，**会向模型服务发送验收内容并产生用量**。默认 CI 不运行。仅使用合成的订单、问题、验证码和文件。
+
+1. `make test-live-collaboration` 运行[真实协作](../../scripts/acceptance/live_collaboration.py)。`deepseek-flash` 实际完成委派、等待与子任务提问。强停 Worker 后再生成随机答案，重启提交答案，由父任务领取结果、在 KVM 中生成报告。鉴权下载与预期字节一致，下一条消息通过新 VM 读取了相同内容。
+2. `make benchmark-mcp` 运行[工具加载对照](../../scripts/acceptance/live_model.py)。相同中文请求只描述订单和签收凭证，没有告诉模型服务名或工具名。每组都用真实 `deepseek-flash` 和本地 MCP 服务，含一个匹配工具和其余干扰工具。四组均只执行一次实际查询，返回随机凭证匹配。
+
+| 工具总数 | 全量加载的输入 token | 按需加载的输入 token | 模型请求次数变化 | 总输入变化 |
+| --- | ---: | ---: | --- | ---: |
+| 25 | 12,527 | 14,685 | 2 → 3 | +17.2% |
+| 100 | 23,184 | 14,129 | 2 → 3 | −39.1% |
+
+按需组的第一次请求都只用了 4,578 个输入 token。但搜索工具会增加交互，小目录可能更贵。因此默认保留全量加载，长目录可以按连接启用按需加载。每个条件仅一次样本，统计全程输入 token，不等于实付金额。模型版本、缓存命中和搜索轮数都会影响实际成本。
+
+### 仍需按部署条件验证
+
+当前证据覆盖单机重启、同一数据卷和备份还原，不覆盖多主机高可用、不可恢复的磁盘损坏或生产流量压力。记录过的结果可以重放，外部服务在收到请求后丢失回执仍有不确定性，无法保证远端恰好执行一次或模型只计费一次。网页读取已单独连接公开页面，网页搜索仅有适配层测试，缺少独立搜索密钥，未做真实搜索验收。

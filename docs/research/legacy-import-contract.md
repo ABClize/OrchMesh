@@ -14,7 +14,7 @@
 | 官方 workspace 注册 | 7 | 对应现有导航，不凭 SQL Project 数量重建 |
 | 置顶 / 归档 Session | 2 / 0 | 按官方 workspace 状态导入 |
 
-SQLite 通过 `mode=ro` 打开，读取 schema、数量和字段类型。会话 ID 中 7 个长度 36、7 个长度 44，后者包含 `session-` 前缀，禁止全部转换为 UUID。来源：[当前模型](../../apps/server/src/orchmesh/storage.py)、[导航适配](../../apps/server/src/orchmesh/dsh/navigation.py)。
+SQLite 通过 `mode=ro` 打开，读取 schema、数量和字段类型。会话 ID 中 7 个长度 36、7 个长度 44，后者包含 `session-` 前缀，禁止全部转换为 UUID。来源：[当前模型](../../apps/server/src/orchmesh/storage.py)、[导航适配](https://github.com/ABClize/OrchMesh/blob/e03c34d/apps/server/src/orchmesh/dsh/navigation.py)。
 
 ## 2. 官方冷读接口：不需要启动旧容器
 

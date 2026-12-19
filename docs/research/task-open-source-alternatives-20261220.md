@@ -2,13 +2,13 @@
 
 2026-12-20 · 对照 OrchMesh `79919a2`、[多智能体协作提案](../architecture/multi-agent-collaboration.md)和 [Task 数据模型与事务边界](../architecture/task-data-and-transactions.md)。本次核对了上游源码，在隔离环境运行了文末的小实验。未接入应用或启动 LangGraph、Temporal 服务。
 
-**在 DBOS 与 Pydantic AI 候选组合之外，建议暂不引入其他编排库。** Python 标准库能检查等待环、在本机发布完整文件。测试阶段可用 Hypothesis 生成故障顺序。保留[现有 Task 与工作流同事务入队](../../apps/server/src/orchmesh/platform/engine.py#L508-L546)。平台仍需判断哪些待办属于同一次暂停，停止有没有先于交付生效，哪一版成果可以给谁看。
+**在 DBOS 与 Pydantic AI 候选组合之外，建议暂不引入其他编排库。** Python 标准库能检查等待环、在本机发布完整文件。测试阶段可用 Hypothesis 生成故障顺序。保留[现有 Task 与工作流同事务入队](https://github.com/ABClize/OrchMesh/blob/2c05332/apps/server/src/orchmesh/platform/engine.py#L508-L546)。平台仍需判断哪些待办属于同一次暂停，停止有没有先于交付生效，哪一版成果可以给谁看。
 
 ## 可以直接拿来用
 
 ### 用 graphlib 检查整批等待
 
-[当前登记函数](../../apps/server/src/orchmesh/platform/protocol.py#L241-L311)手写了逐项查环，图中只有显式等待。A 创建 C，C 等 B，B 再等 A，直到 A 收尾才发现循环。[已有实验](collaboration-recovery-20261219.md#L19-L31)复现了这个顺序。
+[当前登记函数](https://github.com/ABClize/OrchMesh/blob/2c05332/apps/server/src/orchmesh/platform/protocol.py#L241-L311)手写了逐项查环，图中只有显式等待。A 创建 C，C 等 B，B 再等 A，直到 A 收尾才发现循环。[已有实验](collaboration-recovery-20261219.md#L19-L31)复现了这个顺序。
 
 建议在同一根任务锁内验权，先结算已满足的批次，合并活动父子收尾义务、仍阻塞的等待和本批拟新增的关系。只调用 [`TopologicalSorter.prepare()`](https://docs.python.org/3.12/library/graphlib.html#graphlib.TopologicalSorter.prepare) 检查一次，通过后在该事务内保存整批。调度仍归 DBOS。
 
@@ -24,7 +24,7 @@ TopologicalSorter({"C": {"B"}, "B": {"A"}, "A": {"C"}}).prepare()  # CycleError
 
 ### 用 os.link 防止本地交付覆盖
 
-[现有 publish](../../apps/server/src/orchmesh/platform/engine.py#L68-L103) 锁住 Task 后，[capture](../../apps/server/src/orchmesh/platform/artifacts.py#L29-L62) 读取沙盒并直接向正式路径写入。进程中途退出可能留下半个文件，重试发现内容不同会报错。建议保留现有摘要校验和归属字段，把字节准备移到事务外。
+[现有 publish](https://github.com/ABClize/OrchMesh/blob/2c05332/apps/server/src/orchmesh/platform/engine.py#L68-L103) 锁住 Task 后，[capture](../../apps/server/src/orchmesh/platform/artifacts.py#L29-L62) 读取沙盒并直接向正式路径写入。进程中途退出可能留下半个文件，重试发现内容不同会报错。建议保留现有摘要校验和归属字段，把字节准备移到事务外。
 
 1. 在平台独占、支持硬链接的同一文件系统内，把已确认的文件快照复制到私有临时文件，写完并同步、关闭。用 [`os.link`](https://github.com/python/cpython/blob/v3.12.15/Modules/posixmodule.c#L4153-L4195) 建立按版本区分的正式路径。已存在时核对摘要与大小，相同才复用。删除临时名并[同步目录](https://man7.org/linux/man-pages/man2/fsync.2.html)。[硬链接共享文件内容且不会覆盖既有路径](https://man7.org/linux/man-pages/man2/link.2.html)，严禁直接链接仍可写的沙盒文件。
 2. 按[停止与交付约束](../architecture/multi-agent-collaboration.md#L177-L179)在短事务内复核停止意图、执行代次和授权，提交结果、会话终点、文件版本引用、终态及受影响的待办与通知。用户仅能通过已提交且获授权的引用读取。文件系统与数据库独立提交。事务失败留下的孤立文件延后核对回收，避开仍在进行的发布。

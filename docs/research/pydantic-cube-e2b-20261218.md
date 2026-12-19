@@ -32,7 +32,7 @@
 
 ## OrchMesh 需要自己做什么
 
-[现有 Engine](../../apps/server/src/orchmesh/platform/engine.py#L688-L729)遇到执行授权或 Skill 就准备环境。[TaskWorkspaces](../../apps/server/src/orchmesh/platform/task_workspace.py#L45-L92)在回收前核验正式成果，这条规则值得保留。建议分三处改动。
+[现有 Engine](https://github.com/ABClize/OrchMesh/blob/2c05332/apps/server/src/orchmesh/platform/engine.py#L688-L729)遇到执行授权或 Skill 就准备环境。[TaskWorkspaces](https://github.com/ABClize/OrchMesh/blob/2c05332/apps/server/src/orchmesh/platform/task_workspace.py#L45-L92)在回收前核验正式成果，这条规则值得保留。建议分三处改动。
 
 | 位置 | 要做的事 |
 | --- | --- |

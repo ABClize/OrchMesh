@@ -1,6 +1,8 @@
 # OrchMesh 接下来怎么重构
 
-2026-12-19 · 以 `research` 分支 [79919a2](https://github.com/ABClize/OrchMesh/commit/79919a2aeeb814aaed79676f4e324b264becad11) 为基线。本文是路线建议，应用仍运行 DSH、DBOS 和 A2A。
+> 这是重构前的方案。当前运行方式见 [V2 架构](../architecture/agent-platform-v2.md)和[切换与验收](../development/task-runtime-v2.md)。旧源码和实验请对照 [2c05332](https://github.com/ABClize/OrchMesh/tree/2c05332)。
+
+2026-12-19 · 以 `research` 分支 [79919a2](https://github.com/ABClize/OrchMesh/commit/79919a2aeeb814aaed79676f4e324b264becad11) 为基线。本文是路线建议，当时应用运行 DSH、DBOS 和 A2A。
 
 **第一件事是把一项协作任务做成能可靠接续的产品。** 比如你让主助手整理一份报价，价格助手交了结果，库存助手等你选地区。这时关掉服务和数据库。重启后，你应该仍能看到「已拿到价格，等你选地区」，只答一次，拿到一份正确的报告。第二天改报告时能接着用昨天的文件。
 
@@ -21,13 +23,13 @@
 
 | 决策 | 建议和理由 | 什么情况下重选 |
 | --- | --- | --- |
-| 持久执行 | 保留 DBOS。现有 [Task 写入与入队](../../apps/server/src/orchmesh/platform/engine.py#L512-L545)已经共用 PostgreSQL 事务。本轮已在项目锁定的 DBOS 3.3.0 上验证[回答与通知同事务](collaboration-recovery-20261219.md)。首版用一个可重启的执行进程，在现有 PostgreSQL 上配置备份并演练恢复 | 需要多台执行机同时工作，先验证 [DBOS Conductor](https://docs.dbos.dev/production/workflow-recovery) 的接管。需要跨服务工作流、原生父级关闭策略和专用运维历史时，再对比 [Temporal Cloud](https://docs.temporal.io/cloud) |
-| Agent 运行 | 新路径用 Pydantic AI 的 Agent、工具、延迟回答和 DBOSDurability。平台动态加载已发布的数据，服务启动时注册固定执行代码。省去 Python 进程与 [Node Worker](../../apps/runtime/task-worker.mjs#L1-L54) 间的会话、事件和工具通信 | 真实模型选择工具、Skill、长会话、用量、取消或时间线回归时，先留 DSH。若眼下只求最小改动，直接在 DSH 上重构任务层也能取得第一阶段收益 |
-| 站内协作 | 一个独立业务 Task 对应一个 DBOS 工作流。内部按函数调用受理、等待和取结果。复用 [Task、Answer 和 ToolReceipt](../../apps/server/src/orchmesh/storage.py#L202-L256)，保留 [TaskWait](../../apps/server/src/orchmesh/storage.py#L323-L328) | 有跨组织、异构 Agent 服务接入需求时，单独在边界上加 A2A。出现固定审批流程或人工编排产品需求时，再评估 [LangGraph 子图](https://docs.langchain.com/oss/python/langgraph/use-subgraphs) |
+| 持久执行 | 保留 DBOS。现有 [Task 写入与入队](https://github.com/ABClize/OrchMesh/blob/2c05332/apps/server/src/orchmesh/platform/engine.py#L512-L545)已经共用 PostgreSQL 事务。本轮已在项目锁定的 DBOS 3.3.0 上验证[回答与通知同事务](collaboration-recovery-20261219.md)。首版用一个可重启的执行进程，在现有 PostgreSQL 上配置备份并演练恢复 | 需要多台执行机同时工作，先验证 [DBOS Conductor](https://docs.dbos.dev/production/workflow-recovery) 的接管。需要跨服务工作流、原生父级关闭策略和专用运维历史时，再对比 [Temporal Cloud](https://docs.temporal.io/cloud) |
+| Agent 运行 | 新路径用 Pydantic AI 的 Agent、工具、延迟回答和 DBOSDurability。平台动态加载已发布的数据，服务启动时注册固定执行代码。省去 Python 进程与 [Node Worker](https://github.com/ABClize/OrchMesh/blob/2c05332/apps/runtime/task-worker.mjs#L1-L54) 间的会话、事件和工具通信 | 真实模型选择工具、Skill、长会话、用量、取消或时间线回归时，先留 DSH。若眼下只求最小改动，直接在 DSH 上重构任务层也能取得第一阶段收益 |
+| 站内协作 | 一个独立业务 Task 对应一个 DBOS 工作流。内部按函数调用受理、等待和取结果。复用 [Task、Answer 和 ToolReceipt](https://github.com/ABClize/OrchMesh/blob/2c05332/apps/server/src/orchmesh/storage.py#L202-L256)，保留 [TaskWait](https://github.com/ABClize/OrchMesh/blob/2c05332/apps/server/src/orchmesh/storage.py#L323-L328) | 有跨组织、异构 Agent 服务接入需求时，单独在边界上加 A2A。出现固定审批流程或人工编排产品需求时，再评估 [LangGraph 子图](https://docs.langchain.com/oss/python/langgraph/use-subgraphs) |
 | 会话 | 一个主对话一份长期历史，另记每个 Task 的起止点。子任务单独保存历史。优先使用 Harness 的 [PostgresConversationStore](pydantic-conversation-store-20261218.md)，业务授权和文件版本由平台维护 | 若无法在实际连接上保证提交原子性，先解决事务与版本冲突，暂缓迁移 |
 | 沙盒与文件 | 自托管优先试 [BoxLiteSandbox](https://pydantic.dev/docs/ai/harness/boxlite-sandbox/)，复用已有 KVM 机器。平台记录权限、已确认的版本与成果，实例只用工作副本 | 先核实目标机器的虚拟化支持、隔离、实例回收和并发成本。若不满足，再单独评估放弃 Workspace 改用 Cube SDK。两条路线互斥，禁止退回托管、宿主机 Shell 或 Docker 执行 Agent 代码 |
 
-[DSH rc.4 发布说明](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.4)列出的变化是 Bash 参数兼容。它不会改变当前任务边界的取舍。[DBOS 3.9.0](https://github.com/dbos-inc/dbos-transact-py/releases/tag/3.9.0)改进了数据库故障和步骤写入处理。本轮在独立环境验证新组合，项目仍锁定 [DBOS 3.3.0](../../apps/server/pyproject.toml#L5-L14)。先在旧运行时上单独验证 DBOS 升级。切换时按应用版本分配工作流，旧任务由对应版本的 Worker 收尾。新的 Pydantic 执行代码不直接重放旧 DSH 工作流。
+[DSH rc.4 发布说明](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.4)列出的变化是 Bash 参数兼容。它不会改变当前任务边界的取舍。[DBOS 3.9.0](https://github.com/dbos-inc/dbos-transact-py/releases/tag/3.9.0)改进了数据库故障和步骤写入处理。本轮在独立环境验证新组合，项目仍锁定 [DBOS 3.3.0](https://github.com/ABClize/OrchMesh/blob/2c05332/apps/server/pyproject.toml#L5-L14)。先在旧运行时上单独验证 DBOS 升级。切换时按应用版本分配工作流，旧任务由对应版本的 Worker 收尾。新的 Pydantic 执行代码不直接重放旧 DSH 工作流。
 
 ## 3. 拆清三个关系
 
@@ -56,7 +58,7 @@ flowchart TB
 
 **什么值得成为 Task？** 能独立提问、持久等待、被单独停止、跨崩溃恢复、产生可复用成果，或需要单独的访问权限，就值得建立独立业务任务。格式化、短计算、只读检索通常作为普通工具即可。新版 [Harness 的 SubAgents 限制](https://github.com/pydantic/pydantic-ai/blob/v2.83.0/src/pydantic_ai_harness/pydantic_ai_harness/sub_agents/README.md#L402-L407)很具体。持久子助手不能独立追问、收消息或续接。在本次 DBOS 组合中，`background=True` 还会退到前台执行。把需要并行和独立恢复的工作交给不同的业务 Task，避免把产品能力押在这个开关上。
 
-**任务面板只展示可以解释的事实。** 保留[八个业务状态](../architecture/task-state-machine.md#L9-L21)。`waiting` 细分为等用户、等依赖和等核实。按每个等待批次去重统计，标明必需项、成功数、已结束数和失败原因。停止时先提交 `cancelling`、关闭新委派和发布，再按明确的任务 ID 请求取消。事务入队的独立任务不会因为根工作流调用 `cancel_children=True` 就全部退出。[实测断言](../../.scratch/cube-sdk-execution/probes/pa_catalog.py#L574-L629)覆盖了这个差异。当前[停止接口](../../apps/server/src/orchmesh/platform/engine.py#L1116-L1155)提前写入 stopped，且[面板](../../apps/server/src/orchmesh/platform/observation.py#L329-L350)部分依赖进程内的 live 表，这两处应一起改。
+**任务面板只展示可以解释的事实。** 保留[八个业务状态](../architecture/task-state-machine.md#L9-L21)。`waiting` 细分为等用户、等依赖和等核实。按每个等待批次去重统计，标明必需项、成功数、已结束数和失败原因。停止时先提交 `cancelling`、关闭新委派和发布，再按明确的任务 ID 请求取消。事务入队的独立任务不会因为根工作流调用 `cancel_children=True` 就全部退出。[实测断言](../../.scratch/cube-sdk-execution/probes/pa_catalog.py#L574-L629)覆盖了这个差异。当前[停止接口](https://github.com/ABClize/OrchMesh/blob/2c05332/apps/server/src/orchmesh/platform/engine.py#L1116-L1155)提前写入 stopped，且[面板](https://github.com/ABClize/OrchMesh/blob/2c05332/apps/server/src/orchmesh/platform/observation.py#L329-L350)部分依赖进程内的 live 表，这两处应一起改。
 
 ### 第一阶段具体改什么
 
@@ -65,7 +67,7 @@ flowchart TB
 | 用户操作 | 必须能从数据库重建的内容 | 容易漏掉的场景 |
 | --- | --- | --- |
 | 再次打开任务面板 | 当前任务版本、父子归属、状态与原因、最近一次有效进度 | 服务刚启动，内存里没有活跃连接，价格仍显示已交付，库存仍等用户 |
-| 先拿一份结果起草，再等齐两份 | 等待批次、依赖集合、任一或全部、各依赖的结局 | [现有记录只按两端任务定位](../../apps/server/src/orchmesh/platform/protocol.py#L299-L311)，[结束时按两端清除](../../apps/server/src/orchmesh/platform/protocol.py#L358-L367)。旧批次迟到的清理不能删除下一批。任一结束可唤醒，能否用于交付另看结果 |
+| 先拿一份结果起草，再等齐两份 | 等待批次、依赖集合、任一或全部、各依赖的结局 | [现有记录只按两端任务定位](https://github.com/ABClize/OrchMesh/blob/2c05332/apps/server/src/orchmesh/platform/protocol.py#L299-L311)，[结束时按两端清除](https://github.com/ABClize/OrchMesh/blob/2c05332/apps/server/src/orchmesh/platform/protocol.py#L358-L367)。旧批次迟到的清理不能删除下一批。任一结束可唤醒，能否用于交付另看结果 |
 | 换到手机回答 | 当前问题的编号、题面、选项、截止时间、回答人及已接受的答案 | [实验仅把调用编号存入任务表](../../.scratch/cube-sdk-execution/probes/pa_catalog.py#L348-L363)。手机能显示原题、过期答案被拒绝、两端同时答只生效一次，都应走正式接口验证 |
 | 停止一项或整组 | 停止范围、哪些任务已退出、哪些远端操作仍待核实 | 停止与提交结果同时到达时按事务先后决定。先停止就撤销发布权，先交付就保留成果。不能把未结束的命令显示成已停止 |
 
@@ -75,21 +77,21 @@ flowchart TB
 
 | 中断位置 | 恢复动作 |
 | --- | --- |
-| 发布了新版助手，老任务还在等人 | 用原发布版本、模型与工具绑定继续。单独检查当前权限是否被撤销。现有 [MCP 绑定](../../apps/server/src/orchmesh/platform/mcp.py#L160-L204)还可能解析到新地址，需固定非敏感的连接版本，密钥留在服务端 |
+| 发布了新版助手，老任务还在等人 | 用原发布版本、模型与工具绑定继续。单独检查当前权限是否被撤销。现有 [MCP 绑定](https://github.com/ABClize/OrchMesh/blob/2c05332/apps/server/src/orchmesh/platform/mcp.py#L160-L204)还可能解析到新地址，需固定非敏感的连接版本，密钥留在服务端 |
 | 子任务已受理，委派调用没有返回 | 使用稳定工作键找回同一任务，核对请求内容。不靠模型再想一个键 |
 | 用户回答时服务重启 | 对问题 ID、批次、所有人和截止时间验权。答案和 DBOS 通知同事务提交，重复点击只承认同一有效答案。醒来后重读条件 |
 | 只读查询或模型调用被打断 | 重新验权后按预算重试。已提交的步骤直接复用。远端已计费的模型请求仍可能重复计费 |
 | 写操作已登记，但无确认结果 | 能查回执就查。服务端承诺同键去重且仍在有效期内，才可同键重发。否则标记待核实，阻止后续写入和发布。核实后通过延迟工具结果继续。见[具体实验](agent-recovery-experiments-20261219.md) |
 | 等待过久、沙盒丢失或取消后旧命令仍在写 | 撤销旧执行者的发布权，隔离旧副本。新任务只继承已确认的文件版本。无法证明旧环境终止时不得交接同一可写目录，外部操作仍需单独核实 |
 
-涉及变更的调用使用平台生成的稳定操作号和工具、参数摘要。先在短事务中登记再派发，远端响应确认后单独落回执。复用[现有回执查询](../../apps/server/src/orchmesh/platform/tools.py#L336-L347)，补齐「可能已发出」这段空白。逻辑操作号跨重启保持不变，授权代次随接管变化。每次真正发请求前都要重新查证，防止工作流重放时跳过之前已经完成的检查。[DBOS 的恢复保证](https://docs.dbos.dev/python/tutorials/workflow-tutorial)不覆盖任意外部写入，[Temporal Activity 也存在重试窗口](https://docs.temporal.io/activity-definition)。
+涉及变更的调用使用平台生成的稳定操作号和工具、参数摘要。先在短事务中登记再派发，远端响应确认后单独落回执。复用[现有回执查询](https://github.com/ABClize/OrchMesh/blob/2c05332/apps/server/src/orchmesh/platform/tools.py#L336-L347)，补齐「可能已发出」这段空白。逻辑操作号跨重启保持不变，授权代次随接管变化。每次真正发请求前都要重新查证，防止工作流重放时跳过之前已经完成的检查。[DBOS 的恢复保证](https://docs.dbos.dev/python/tutorials/workflow-tutorial)不覆盖任意外部写入，[Temporal Activity 也存在重试窗口](https://docs.temporal.io/activity-definition)。
 
 ## 5. 重构顺序与退出条件
 
 | 顺序 | 本阶段交付 | 验收完成的判断 |
 | --- | --- | --- |
 | 0　确认现状 | 固定 DSH 基线与同一组验收输入。先让 [旧链路 CI](https://github.com/ABClize/OrchMesh/actions/runs/50276596798/job/155072001539) 在故障时记录脱敏的执行阶段、任务错误类型、工作流状态和容器准备结果 | 能确定失败发生在哪一步，复跑通过或留下可复现的已知缺陷。新旧链路各自报告结果 |
-| 1　理清任务协作 | 将 [Protocol](../../apps/server/src/orchmesh/platform/protocol.py#L222-L469) 内的受理、复用、等待、取结果和授权提取到站内业务函数。保留 DBOS 调度和已有 API。让面板从数据库重建进度 | 价格与库存用例通过真实 HTTP 受理、回答、停止和状态查询。两次宕机后保留一个价格结果、一条有效回答。同键并发、跨用户访问、等待环、单独停止、整组停止均有断言 |
+| 1　理清任务协作 | 将 [Protocol](https://github.com/ABClize/OrchMesh/blob/2c05332/apps/server/src/orchmesh/platform/protocol.py#L222-L469) 内的受理、复用、等待、取结果和授权提取到站内业务函数。保留 DBOS 调度和已有 API。让面板从数据库重建进度 | 价格与库存用例通过真实 HTTP 受理、回答、停止和状态查询。两次宕机后保留一个价格结果、一条有效回答。同键并发、跨用户访问、等待环、单独停止、整组停止均有断言 |
 | 2　先守住结果 | 增加操作记录、回执和发布权限核验。用站内模拟服务覆盖外部效果。对命令和有副作用的 MCP 分别做防重 | 在发出前、效果生效后、回执落库后、最终发布后分别强杀。没有结果证据时看得见待核实，无法靠自动重试或换工具调用号再次写入。旧执行者发布被拒绝 |
 | 3　替换单个执行路径 | 在隔离数据上验证 DBOS 升级、固定工作流版本。用一条 Pydantic 路径接真实受理、版本、对话存储、消息流、MCP 和成果。相同任务只允许一个运行时消费 | 复跑阶段 1、2。并发保存只接受一个版本，分支不污染原历史。用同样本对照真实模型的选人、工具、耗时和用量。页面断线后状态可重建 |
 | 4　接入一种自托管沙盒 | 先在目标机器验证虚机与单写限制。纯聊天、查已授权 Skill 和独立 MCP 不开机。首次访问工作文件或执行命令前核权并按需建实例。长等待时在安全保存后释放 | 在部署机器实测断网与批准源、六工具、超时、重连、旧进程退出、磁盘和内存上限。销毁后新 Task 能改上次文件，旧任务不能覆写。父助手只能取得授权交付的版本 |

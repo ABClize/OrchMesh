@@ -1,6 +1,6 @@
 # 多智能体持久执行选型与 OrchMesh 的重构边界
 
-2026-12-18 · 技术调研与隔离实验 · 以本地 `475e08f`、[DSH 0.3.0-rc.3](../../apps/runtime/package.json)、[DBOS Python 3.3.0、A2A 1.2.3](../../apps/server/pyproject.toml) 为基线。DBOS 3.8.0 仅用于独立对照。以下建议面向单机接管、对话持续、子任务按次创建、按 Task 隔离沙盒的首版。无旧库兼容要求。
+2026-12-18 · 技术调研与隔离实验 · 以本地 `475e08f`、[DSH 0.3.0-rc.3](https://github.com/ABClize/OrchMesh/blob/79919a2/apps/runtime/package.json)、[DBOS Python 3.3.0、A2A 1.2.3](../../apps/server/pyproject.toml) 为基线。DBOS 3.8.0 仅用于独立对照。以下建议面向单机接管、对话持续、子任务按次创建、按 Task 隔离沙盒的首版。无旧库兼容要求。
 
 **沿用现有运行时时，保留 DSH 和 DBOS，重写 OrchMesh 的任务执行与等待逻辑。** 已验证的路径需要修改的上游源码为零。若允许替换执行层，后续[纯 Python 原型](pydantic-ai-runtime-20261218.md)已验证独立子任务提问、恢复、跨任务历史与 MCP 回执复用，建议优先验证该路线。两者均保留平台的任务归属、交付条件、控制权限和外部操作记录。不另造 Agent 循环或恢复队列。
 
@@ -10,28 +10,28 @@
 | --- | --- | --- |
 | 用户交给谁、什么算交付、是否被停止 | OrchMesh 的 [Task 与等待记录](../architecture/task-state-machine.md#L57-L93) | 不在业务表复制工作流的每次排队和重试 |
 | 重启后从哪次等待或哪一步继续 | [DBOS 记录的工作流、消息与步骤](https://docs.dbos.dev/python/tutorials/workflow-tutorial) | 不维护第二份可运行队列和定时器 |
-| 模型已经看过什么、调用了什么 | [DSH 的原生 Session、inbox 与轮次](../../apps/runtime/task-session.mjs#L72-L103) | 不从渲染后的聊天记录重建推理过程 |
+| 模型已经看过什么、调用了什么 | [DSH 的原生 Session、inbox 与轮次](https://github.com/ABClize/OrchMesh/blob/79919a2/apps/runtime/task-session.mjs#L72-L103) | 不从渲染后的聊天记录重建推理过程 |
 | 采购请求是否生效、旧环境能否写、文件能否交付 | [操作回执、执行者与文件版本](../architecture/task-recovery-and-sandbox-state.md#L119-L158) | 能用外部系统的幂等键和查询接口就复用。证据不足时暂停核实 |
 
 ## 1. 有多大改动
 
 | 层次 | 本次判断 | 需要动的地方 |
 | --- | --- | --- |
-| DSH 上游 | 暂无改内核的需要 | [官方工具注册与调用](../../apps/runtime/task-worker.mjs#L156-L183)、[结束本轮](https://github.com/deepseek-ai/deepseek-harness/blob/181d6850adc0aee018af2e4d66def7f42f23e3be/packages/core/tools/src/contracts.ts#L358-L366)、恢复 Session、继续输入足以跑通下面的样例 |
+| DSH 上游 | 暂无改内核的需要 | [官方工具注册与调用](https://github.com/ABClize/OrchMesh/blob/79919a2/apps/runtime/task-worker.mjs#L156-L183)、[结束本轮](https://github.com/deepseek-ai/deepseek-harness/blob/181d6850adc0aee018af2e4d66def7f42f23e3be/packages/core/tools/src/contracts.ts#L358-L366)、恢复 Session、继续输入足以跑通下面的样例 |
 | DBOS 上游 | 暂无改调度器的需要，样例在现有版本成立 | 复用[事务入队、事务发送](https://docs.dbos.dev/python/reference/client)、[消息](https://docs.dbos.dev/python/tutorials/workflow-communication)和[等待首个完成](https://github.com/dbos-inc/dbos-transact-py/blob/61426cb95bcd749dd18137b4eb483d02b9975d7d/dbos/_dbos.py#L1582-L1613)。改变这些 API 的调用位置 |
-| OrchMesh 的 Node 接入 | 局部重写 | [提问策略](../../apps/runtime/task-questions.mjs)、[委派等待工具](../../apps/runtime/task-worker.mjs#L158-L183)、[续接标识](../../apps/runtime/task-session.mjs#L302-L306)。另行替换 SSH 工具装配，见[六工具分析](dsh-six-tools-cube-sdk-20261218.md) |
-| OrchMesh 的 Python 执行层 | 主要重构量 | [Engine](../../apps/server/src/orchmesh/platform/engine.py)、[协作等待](../../apps/server/src/orchmesh/platform/protocol.py#L342-L367)、[回答入口](../../apps/server/src/orchmesh/main.py#L602-L659)。分离受理、执行一段、等待、提交、收尾。调整业务表和接口，A2A 官方存储继续管协议 |
+| OrchMesh 的 Node 接入 | 局部重写 | [提问策略](https://github.com/ABClize/OrchMesh/blob/79919a2/apps/runtime/task-questions.mjs)、[委派等待工具](https://github.com/ABClize/OrchMesh/blob/79919a2/apps/runtime/task-worker.mjs#L158-L183)、[续接标识](https://github.com/ABClize/OrchMesh/blob/79919a2/apps/runtime/task-session.mjs#L302-L306)。另行替换 SSH 工具装配，见[六工具分析](dsh-six-tools-cube-sdk-20261218.md) |
+| OrchMesh 的 Python 执行层 | 主要重构量 | [Engine](https://github.com/ABClize/OrchMesh/blob/79919a2/apps/server/src/orchmesh/platform/engine.py)、[协作等待](https://github.com/ABClize/OrchMesh/blob/79919a2/apps/server/src/orchmesh/platform/protocol.py#L342-L367)、[回答入口](../../apps/server/src/orchmesh/main.py#L602-L659)。分离受理、执行一段、等待、提交、收尾。调整业务表和接口，A2A 官方存储继续管协议 |
 | 自研全部运行时 | 不建议 | 即使清空旧库，仍要重新解决已完成步骤重用、等待重启、并行分支对应、历史兼容、模型上下文、工具恢复。下面的实验显示现有库已经覆盖关键机制 |
 
-**只用 DSH 是否可行。** [锁定版原生子代理](https://github.com/deepseek-ai/deepseek-harness/blob/181d6850adc0aee018af2e4d66def7f42f23e3be/docs/subsystems/subagent.zh.md#L142-L157)支持本地子会话冷恢复、管理执行与消息。若仅需单个助手内部临时分工，可以用它。当前[公开智能体委派](../../apps/server/src/orchmesh/platform/protocol.py#L90-L115)需要独立权限、冻结发布版本、A2A 身份、可查询任务和独立资源。再为同一份工作创建一棵 DSH 子代理树，会增加两个调度入口。首版保留公开委派这一条路径。
+**只用 DSH 是否可行。** [锁定版原生子代理](https://github.com/deepseek-ai/deepseek-harness/blob/181d6850adc0aee018af2e4d66def7f42f23e3be/docs/subsystems/subagent.zh.md#L142-L157)支持本地子会话冷恢复、管理执行与消息。若仅需单个助手内部临时分工，可以用它。当前[公开智能体委派](https://github.com/ABClize/OrchMesh/blob/79919a2/apps/server/src/orchmesh/platform/protocol.py#L90-L115)需要独立权限、冻结发布版本、A2A 身份、可查询任务和独立资源。再为同一份工作创建一棵 DSH 子代理树，会增加两个调度入口。首版保留公开委派这一条路径。
 
-**只用 DBOS 是否可行。** DBOS 可以运行自己写的模型循环，或集成别的 Agent 框架。它没有现成的 DSH 历史解释器。项目现有 [DSH 组合](../../apps/runtime/task-worker.mjs#L109-L155)还使用了原生工具、检查点、Skill、MCP、上下文压缩与提问。替换时这些都要重验。仅把 DBOS 换到 Node 进程也要重新解决 Python 业务受理和 Node 工作流之间的事务与授权交接。
+**只用 DBOS 是否可行。** DBOS 可以运行自己写的模型循环，或集成别的 Agent 框架。它没有现成的 DSH 历史解释器。项目现有 [DSH 组合](https://github.com/ABClize/OrchMesh/blob/79919a2/apps/runtime/task-worker.mjs#L109-L155)还使用了原生工具、检查点、Skill、MCP、上下文压缩与提问。替换时这些都要重验。仅把 DBOS 换到 Node 进程也要重新解决 Python 业务受理和 Node 工作流之间的事务与授权交接。
 
 ## 2. 两个工作流实验与一个 DSH 实验
 
 ### 2.1 业务子任务能否交给 DBOS 自动取消
 
-当前调用是 [A2A Executor](../../apps/server/src/orchmesh/platform/protocol.py#L90-L115) 调 [Engine.admit](../../apps/server/src/orchmesh/platform/engine.py#L508-L543)，业务表写入 `root_id / parent_id`，同事务调用 `DBOSClient.enqueue_in_transaction`。DBOS 3.3.0 为这种[独立入队](https://github.com/dbos-inc/dbos-transact-py/blob/61426cb95bcd749dd18137b4eb483d02b9975d7d/dbos/_enqueue_options.py#L191-L209)写入的工作流父 ID 为空。其[递归取消](https://github.com/dbos-inc/dbos-transact-py/blob/61426cb95bcd749dd18137b4eb483d02b9975d7d/dbos/_sys_db.py#L1203-L1246)按 [DBOS 父 ID 查子级](https://github.com/dbos-inc/dbos-transact-py/blob/61426cb95bcd749dd18137b4eb483d02b9975d7d/dbos/_sys_db.py#L5406-L5426)。
+当前调用是 [A2A Executor](https://github.com/ABClize/OrchMesh/blob/79919a2/apps/server/src/orchmesh/platform/protocol.py#L90-L115) 调 [Engine.admit](https://github.com/ABClize/OrchMesh/blob/79919a2/apps/server/src/orchmesh/platform/engine.py#L508-L543)，业务表写入 `root_id / parent_id`，同事务调用 `DBOSClient.enqueue_in_transaction`。DBOS 3.3.0 为这种[独立入队](https://github.com/dbos-inc/dbos-transact-py/blob/61426cb95bcd749dd18137b4eb483d02b9975d7d/dbos/_enqueue_options.py#L191-L209)写入的工作流父 ID 为空。其[递归取消](https://github.com/dbos-inc/dbos-transact-py/blob/61426cb95bcd749dd18137b4eb483d02b9975d7d/dbos/_sys_db.py#L1203-L1246)按 [DBOS 父 ID 查子级](https://github.com/dbos-inc/dbos-transact-py/blob/61426cb95bcd749dd18137b4eb483d02b9975d7d/dbos/_sys_db.py#L5406-L5426)。
 
 [对照实验](../../.scratch/cube-sdk-execution/probes/dbos_delegation.py)在临时 PostgreSQL 16.10 里运行真实 DBOS。建立两对工作流，同时取消两个父级，均设置 `cancel_children=True`。两版结果相同。
 
@@ -40,13 +40,13 @@
 | 在父工作流内 `start_workflow_async` | 有 | CANCELLED | CANCELLED |
 | 业务表登记父 ID，同事务经 Client 入队 | 无 | CANCELLED | PENDING，重启后仍在等待 |
 
-该实验模拟入队方式，没有经过 HTTP 或 A2A。当前 [stop](../../apps/server/src/orchmesh/platform/engine.py#L1116-L1155) 已逐项取消，不能据此声称已有停止接口漏停。**不要把它简化为只取消根工作流**。建议按 owner 和根任务锁定业务树，关闭新委派后批量取消其工作流，另查本地和 Cube 实际退出。依赖某个任务也不意味着拥有它的取消权。
+该实验模拟入队方式，没有经过 HTTP 或 A2A。当前 [stop](https://github.com/ABClize/OrchMesh/blob/79919a2/apps/server/src/orchmesh/platform/engine.py#L1116-L1155) 已逐项取消，不能据此声称已有停止接口漏停。**不要把它简化为只取消根工作流**。建议按 owner 和根任务锁定业务树，关闭新委派后批量取消其工作流，另查本地和 Cube 实际退出。依赖某个任务也不意味着拥有它的取消权。
 
-如果改用原生子工作流，可以交出级联取消。代价是要重写委派受理，保证业务登记和子工作流创建之间的崩溃可补偿，并处理[按工作键复用同一任务](../../apps/server/src/orchmesh/platform/protocol.py#L375-L425)时的归属。首版保留同库原子受理，禁止手填 DBOS 内部父 ID。
+如果改用原生子工作流，可以交出级联取消。代价是要重写委派受理，保证业务登记和子工作流创建之间的崩溃可补偿，并处理[按工作键复用同一任务](https://github.com/ABClize/OrchMesh/blob/79919a2/apps/server/src/orchmesh/platform/protocol.py#L375-L425)时的归属。首版保留同库原子受理，禁止手填 DBOS 内部父 ID。
 
 ### 2.2 等待写在哪一层会改变恢复结果
 
-当前 [run_session](../../apps/server/src/orchmesh/platform/engine.py#L56-L65) 是一个 DBOS step。执行段中 [Worker 回调](../../apps/server/src/orchmesh/platform/engine.py#L916-L934) 通过 [tools.invoke](../../apps/server/src/orchmesh/platform/tools.py#L362-L381) 进入 [collect](../../apps/server/src/orchmesh/platform/protocol.py#L342-L367)。此时能等到结果，但在 step 内部调用的 `wait_first_async` 没有自己的恢复记录。DBOS [只在工作流上下文记录这个调用](https://github.com/dbos-inc/dbos-transact-py/blob/61426cb95bcd749dd18137b4eb483d02b9975d7d/dbos/_sys_db.py#L4786-L4811)。[recv_async](https://github.com/dbos-inc/dbos-transact-py/blob/61426cb95bcd749dd18137b4eb483d02b9975d7d/dbos/_dbos.py#L1788-L1811) 的约束更强，必须由工作流调用。
+当前 [run_session](https://github.com/ABClize/OrchMesh/blob/79919a2/apps/server/src/orchmesh/platform/engine.py#L56-L65) 是一个 DBOS step。执行段中 [Worker 回调](https://github.com/ABClize/OrchMesh/blob/79919a2/apps/server/src/orchmesh/platform/engine.py#L916-L934) 通过 [tools.invoke](../../apps/server/src/orchmesh/platform/tools.py#L362-L381) 进入 [collect](https://github.com/ABClize/OrchMesh/blob/79919a2/apps/server/src/orchmesh/platform/protocol.py#L342-L367)。此时能等到结果，但在 step 内部调用的 `wait_first_async` 没有自己的恢复记录。DBOS [只在工作流上下文记录这个调用](https://github.com/dbos-inc/dbos-transact-py/blob/61426cb95bcd749dd18137b4eb483d02b9975d7d/dbos/_sys_db.py#L4786-L4811)。[recv_async](https://github.com/dbos-inc/dbos-transact-py/blob/61426cb95bcd749dd18137b4eb483d02b9975d7d/dbos/_dbos.py#L1788-L1811) 的约束更强，必须由工作流调用。
 
 同一[实验](../../.scratch/cube-sdk-execution/probes/dbos_delegation.py#L47-L73)设置两个父工作流等待相同的甲乙。甲完成，两边各写一行测试记录，乙仍等待。确认拆开的一边已经提交写入步骤的结果后，强制终止测试进程。同一执行器和应用版本重启，再让乙完成。
 
@@ -59,14 +59,14 @@
 
 ### 2.3 同一对子任务，先等任一完成，再等全部完成
 
-[DSH 实验](../../.scratch/cube-sdk-execution/probes/dsh_delegation.py)使用官方 Agent Loop、JSONL、项目的 [Session 驱动](../../apps/runtime/task-session.mjs#L208-L354)及确定性测试模型。每组四个独立 Node 进程依次打开同一 Session。用测试工具代替真正的依赖服务。前两次 `wait_for_tasks` 调用返回“已登记”，调用 `exec.concludeTurn()` 结束本轮。达到条件时，用新的续接消息通知模型，再由只读工具取结果。旧工具调用不被篡改。
+[DSH 实验](../../.scratch/cube-sdk-execution/probes/dsh_delegation.py)使用官方 Agent Loop、JSONL、项目的 [Session 驱动](https://github.com/ABClize/OrchMesh/blob/79919a2/apps/runtime/task-session.mjs#L208-L354)及确定性测试模型。每组四个独立 Node 进程依次打开同一 Session。用测试工具代替真正的依赖服务。前两次 `wait_for_tasks` 调用返回“已登记”，调用 `exec.concludeTurn()` 结束本轮。达到条件时，用新的续接消息通知模型，再由只读工具取结果。旧工具调用不被篡改。
 
 | 续接消息如何去重 | 首次登记 | 甲完成后 | 乙也完成后 | 重发第二次通知 |
 | --- | --- | --- | --- | --- |
 | 沿用当前任务 ID 加子任务集合摘要 | 登记等待任一 | 登记等待全部 | 续接被去重，未读取结果 | 无调用 |
 | 临时改成任务 ID 加本次等待 ID | 登记等待任一 | 登记等待全部 | 读取一次结果并完成 | 无调用 |
 
-当前 [dependencyKey](../../apps/runtime/task-session.mjs#L162-L165) 只看排序后的 ID，两次都是甲、乙。实验仅在临时副本改变[续接键](../../apps/runtime/task-session.mjs#L302-L306)，其余条件一致。两组测试模型调用次数分别为 `1 / 1 / 0 / 0` 和 `1 / 1 / 2 / 0`，最后一组的 2 次分别请求读取和生成最终回答。每组原始输入仅一份。**这个问题发生在尝试把两次等待都交回工作流的新接法下。** 现有在线工具通常直接阻塞等结果，不能从此例推断线上每次都漏答。
+当前 [dependencyKey](https://github.com/ABClize/OrchMesh/blob/79919a2/apps/runtime/task-session.mjs#L162-L165) 只看排序后的 ID，两次都是甲、乙。实验仅在临时副本改变[续接键](https://github.com/ABClize/OrchMesh/blob/79919a2/apps/runtime/task-session.mjs#L302-L306)，其余条件一致。两组测试模型调用次数分别为 `1 / 1 / 0 / 0` 和 `1 / 1 / 2 / 0`，最后一组的 2 次分别请求读取和生成最终回答。每组原始输入仅一份。**这个问题发生在尝试把两次等待都交回工作流的新接法下。** 现有在线工具通常直接阻塞等结果，不能从此例推断线上每次都漏答。
 
 因此由平台首次登记时生成稳定的 `wait_id`。同一调用重放返回原编号，重新等待同一批也使用新编号。工作流通知和 DSH 续接都携带该编号，唤醒前重查条件。保留提问专用的 [DSH 原生回答路径](../architecture/task-state-machine.md#L139-L169)。等待依赖的通知只带身份与状态，实际成果需经授权读取。
 
@@ -99,13 +99,13 @@
 
 **乙能否独立提问是关键差异。** [SubAgents](https://pydantic.dev/docs/ai/harness/subagents/#task-control) 支持运行时创建代理，但其持久化任务控制模式下，子任务不能提问、收消息或单独续跑，[DBOS 上请求后台运行也会转为前台](https://github.com/pydantic/pydantic-ai/blob/v2.82.0/docs/harness/subagents.md#L397-L404)。显式把委派工具设为[子工作流](https://pydantic.dev/docs/ai/harness/subagents/#delegates-as-child-workflows)又无法同时启用动态创建或任务控制。
 
-此外，[v2.82.0 的依赖声明](https://github.com/pydantic/pydantic-ai/blob/v2.82.0/pydantic_ai_slim/pyproject.toml#L193-L195)要求 DBOS ≥ 3.4.0，[本项目](../../apps/server/pyproject.toml)锁定 3.3.0。建议先在[现有执行流程](../../apps/server/src/orchmesh/platform/engine.py)验证每次委派和提问都有稳定标识、恢复能逐项匹配，再考虑换框架。无论选哪套，[平台](../architecture/agent-platform-v1.md)都要负责业务任务与 A2A 的映射、沙盒隔离和文件授权。
+此外，[v2.82.0 的依赖声明](https://github.com/pydantic/pydantic-ai/blob/v2.82.0/pydantic_ai_slim/pyproject.toml#L193-L195)要求 DBOS ≥ 3.4.0，[本项目](../../apps/server/pyproject.toml)锁定 3.3.0。建议先在[现有执行流程](https://github.com/ABClize/OrchMesh/blob/79919a2/apps/server/src/orchmesh/platform/engine.py)验证每次委派和提问都有稳定标识、恢复能逐项匹配，再考虑换框架。无论选哪套，[平台](../architecture/agent-platform-v1.md)都要负责业务任务与 A2A 的映射、沙盒隔离和文件授权。
 
 ### Temporal 与 OpenAI Agents SDK
 
 [官方集成](https://docs.temporal.io/develop/python/integrations/openai-agents)将 Agent 决策、交接放进 Workflow，模型请求变成 Activity。有外部 I/O 的自定义工具要显式用 Activity 或 Nexus。另一种接法是独立[子工作流](https://docs.temporal.io/child-workflows)，父级关闭时可选择终止、请求取消或保留子级。等待用户输入可以用 [Signal 或 Update](https://docs.temporal.io/develop/python/workflows/message-passing)。
 
-这两种接法的区别对我们很重要。模型把工作交给另一位 Agent，并不自动产生具有独立生命周期的业务 Task。保留 Node DSH 时，可以把一段原生执行放进 Activity。Temporal 只掌握这一段的输入输出，内部 Session 仍由 DSH 恢复。普通远程 Activity 要通过[心跳接收取消](https://docs.temporal.io/develop/python/workflows/cancellation)，[MCP 副作用仍要求幂等](https://docs.temporal.io/develop/python/integrations/mcp)。换用 Temporal 还要部署或接入服务，重新处理 PostgreSQL 业务提交与远程启动之间的失败窗口。后两项是针对[当前同库受理](../../apps/server/src/orchmesh/platform/engine.py#L508-L543)的迁移判断。
+这两种接法的区别对我们很重要。模型把工作交给另一位 Agent，并不自动产生具有独立生命周期的业务 Task。保留 Node DSH 时，可以把一段原生执行放进 Activity。Temporal 只掌握这一段的输入输出，内部 Session 仍由 DSH 恢复。普通远程 Activity 要通过[心跳接收取消](https://docs.temporal.io/develop/python/workflows/cancellation)，[MCP 副作用仍要求幂等](https://docs.temporal.io/develop/python/integrations/mcp)。换用 Temporal 还要部署或接入服务，重新处理 PostgreSQL 业务提交与远程启动之间的失败窗口。后两项是针对[当前同库受理](https://github.com/ABClize/OrchMesh/blob/79919a2/apps/server/src/orchmesh/platform/engine.py#L508-L543)的迁移判断。
 
 ### Restate
 

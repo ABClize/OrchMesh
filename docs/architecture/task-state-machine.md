@@ -96,7 +96,7 @@ stateDiagram-v2
 
 | 责任 | 直接使用 | 平台要做的最少工作 |
 | --- | --- | --- |
-| 受理与执行 | [DBOS 事务入队](../../apps/server/src/orchmesh/platform/engine.py#L508-L543)、队列领取、[启动恢复](https://github.com/dbos-inc/dbos-transact-py/blob/61426cb95bcd749dd18137b4eb483d02b9975d7d/dbos/_recovery.py#L14-L46) | 校验 owner、冻结任务、去重、设置稳定 `workflow_id = task_id`。保证服务被拉起，执行器身份和应用版本匹配 |
+| 受理与执行 | [DBOS 事务入队](https://github.com/ABClize/OrchMesh/blob/79919a2/apps/server/src/orchmesh/platform/engine.py#L508-L543)、队列领取、[启动恢复](https://github.com/dbos-inc/dbos-transact-py/blob/61426cb95bcd749dd18137b4eb483d02b9975d7d/dbos/_recovery.py#L14-L46) | 校验 owner、冻结任务、去重、设置稳定 `workflow_id = task_id`。保证服务被拉起，执行器身份和应用版本匹配 |
 | 步骤重放 | [DBOS 读取步骤结果与异常](https://github.com/dbos-inc/dbos-transact-py/blob/61426cb95bcd749dd18137b4eb483d02b9975d7d/dbos/_core.py#L2305-L2356) | 原工作流遇到未提交的整段执行仍可重进。每个实际派发或提交入口都重新检查状态、权限与代次，工具记录按原调用去重 |
 | 长时间等待 | [DBOS.recv_async](https://github.com/dbos-inc/dbos-transact-py/blob/61426cb95bcd749dd18137b4eb483d02b9975d7d/dbos/_dbos.py#L1788-L1811)、[wait_first_async](https://github.com/dbos-inc/dbos-transact-py/blob/61426cb95bcd749dd18137b4eb483d02b9975d7d/dbos/_dbos.py#L1582-L1613)、工作流结果和持久计时 | 决定等谁、截止时间和接受哪条回答。唤醒后重查业务条件。将等待放在工作流层，禁止在 Worker 工具回调里直接调用工作流专用的 `recv_async` |
 | 取消 | [DBOS 取消工作流](https://github.com/dbos-inc/dbos-transact-py/blob/61426cb95bcd749dd18137b4eb483d02b9975d7d/dbos/_sys_db.py#L1203-L1246)、[可抢占异步步骤](https://github.com/dbos-inc/dbos-transact-py/blob/61426cb95bcd749dd18137b4eb483d02b9975d7d/dbos/_core.py#L2142-L2202)、[DSH 取消当前活动](https://github.com/deepseek-ai/deepseek-harness/blob/181d6850adc0aee018af2e4d66def7f42f23e3be/packages/core/agent/src/runtime-types.ts#L198-L221) | 在动作前提交 `cancelling`，按业务根任务枚举 A2A 委派，阻止续跑，核实本地与远端退出。已取消的工作流不能是唯一收尾入口 |
@@ -116,7 +116,7 @@ stateDiagram-v2
 | `ERROR / MAX_RECOVERY_ATTEMPTS_EXCEEDED` | 保留已提交结论。非终态先核对原结果、未决副作用和执行者，仍有疑点则阻塞并告警，不能无条件新建工作流。未启动的 `accepted` 保留受理事实直到查清 |
 | `CANCELLED` | 有停止记录时继续收尾。没有停止请求时按异常中断核实，禁止把它伪装成用户已停止 |
 
-当前 [run_session](../../apps/server/src/orchmesh/platform/engine.py#L56-L65) 只对 `ChildProcessError` 配置最多三次尝试。步骤异常重试和进程崩溃后接管是两条路径。DBOS 对[执行器、应用和版本](https://github.com/dbos-inc/dbos-transact-py/blob/61426cb95bcd749dd18137b4eb483d02b9975d7d/dbos/_sys_db.py#L2622-L2644)进行筛选，保留本机单实例保护。不逐条复制 DBOS 步骤，也不另建恢复队列。
+当前 [run_session](https://github.com/ABClize/OrchMesh/blob/79919a2/apps/server/src/orchmesh/platform/engine.py#L56-L65) 只对 `ChildProcessError` 配置最多三次尝试。步骤异常重试和进程崩溃后接管是两条路径。DBOS 对[执行器、应用和版本](https://github.com/dbos-inc/dbos-transact-py/blob/61426cb95bcd749dd18137b4eb483d02b9975d7d/dbos/_sys_db.py#L2622-L2644)进行筛选，保留本机单实例保护。不逐条复制 DBOS 步骤，也不另建恢复队列。
 
 ### DSH 只报告本轮执行事实
 
@@ -178,21 +178,21 @@ sequenceDiagram
 
 | 当前位置 | 当前行为 | 重构决定 |
 | --- | --- | --- |
-| [Task 表](../../apps/server/src/orchmesh/storage.py#L202-L254)、[受理](../../apps/server/src/orchmesh/platform/engine.py#L508-L543) | 默认 `queued`，与 DBOS 入队同事务，owner 和 request ID 唯一 | 保留事务和身份约束。受理提交为 `accepted`，删除跟随队列状态变化的设想 |
-| [执行段起点](../../apps/server/src/orchmesh/platform/engine.py#L610-L659) | 除已停止外都先写 `running`，随后才恢复依赖 | 删除无条件赋值。重进入口先按原状态决定是等待、继续、只收尾还是直接返回 |
-| [Worker 结果](../../apps/runtime/task-session.mjs#L316-L360)、[Python 二次判断](../../apps/server/src/orchmesh/platform/engine.py#L995-L1040) | 两处分别解释原生结束原因，对 `blocked` 的枚举不一致 | Node 只提交一次结构化判定和原始证据。Python 校验消息、所有权、业务条件，不再维护第二张 DSH 原因表。未知值禁止默认完成 |
-| [输入确认](../../apps/server/src/orchmesh/platform/engine.py#L948-L968)、[会话持续化](../../apps/runtime/task-session.mjs#L72-L103)、[退出后封存](../../apps/server/src/orchmesh/platform/engine.py#L572-L608) | 起点落库后才允许输入，Worker 退出后再读物理日志 | 保留。Task 记录同一 Session 的 `[start_seq,end_seq)`，不能拿只读视图中合成的事件长度封存 |
-| [在线提问轮询](../../apps/server/src/orchmesh/platform/engine.py#L1080-L1114)、[回答入口](../../apps/server/src/orchmesh/main.py#L602-L659)、[工作流等待](../../apps/server/src/orchmesh/platform/engine.py#L164-L189) | 在线每 0.2 秒读答案，离线从共用 topic 收消息。答案和通知分两次提交 | 只保留一种持久等待。消费当前等待编号，答案和通知同事务。删掉按任务无条件转发旧通知和一次清空全部问题 |
-| [提问策略](../../apps/runtime/task-questions.mjs#L76-L109)、[恢复入口](../../apps/runtime/task-session.mjs#L260-L315) | 当前将原生 `pending` 计入产品超时。旧通知可能跳过继续等待的分支 | 将前台结束与产品到期分开。只在回答与当前问题匹配时继续，过期不再请求模型生成等待提示 |
-| [依赖收集](../../apps/server/src/orchmesh/platform/protocol.py#L342-L367)、[恢复](../../apps/server/src/orchmesh/platform/protocol.py#L516-L551) | `any / all` 通过工作流等待，另有 TaskWait 边。恢复时可能把多组等待合到一个模式 | 保留归属、整批校验与防环。按等待编号保留每组模式，结算时复查业务状态，不能按工作流完成直接移除依赖 |
-| [停止接口](../../apps/server/src/orchmesh/main.py#L547-L553)、[停止逻辑](../../apps/server/src/orchmesh/platform/engine.py#L1116-L1155) | 按对话选活动任务，先写 `stopped` 再取消工作流 | 改为 `POST /api/tasks/{root_task_id}/cancel`，锁定授权根任务，首次接受返回 202 和 `cancelling`。重复请求返回当前状态，已终态时原样返回 |
-| [publish 和 mark_failed](../../apps/server/src/orchmesh/platform/engine.py#L68-L174) | 已提交成功后同步失败仍可能改成失败。未识别阶段可能落入 waiting | 删除笼统的失败覆盖。先提交最终结果，A2A 同步与清理各自重试。没有具体等待条件的未知阶段不能假装在等用户 |
+| [Task 表](../../apps/server/src/orchmesh/storage.py#L202-L254)、[受理](https://github.com/ABClize/OrchMesh/blob/79919a2/apps/server/src/orchmesh/platform/engine.py#L508-L543) | 默认 `queued`，与 DBOS 入队同事务，owner 和 request ID 唯一 | 保留事务和身份约束。受理提交为 `accepted`，删除跟随队列状态变化的设想 |
+| [执行段起点](https://github.com/ABClize/OrchMesh/blob/79919a2/apps/server/src/orchmesh/platform/engine.py#L610-L659) | 除已停止外都先写 `running`，随后才恢复依赖 | 删除无条件赋值。重进入口先按原状态决定是等待、继续、只收尾还是直接返回 |
+| [Worker 结果](https://github.com/ABClize/OrchMesh/blob/79919a2/apps/runtime/task-session.mjs#L316-L360)、[Python 二次判断](https://github.com/ABClize/OrchMesh/blob/79919a2/apps/server/src/orchmesh/platform/engine.py#L995-L1040) | 两处分别解释原生结束原因，对 `blocked` 的枚举不一致 | Node 只提交一次结构化判定和原始证据。Python 校验消息、所有权、业务条件，不再维护第二张 DSH 原因表。未知值禁止默认完成 |
+| [输入确认](https://github.com/ABClize/OrchMesh/blob/79919a2/apps/server/src/orchmesh/platform/engine.py#L948-L968)、[会话持续化](https://github.com/ABClize/OrchMesh/blob/79919a2/apps/runtime/task-session.mjs#L72-L103)、[退出后封存](https://github.com/ABClize/OrchMesh/blob/79919a2/apps/server/src/orchmesh/platform/engine.py#L572-L608) | 起点落库后才允许输入，Worker 退出后再读物理日志 | 保留。Task 记录同一 Session 的 `[start_seq,end_seq)`，不能拿只读视图中合成的事件长度封存 |
+| [在线提问轮询](https://github.com/ABClize/OrchMesh/blob/79919a2/apps/server/src/orchmesh/platform/engine.py#L1080-L1114)、[回答入口](../../apps/server/src/orchmesh/main.py#L602-L659)、[工作流等待](https://github.com/ABClize/OrchMesh/blob/79919a2/apps/server/src/orchmesh/platform/engine.py#L164-L189) | 在线每 0.2 秒读答案，离线从共用 topic 收消息。答案和通知分两次提交 | 只保留一种持久等待。消费当前等待编号，答案和通知同事务。删掉按任务无条件转发旧通知和一次清空全部问题 |
+| [提问策略](https://github.com/ABClize/OrchMesh/blob/79919a2/apps/runtime/task-questions.mjs#L76-L109)、[恢复入口](https://github.com/ABClize/OrchMesh/blob/79919a2/apps/runtime/task-session.mjs#L260-L315) | 当前将原生 `pending` 计入产品超时。旧通知可能跳过继续等待的分支 | 将前台结束与产品到期分开。只在回答与当前问题匹配时继续，过期不再请求模型生成等待提示 |
+| [依赖收集](https://github.com/ABClize/OrchMesh/blob/79919a2/apps/server/src/orchmesh/platform/protocol.py#L342-L367)、[恢复](https://github.com/ABClize/OrchMesh/blob/79919a2/apps/server/src/orchmesh/platform/protocol.py#L516-L551) | `any / all` 通过工作流等待，另有 TaskWait 边。恢复时可能把多组等待合到一个模式 | 保留归属、整批校验与防环。按等待编号保留每组模式，结算时复查业务状态，不能按工作流完成直接移除依赖 |
+| [停止接口](../../apps/server/src/orchmesh/main.py#L547-L553)、[停止逻辑](https://github.com/ABClize/OrchMesh/blob/79919a2/apps/server/src/orchmesh/platform/engine.py#L1116-L1155) | 按对话选活动任务，先写 `stopped` 再取消工作流 | 改为 `POST /api/tasks/{root_task_id}/cancel`，锁定授权根任务，首次接受返回 202 和 `cancelling`。重复请求返回当前状态，已终态时原样返回 |
+| [publish 和 mark_failed](https://github.com/ABClize/OrchMesh/blob/79919a2/apps/server/src/orchmesh/platform/engine.py#L68-L174) | 已提交成功后同步失败仍可能改成失败。未识别阶段可能落入 waiting | 删除笼统的失败覆盖。先提交最终结果，A2A 同步与清理各自重试。没有具体等待条件的未知阶段不能假装在等用户 |
 | [会话快照](../../apps/server/src/orchmesh/main.py#L462-L504)、[观察面板](../../apps/server/src/orchmesh/platform/observation.py#L329-L341)、[聊天订阅](../../apps/web/src/features/chat/Chat.tsx#L94-L168) | 快照把所有活动折成 running，面板结合内存状态推断原因 | 返回原始业务状态、等待明细、进度和可执行动作。订阅覆盖四种非终态，停止中禁用新发送和答题，断开浏览器不取消 |
-| [A2A 投影](../../apps/server/src/orchmesh/platform/protocol.py#L163-L220) | `waiting` 与 `waiting_message` 都投为 INPUT_REQUIRED | 仅待用户回答投 INPUT_REQUIRED。运行、内部等待和取消中保留 WORKING。成功、失败、已取消分别投 COMPLETED、FAILED、CANCELED。提问过期建议投 FAILED 并带 `question_expired` 原因，避免承诺原任务可答。属于平台映射选择，需用锁定 SDK 回归 |
+| [A2A 投影](https://github.com/ABClize/OrchMesh/blob/79919a2/apps/server/src/orchmesh/platform/protocol.py#L163-L220) | `waiting` 与 `waiting_message` 都投为 INPUT_REQUIRED | 仅待用户回答投 INPUT_REQUIRED。运行、内部等待和取消中保留 WORKING。成功、失败、已取消分别投 COMPLETED、FAILED、CANCELED。提问过期建议投 FAILED 并带 `question_expired` 原因，避免承诺原任务可答。属于平台映射选择，需用锁定 SDK 回归 |
 
 ### 模块与事务
 
-- 业务模块只暴露受理、开始执行、登记等待、核实后继续、请求停止、确认停止、提交结果和裁决到期等操作。所有写入走同一转换函数。不要提供任意 `set_status`。删除跨模块复制的 [ACTIVE / SETTLED](../../apps/server/src/orchmesh/platform/engine.py#L45-L46) 和 [TERMINAL](../../apps/server/src/orchmesh/platform/task_workspace.py#L18)。
+- 业务模块只暴露受理、开始执行、登记等待、核实后继续、请求停止、确认停止、提交结果和裁决到期等操作。所有写入走同一转换函数。不要提供任意 `set_status`。删除跨模块复制的 [ACTIVE / SETTLED](https://github.com/ABClize/OrchMesh/blob/79919a2/apps/server/src/orchmesh/platform/engine.py#L45-L46) 和 [TERMINAL](https://github.com/ABClize/OrchMesh/blob/79919a2/apps/server/src/orchmesh/platform/task_workspace.py#L18)。
 - 存储保留 Task 身份、版本、Session 区间、业务状态、修订号、当前控制者代次和终结原因。等待记录按 `task_id + wait_id` 标识，问题关联原生调用号，答案按原等待去重。执行记录与实例绑定独立。可以给同一 owner 和对话的非终态主任务增加部分唯一索引，子任务不参与。只检查终态不足以证明下次可以写入原会话。
 - 变更时按固定顺序锁定相关对话、根任务、按 ID 排序的关联任务、等待和操作。核对 owner、原状态、控制者代次与预期修订号。长时间 I/O 在锁外执行，回来重新核对。条件冲突读取最新裁决，不无条件重试。终态、结束时间、冻结的会话范围、成果引用、关闭等待和待同步标记同事务提交。文件先独立封存，数据库只提交引用。
 - 不为旧枚举做双写或长期兼容。开发环境可用新库、新工作流版本直接验证。正式切换前停止旧版本接单，核清旧执行者和外部资源。不能用新步骤顺序重放旧 DBOS 记录。清空业务表不会终止外部命令，也不会自动重置 DBOS、A2A、Session 或文件绑定。

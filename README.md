@@ -29,6 +29,8 @@
 
 ## 🖼️ 界面预览
 
+以下为早期版本的布局示例。当前版把问题、待核实的操作和停止进度放在同一个任务详情里。
+
 **智能体协作**
 
 查看参与任务的智能体、它们之间的分工，以及每个子任务的详情。
@@ -43,21 +45,25 @@
 
 ## 🚀 快速开始
 
-需要 Linux、Python 3.12、uv、Node.js 24.22.3 或更高的 24.x 版本（推荐 24.24.0）、npm、Docker Compose 和 OpenSSH 客户端，以及模型服务的 API 地址和密钥。
+本分支使用 Pydantic AI、DBOS 和 PostgreSQL。代码在自托管的 BoxLite 虚拟机里运行。Docker 用于准备镜像和启动本地数据库。执行任务时无需 Docker 套接字、SSH 或托管沙盒账号。
+
+**已有数据请先看[升级和回退步骤](docs/development/task-runtime-v2.md)**。启动服务会自动迁移数据库。V1 对话会变为只读，创建分支可以接着使用获授权的文件，新模型从空上下文开始。
+
+准备 Linux、Python 3.12、uv、Node.js 24.x（见 [`.node-version`](.node-version)）、npm、Docker Compose、支持 OCI 导出的 Buildx 和模型服务密钥。运行文件工具与命令需要非 root 服务账号、可读写的 `/dev/kvm` 和可用的用户命名空间。只有聊天或查阅绑定的 Skill 时不会创建虚拟机。
 
 **1. 安装**
 
 ```bash
-git clone https://github.com/ABClize/OrchMesh.git
+git clone --branch research --single-branch https://github.com/ABClize/OrchMesh.git
 cd OrchMesh
 make setup
 ```
 
-`make setup` 会安装依赖、启动数据库、构建代码执行环境，并生成 `.env`。
+`make setup` 会安装锁定依赖、生成私有 `.env`、启动本地 PostgreSQL 并构建沙盒镜像。要用外部 PostgreSQL，请先从 [`.env.example`](.env.example) 创建 `.env` 并填写 `ORCHMESH_DATABASE_URL`。
 
 **2. 配置模型和账号**
 
-打开项目根目录的 `.env`，填写：
+打开项目根目录的 `.env`，填入自己的管理员账号和模型配置。
 
 ```dotenv
 ORCHMESH_BOOTSTRAP_ADMIN_EMAIL=you@example.com
@@ -77,11 +83,11 @@ make run
 
 打开 [http://127.0.0.1:8000](http://127.0.0.1:8000)，使用刚才配置的管理员账号登录。
 
-可以先上传一份 Markdown 文档，试着问：
+可以上传一份 Markdown 文档，试试下面的请求。
 
 > 阅读这份文档，整理出要点，保存成一份 Markdown 摘要供我下载。
 
-也可以让助手帮你创建智能体：
+接着在同一对话里让助手修改摘要，检查上一轮的文件是否能继续用。也可以试试创建智能体。
 
 > 帮我创建一个文档校对助手，检查错别字和语句不通顺的地方，尽量保留原来的表达。
 
@@ -95,7 +101,13 @@ make run
 
 在聊天输入框中输入 `/` 选择技能。在侧栏 MCP 页面添加服务地址，测试连接后，为主助手启用，或绑定给指定智能体。
 
-Streamable HTTP 连接默认加载全部工具。工具较多时，可在「编辑」中选择「按需加载」。助手会先看到目录，需要时再获取工具参数。「测试连接」仍显示完整工具列表。
+Streamable HTTP 和 SSE 连接都默认加载全部工具。工具较多时，在「编辑」中选择「按需加载」。平台仍会读取获授权的清单，模型先搜索，随后只接收匹配工具的定义。小型服务多出的一轮搜索可能增加总用量，见[真实模型对照](docs/development/task-runtime-v2.md)。内网 MCP 服务需要管理员明确允许其来源。
+
+**继续工作和处理故障**
+
+同一对话的新任务可以继续使用最近成功保存的 `/workspace` 文件。子任务各有工作区，只有明确领取的成果能带回来。正式交付的下载文件独立保存。长时间等待会释放虚拟机，临时进程不会随文件恢复。
+
+如果操作发出后丢失了回执，先检查外部系统的实际记录，再处理“待核实”提示。确认已知悉只代表接受结果未知。停止针对原任务及其创建的子任务，收到停止请求后还要等待环境退出。
 
 **查看任务进展**
 
@@ -107,13 +119,13 @@ Streamable HTTP 连接默认加载全部工具。工具较多时，可在「编�
 
 **添加用户**
 
-平台不开放自助注册。为朋友或同事创建账号：
+平台不开放自助注册。可用管理命令为同事创建账号。
 
 ```bash
 uv run --directory apps/server orchmesh create-user friend@example.com
 ```
 
-OrchMesh 适合个人或少量可信用户共同使用。执行环境可以运行代码和访问网络，请只向可信用户开放。
+OrchMesh 面向个人或小型可信团队，按单机单服务进程部署。虚拟机默认断网。管理员可按域名放行依赖源。网页和 MCP 由平台独立请求。绑定给已发布智能体的 MCP 连接会供其调用者使用，请按最小权限配置。
 
 ## 🛠️ 开发
 
@@ -121,8 +133,14 @@ OrchMesh 适合个人或少量可信用户共同使用。执行环境可以运�
 make dev      # 启动前后端开发服务
 make check    # 检查代码风格、类型和 API 定义
 make test     # 构建并运行测试
+make test-platform-recovery  # 临时数据库、事务、协作与故障恢复
+make test-sandbox             # 本机 KVM、退出证明与跨任务文件
+make test-restore             # 离线备份还原与新虚拟机续用文件
+make benchmark-history        # 52 轮模拟对话的 DBOS 存储量
 ```
 
 开发模式访问 [http://127.0.0.1:5173](http://127.0.0.1:5173)。修改 API 后，运行 `./scripts/generate-api.sh` 更新前端类型。
 
 按 Ctrl+C 停止应用。数据库独立运行，需要时用 `docker compose stop db` 停止。
+
+开发前请阅读[当前架构](docs/architecture/agent-platform-v2.md)、[术语表](GLOSSARY.md)和[运行与验收记录](docs/development/task-runtime-v2.md)。真实模型、联网和浏览器验收单独记录。

@@ -146,13 +146,13 @@ flowchart TB
 
 | 核查点 | 主要源码 |
 | --- | --- |
-| 容器、只读挂载、SSH 用户、输入复制 | [sandbox.py](../../apps/server/src/orchmesh/platform/sandbox.py)、[sandbox.Dockerfile](../../deploy/sandbox.Dockerfile) |
-| 任务工具配置、版本冻结、执行阶段 | [catalog.py](../../apps/server/src/orchmesh/platform/catalog.py)、[engine.py](../../apps/server/src/orchmesh/platform/engine.py)、[task-worker.mjs](../../apps/runtime/task-worker.mjs) |
-| 远端文件与命令能力、文件策略 | [task-remote.mjs](../../apps/runtime/task-remote.mjs) |
+| 容器、只读挂载、SSH 用户、输入复制 | [sandbox.py](https://github.com/ABClize/OrchMesh/blob/7058ea4/apps/server/src/orchmesh/platform/sandbox.py)、[sandbox.Dockerfile](../../deploy/sandbox.Dockerfile) |
+| 任务工具配置、版本冻结、执行阶段 | [catalog.py](../../apps/server/src/orchmesh/platform/catalog.py)、[engine.py](https://github.com/ABClize/OrchMesh/blob/7058ea4/apps/server/src/orchmesh/platform/engine.py)、[task-worker.mjs](https://github.com/ABClize/OrchMesh/blob/7058ea4/apps/runtime/task-worker.mjs) |
+| 远端文件与命令能力、文件策略 | [task-remote.mjs](https://github.com/ABClize/OrchMesh/blob/7058ea4/apps/runtime/task-remote.mjs) |
 | Skill 快照和解包 | [skills.py](../../apps/server/src/orchmesh/platform/skills.py) |
 | 输入、成果与安全导出 | [inputs.py](../../apps/server/src/orchmesh/platform/inputs.py)、[artifacts.py](../../apps/server/src/orchmesh/platform/artifacts.py)、[workspace_access.py](../../apps/server/src/orchmesh/workspace_access.py)、[workspace.py](../../apps/server/src/orchmesh/workspace.py) |
-| Session 与工具大结果 | [sessions.py](../../apps/server/src/orchmesh/platform/sessions.py)、[task-output.mjs](../../apps/runtime/task-output.mjs) |
-| MCP 归属与装配 | [mcp.py](../../apps/server/src/orchmesh/platform/mcp.py)、[task-mcp.mjs](../../apps/runtime/task-mcp.mjs) |
-| 终态回收与保留条件 | [task_workspace.py](../../apps/server/src/orchmesh/platform/task_workspace.py) |
+| Session 与工具大结果 | [sessions.py](https://github.com/ABClize/OrchMesh/blob/7058ea4/apps/server/src/orchmesh/platform/sessions.py)、[task-output.mjs](https://github.com/ABClize/OrchMesh/blob/7058ea4/apps/runtime/task-output.mjs) |
+| MCP 归属与装配 | [mcp.py](../../apps/server/src/orchmesh/platform/mcp.py)、[task-mcp.mjs](https://github.com/ABClize/OrchMesh/blob/7058ea4/apps/runtime/task-mcp.mjs) |
+| 终态回收与保留条件 | [task_workspace.py](https://github.com/ABClize/OrchMesh/blob/7058ea4/apps/server/src/orchmesh/platform/task_workspace.py) |
 
 文件沙盒、审批缺失时拒绝提权、命令环境传递另核对了锁定安装的官方 `dsh-sandbox-local`、`dsh-sandbox`、`dsh-tool-bash`、`dsh-bash-local` 与 `dsh-subprocess-ssh` 实现。本文为源码梳理，并补充了上述指定 Skill 脚本的运行验收；这些证据不等同于对所有外部 MCP 服务或所有 Skill 脚本完成了权限测试。

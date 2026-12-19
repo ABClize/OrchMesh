@@ -171,10 +171,10 @@ RETURNING workspace_head;
 | --- | --- |
 | [Task](../../apps/server/src/orchmesh/storage.py#L202-L238) 已有执行开关、状态、Session 区间和修订号 | 保留 `sandbox` 的授权含义。用 `cancelling` 关闭派发，按等待记录判断继续条件，增加 `controller_epoch`、文件基线与本次保存点引用、同步进度。业务修订号不能代替控制权 |
 | [Conversation](../../apps/server/src/orchmesh/storage.py#L37-L55) 已绑定 Session | 增加 `workspace_head`。版本清单包含 owner、来源任务、基线、摘要和位置。文件内容保存在受控持久存储。首版可用不可变清单，无需新建对象存储集群 |
-| [沙盒清理](../../apps/server/src/orchmesh/platform/task_workspace.py#L46-L106)依赖终态和清理时间 | 增加一张按实例代次记录的绑定表，持久保存创建号、完整 Cube ID、节点、挂载、凭据引用、目标、观察和回收证据。创建结果不明也保留。停止和定时核对走同一实现 |
-| [Worker 请求](../../apps/runtime/task-worker.mjs#L70-L88)已有调用号 | 将六个工作区工具接到受控入口。在现有回执设计中补调用摘要、执行者、实例代次、未决阶段、结果或受控引用。不要复制完整 DSH 日志 |
-| [stop](../../apps/server/src/orchmesh/platform/engine.py#L1116-L1155)先把业务写成已停止 | 先持久化意图，核实执行退出后再转终态。统一 [受理检查](../../apps/server/src/orchmesh/platform/engine.py#L289-L329)、工具、回答与子任务入口的检查条件 |
-| [publish 和 mark_failed](../../apps/server/src/orchmesh/platform/engine.py#L68-L174)把同步错误带回执行失败路径 | 拆开提交结果、[A2A 同步](../../apps/server/src/orchmesh/platform/protocol.py#L163-L220)和回收。提交后按任务修订号补同步。核实旧投影不会覆盖新终态。等待核实不能统一映射为要求用户回答 |
+| [沙盒清理](https://github.com/ABClize/OrchMesh/blob/79919a2/apps/server/src/orchmesh/platform/task_workspace.py#L46-L106)依赖终态和清理时间 | 增加一张按实例代次记录的绑定表，持久保存创建号、完整 Cube ID、节点、挂载、凭据引用、目标、观察和回收证据。创建结果不明也保留。停止和定时核对走同一实现 |
+| [Worker 请求](https://github.com/ABClize/OrchMesh/blob/79919a2/apps/runtime/task-worker.mjs#L70-L88)已有调用号 | 将六个工作区工具接到受控入口。在现有回执设计中补调用摘要、执行者、实例代次、未决阶段、结果或受控引用。不要复制完整 DSH 日志 |
+| [stop](https://github.com/ABClize/OrchMesh/blob/79919a2/apps/server/src/orchmesh/platform/engine.py#L1116-L1155)先把业务写成已停止 | 先持久化意图，核实执行退出后再转终态。统一 [受理检查](https://github.com/ABClize/OrchMesh/blob/79919a2/apps/server/src/orchmesh/platform/engine.py#L289-L329)、工具、回答与子任务入口的检查条件 |
+| [publish 和 mark_failed](https://github.com/ABClize/OrchMesh/blob/79919a2/apps/server/src/orchmesh/platform/engine.py#L68-L174)把同步错误带回执行失败路径 | 拆开提交结果、[A2A 同步](https://github.com/ABClize/OrchMesh/blob/79919a2/apps/server/src/orchmesh/platform/protocol.py#L163-L220)和回收。提交后按任务修订号补同步。核实旧投影不会覆盖新终态。等待核实不能统一映射为要求用户回答 |
 | [回答后另发通知](../../apps/server/src/orchmesh/main.py#L602-L659) | 通过 [DBOSClient.send_in_transaction](https://github.com/dbos-inc/dbos-transact-py/blob/61426cb95bcd749dd18137b4eb483d02b9975d7d/dbos/_client.py#L655-L684)在同库事务中写答案和通知。验证在线与离线两种回答后再精简轮询 |
 
 **实施顺序**　先让现有执行链通过终态不可逆、取消重启、答案通知及提交重放的回归，再试验真实 Cube 的工作副本、保存点和故障回收。按新工作流版本切换，先排空或安全结束旧任务，避免新顺序误重放旧记录。单机恢复通过前不承诺跨机高可用。

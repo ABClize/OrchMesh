@@ -33,7 +33,7 @@ flowchart TB
   R -->|获准的工作区操作| B["本 Task 的 Cube"]
 ```
 
-图中回到受理入口会创建或复用一个独立子任务。回到同一工作流只发生在当前工作可以继续时。模型如何思考、调用几轮工具、何时返回都交给 Pydantic AI。保留小型业务工作流，移除目前[整段 Worker 包在一个步骤里](../../apps/server/src/orchmesh/platform/engine.py#L56-L69)的结构。无需另写 Agent 循环、运行队列或扫描消息重放的服务。
+图中回到受理入口会创建或复用一个独立子任务。回到同一工作流只发生在当前工作可以继续时。模型如何思考、调用几轮工具、何时返回都交给 Pydantic AI。保留小型业务工作流，移除目前[整段 Worker 包在一个步骤里](https://github.com/ABClize/OrchMesh/blob/79919a2/apps/server/src/orchmesh/platform/engine.py#L56-L69)的结构。无需另写 Agent 循环、运行队列或扫描消息重放的服务。
 
 建议在现有业务模型里明确以下约束。名字只表示数据含义，实际字段以迁移设计为准。
 
@@ -52,7 +52,7 @@ flowchart TB
 **启动时只注册固定的执行程序。** 原型用一个 `orchmesh_published`、固定工具函数、固定 ID 的 `DynamicToolset`、`ResolveModelId`、`DBOSDurability`、`AskUser` 和 `ToolSearch`。生产中内部创建助手若有私有工具，可单独注册一个受限入口。发布者只能组合已准入的能力。新提示词、知识、Skill 修订、已支持的 MCP 绑定走发布接口。新增有特权的 Python 工具、模型协议或工作流步骤顺序变更走代码部署。
 
 1. **草稿和试运行。** 沿用[冻结定义](../../apps/server/src/orchmesh/platform/catalog.py#L80-L101)及[发布检查](../../apps/server/src/orchmesh/platform/catalog.py#L298-L330)。确认发布时重新核对试运行的内容，包括知识、Skill 和 MCP 绑定修订。相同内容产出不可变版本，只切换目录指针。共享定义不携带个人记忆、历史和密钥。
-2. **受理。** 沿用[现有任务锁和请求去重](../../apps/server/src/orchmesh/platform/engine.py#L254-L298)，同一主对话只允许一个活动根任务。持久化版本 ID、平台提示词版本、工具及资源引用、模型配置、当前会话边界、输入材料授权。主任务取对话模型，子任务继承父任务快照，[这一点与发布版本分开](../../apps/server/src/orchmesh/platform/engine.py#L452-L468)。[任务与入队同一事务](../../apps/server/src/orchmesh/platform/engine.py#L497-L543)，工作流 ID 用 Task ID。
+2. **受理。** 沿用[现有任务锁和请求去重](https://github.com/ABClize/OrchMesh/blob/79919a2/apps/server/src/orchmesh/platform/engine.py#L254-L298)，同一主对话只允许一个活动根任务。持久化版本 ID、平台提示词版本、工具及资源引用、模型配置、当前会话边界、输入材料授权。主任务取对话模型，子任务继承父任务快照，[这一点与发布版本分开](https://github.com/ABClize/OrchMesh/blob/79919a2/apps/server/src/orchmesh/platform/engine.py#L452-L468)。[任务与入队同一事务](https://github.com/ABClize/OrchMesh/blob/79919a2/apps/server/src/orchmesh/platform/engine.py#L497-L543)，工作流 ID 用 Task ID。
 3. **运行与重放。** [原型代码](../../.scratch/cube-sdk-execution/probes/pa_catalog.py#L88-L153)用步骤载入快照，每次 `run` 显式传指令、依赖和模型字符串。相同的输入应重建同一模型配置。`ResolveModelId` 在 `DBOSDurability` 前，禁止在解析器里重新查最新配置或做外部 I/O。构造时提供默认模型或[能提供模型的能力](https://github.com/pydantic/pydantic-ai/blob/v2.82.0/pydantic_ai_slim/pydantic_ai/durable_exec/_base.py#L3336-L3357)。模型实例跨步骤有[注册约束](https://github.com/pydantic/pydantic-ai/blob/v2.82.0/pydantic_ai_slim/pydantic_ai/durable_exec/dbos/_durability.py#L160-L173)。凭据只传引用，在受控请求层使用，禁止将明文密钥写入工作流、历史或模型参数。
 4. **执行权限。** `PrepareTools` 控制模型看见什么。真实派发入口还要检查用户、任务状态、执行代次、版本授权、资源是否撤销。旧版本可以继续使用原规则，已撤销的权限立即失效。模型提出越权请求也必须拒绝。平台自己的查阅 Skill、保存草稿、试运行和确认发布仍按现有权限区分。
 
@@ -107,10 +107,10 @@ Harness 的 [SubAgents 和动态创建](https://github.com/pydantic/pydantic-ai/
 
 1. **发现。** [现有目录](../../apps/server/src/orchmesh/platform/catalog.py#L61-L78)来自已发布定义，只向允许访问的用户返回公开摘要。建议加入可校验的版本标识。查询结果由 DBOS 步骤保存，恢复中复用原选择。模型可多次发现、并发分工、等待其他分支或自己完成，无须把协作顺序写死。
 2. **委派。** 通过[内部受理函数](internal-collaboration-and-sandbox-20261218.md)直接创建子任务。建议在新委派首次受理时锁定协作者的已发布版本。发现后到受理前版本发生变化则要求重新发现。已存在的委派先按工作键找原任务，即使广场已升级也沿用原版本。此规则为建议，原型测了已受理后重新发布。
-3. **复用。** 在同一所有人和根任务下约束 `work_key` 唯一。对照目标、任务要求、输入版本及授权材料摘要。相同请求返回原 ID，取进度、等待或复用结果。键相同但工作不同返回冲突。失败后明确发起重试并记录来源。不同键的语义重复需要靠祖先及同级工作的可见摘要辅助判断。现有[去重](../../apps/server/src/orchmesh/platform/protocol.py#L375-L464)主要比对目标和任务文本。
-4. **材料。** 子任务拿新会话、独立工作区和明确授予的输入。现有[输入枚举](../../apps/server/src/orchmesh/platform/engine.py#L432-L451)按对话取候选文件，子任务受理应进一步限定到委派清单。只把结果摘要和可核权的 artifact ID 交还主任务，按需导入主工作区。主任务下一轮能继续用，其他协作者不能据此获得整段聊天或作者的 MCP 密钥。
-5. **等待。** 所属关系决定谁负责收尾，等待关系决定谁可以继续。沿用[锁定根任务并拒绝环路](../../apps/server/src/orchmesh/platform/protocol.py#L225-L311)。`any` 有一项结束即可继续，`all` 等全部结算。登记、读状态、清理边各用幂等步骤。中间由工作流调用 [wait_first_async](https://github.com/dbos-inc/dbos-transact-py/blob/3.8.0/dbos/_dbos.py#L2321-L2355) 或读取工作流结果，禁止把整段等待包进普通步骤。唤醒后核实业务终态，失败及取消也要收集。若工作流已终止但业务仍在收尾，改等收尾完成的通知。全部必要依赖及仍归自己管理的子任务结算后，父级才能提交成功。
-6. **停止。** 在根任务上串行化新委派与停止请求。根据业务归属列出仍在途的 Task ID，批量取消并确认，不能顺着跨分支等待关系误杀。DBOS [事务入队](https://github.com/dbos-inc/dbos-transact-py/blob/3.8.0/dbos/_client.py#L722-L741)在上述两种实验路径中都没有原工作流父级。其[级联取消](https://github.com/dbos-inc/dbos-transact-py/blob/3.8.0/dbos/_sys_db.py#L2103-L2118)只能沿 DBOS 自己记录的父子关系走。现有[逐项停止](../../apps/server/src/orchmesh/platform/engine.py#L1116-L1155)应保留这一原则。单独停止子任务的实验只验证隔离性，产品入口仍遵循原根任务停止规则。
+3. **复用。** 在同一所有人和根任务下约束 `work_key` 唯一。对照目标、任务要求、输入版本及授权材料摘要。相同请求返回原 ID，取进度、等待或复用结果。键相同但工作不同返回冲突。失败后明确发起重试并记录来源。不同键的语义重复需要靠祖先及同级工作的可见摘要辅助判断。现有[去重](https://github.com/ABClize/OrchMesh/blob/79919a2/apps/server/src/orchmesh/platform/protocol.py#L375-L464)主要比对目标和任务文本。
+4. **材料。** 子任务拿新会话、独立工作区和明确授予的输入。现有[输入枚举](https://github.com/ABClize/OrchMesh/blob/79919a2/apps/server/src/orchmesh/platform/engine.py#L432-L451)按对话取候选文件，子任务受理应进一步限定到委派清单。只把结果摘要和可核权的 artifact ID 交还主任务，按需导入主工作区。主任务下一轮能继续用，其他协作者不能据此获得整段聊天或作者的 MCP 密钥。
+5. **等待。** 所属关系决定谁负责收尾，等待关系决定谁可以继续。沿用[锁定根任务并拒绝环路](https://github.com/ABClize/OrchMesh/blob/79919a2/apps/server/src/orchmesh/platform/protocol.py#L225-L311)。`any` 有一项结束即可继续，`all` 等全部结算。登记、读状态、清理边各用幂等步骤。中间由工作流调用 [wait_first_async](https://github.com/dbos-inc/dbos-transact-py/blob/3.8.0/dbos/_dbos.py#L2321-L2355) 或读取工作流结果，禁止把整段等待包进普通步骤。唤醒后核实业务终态，失败及取消也要收集。若工作流已终止但业务仍在收尾，改等收尾完成的通知。全部必要依赖及仍归自己管理的子任务结算后，父级才能提交成功。
+6. **停止。** 在根任务上串行化新委派与停止请求。根据业务归属列出仍在途的 Task ID，批量取消并确认，不能顺着跨分支等待关系误杀。DBOS [事务入队](https://github.com/dbos-inc/dbos-transact-py/blob/3.8.0/dbos/_client.py#L722-L741)在上述两种实验路径中都没有原工作流父级。其[级联取消](https://github.com/dbos-inc/dbos-transact-py/blob/3.8.0/dbos/_sys_db.py#L2103-L2118)只能沿 DBOS 自己记录的父子关系走。现有[逐项停止](https://github.com/ABClize/OrchMesh/blob/79919a2/apps/server/src/orchmesh/platform/engine.py#L1116-L1155)应保留这一原则。单独停止子任务的实验只验证隔离性，产品入口仍遵循原根任务停止规则。
 
 同一 Task 先用顺序工具模式，子任务各自排队执行。[协作工具样例](../../.scratch/cube-sdk-execution/probes/pa_catalog.py#L155-L227)把真实外部 I/O 放进步骤，等待放在工作流上下文。上线还需检验并发容量，尤其多个父级等待时子任务能否拿到执行位置。工具成功、DBOS 工作流正常返回与产品 Task 成功三个结果要分别检查。
 
@@ -136,8 +136,8 @@ Harness 的 [SubAgents 和动态创建](https://github.com/pydantic/pydantic-ai/
 
 | 范围 | 建议 |
 | --- | --- |
-| 原生执行 | 用 Python Agent、DBOS 和延迟提问替换 [Node 进程与工具通信](../../apps/server/src/orchmesh/platform/engine.py#L895-L962)、进程内问题等待和 DSH 续跑。保留业务受理、权限、状态转换及交付规则 |
-| 历史和交付 | 重写 [Session 查询](../../apps/server/src/orchmesh/platform/sessions.py#L20-L44)、[历史分支](../../apps/server/src/orchmesh/platform/session_forks.py)、[消息投影](../../apps/server/src/orchmesh/dsh/events.py)、[成果解析](../../apps/server/src/orchmesh/platform/artifacts.py#L14-L35)。新库可从空会话开始。旧数据若需保留，可只读归档，在线服务不再需要 DSH 解析器 |
+| 原生执行 | 用 Python Agent、DBOS 和延迟提问替换 [Node 进程与工具通信](https://github.com/ABClize/OrchMesh/blob/79919a2/apps/server/src/orchmesh/platform/engine.py#L895-L962)、进程内问题等待和 DSH 续跑。保留业务受理、权限、状态转换及交付规则 |
+| 历史和交付 | 重写 [Session 查询](https://github.com/ABClize/OrchMesh/blob/79919a2/apps/server/src/orchmesh/platform/sessions.py#L20-L44)、[历史分支](../../apps/server/src/orchmesh/platform/session_forks.py)、[消息投影](https://github.com/ABClize/OrchMesh/blob/79919a2/apps/server/src/orchmesh/dsh/events.py)、[成果解析](../../apps/server/src/orchmesh/platform/artifacts.py#L14-L35)。新库可从空会话开始。旧数据若需保留，可只读归档，在线服务不再需要 DSH 解析器 |
 | 工具接入 | 补齐[模型探测](../../apps/server/src/orchmesh/model_settings.py#L13)、[初始化校验](../../apps/server/src/orchmesh/bootstrap.py#L8)、[Skill 导入和检查](../../apps/server/src/orchmesh/platform/skills.py#L90-L132)、[MCP 探测](../../apps/server/src/orchmesh/platform/mcp.py#L98-L106)及授权。只读已绑定 Skill 不开 Cube |
 | 沙盒 | 依照[六个工具及重构计划](../development/cubesandbox-refactor-plan.md#L5-L11)，工作区读写和执行都接入同一台按需 Cube，平台保存工作区版本和成果。迁移时移除旧执行链内的 SSH、Helper、bwrap 和 Docker 执行回退。禁止接入宿主 Shell |
 | 保留 | FastAPI、PostgreSQL、DBOS、平台任务与文件授权、现有界面协议。移除 DSH 不影响前端构建仍使用 Node |

@@ -25,7 +25,7 @@ Modal 另有一项优势。它的原生 SDK 可以[只给 `/workspace` 做快照
 
 ## 首次验证 E2B 时怎样接入
 
-1. **聊天和读 Skill 不申请实例。** 用 [`Skills(workspace=LocalWorkspaceBackend(...))`][skills] 单独读取已授权的冻结版本，目录由平台保证只读，不向模型开放本地命令工具。纯聊天、只读 Skill 和独立远端 MCP 路径不挂沙盒，也不沿用旧实例引用。[持久化运行启动时会先取得工作区][ensure]，即使模型没选工具也可能开机。如何等到第一次获准调用执行工具再分配，仍需结合业务验证。[当前启动逻辑](../../apps/server/src/orchmesh/platform/engine.py#L688-L719)有 Skill 即可能分配。
+1. **聊天和读 Skill 不申请实例。** 用 [`Skills(workspace=LocalWorkspaceBackend(...))`][skills] 单独读取已授权的冻结版本，目录由平台保证只读，不向模型开放本地命令工具。纯聊天、只读 Skill 和独立远端 MCP 路径不挂沙盒，也不沿用旧实例引用。[持久化运行启动时会先取得工作区][ensure]，即使模型没选工具也可能开机。如何等到第一次获准调用执行工具再分配，仍需结合业务验证。[当前启动逻辑](https://github.com/ABClize/OrchMesh/blob/2c05332/apps/server/src/orchmesh/platform/engine.py#L688-L719)有 Skill 即可能分配。
 2. **执行时只开六项。** [FileSystem][files] 选 `read_file`、`write_file`、`edit_file`、`find_files`、`grep`，[Shell][shell] 只选 `run_command`。准备含可写 `/workspace`、`rg`、`/bin/bash`、`/bin/sh`、`setsid` 的模板。[文件服务以 root 运行][limits]，把 Skill 复制进去改权限不能保证只读。服务密钥留在平台侧。
 3. **从创建时就断网。** 设 `allow_internet_access=False` 与 `network_options={"allow_public_traffic": False}`。后者使匿名预览返回 403，和 [SDK 控制通道鉴权][envd] 分开。模板运行时 envd ≥ 0.12.0 时再加 `expose_localhost_ports=False`。[项目默认值可能随创建时间不同][private]，[接入旧实例不会改写原规则][config]。
 4. **需要特定来源时单独授权。** 同一网络配置显式带 `deny_out=["0.0.0.0/0"]` 和 `allow_out=[批准的域名]`。[服务端校验][deny]要求配置域名时显式拒绝其余出站流量。[域名过滤][out]限 HTTP 80 和 TLS 443，无法限定 URL 路径。加域名后默认额外放通到 8.8.8.8 的全部流量。可设 `dns_servers=[]` 并在可信模板预配解析，或配置专用解析器并验证。验收看实际请求能否读到响应。

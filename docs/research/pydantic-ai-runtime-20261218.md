@@ -17,7 +17,7 @@
 | [两个并行子工作流](../../.scratch/cube-sdk-execution/probes/pydantic_handoff.py#L146-L171) | 甲完成，乙登记问题等待地区。确认甲为 SUCCESS、乙和父级为 PENDING 且提问步骤已提交，再强制终止整个测试 Worker 进程 |
 | [同版本接管](../../.scratch/cube-sdk-execution/probes/pydantic_handoff.py#L174-L227) | 新进程通过官方 `resolve_external_event` 送入答案。乙拿到一次有效回答，父级拿到两份结果并汇总。甲完成和乙提问各发生一次 |
 | 跨任务历史 | 三份会话分别保存。新工作流重新用 `PostgresConversationStore` 加载主对话，模型看见原始汇总请求、旧答复和新追问，未混入子任务的工具历史 |
-| [额外接入 30 个 MCP 工具](../../scripts/acceptance/mcp-catalog.mjs) | 乙使用 Streamable HTTP。模型初始可见 `ask_user_question` 和 `search_tools`，搜索 shipment 后增加 `lookup_shipment`。提问前调用一次，重启后模型仍能读到相同的随机回执。测试服务器全程只收到一次工具调用。此用例单独用 Node 启动已有模拟服务 |
+| [额外接入 30 个 MCP 工具](https://github.com/ABClize/OrchMesh/blob/79919a2/scripts/acceptance/mcp-catalog.mjs) | 乙使用 Streamable HTTP。模型初始可见 `ask_user_question` 和 `search_tools`，搜索 shipment 后增加 `lookup_shipment`。提问前调用一次，重启后模型仍能读到相同的随机回执。测试服务器全程只收到一次工具调用。此用例单独用 Node 启动已有模拟服务 |
 
 这验证了工具定义按需展示。DBOS 仍记录了首次 `get_tools`。未验证延迟建连、真实模型选用工具的准确率或成本。回执在崩溃前已写入步骤记录，外部调用生效后尚未落库的窗口仍需独立处理。原型用固定父子拓扑、同一个预注册 Agent 和不同输入，未实现模型动态选人、跨分支依赖、A2A 受理或用户鉴权。
 
@@ -30,7 +30,7 @@
 | 提问与回答 | Harness AskUser 或延迟工具结果 | 原生超时后会把超时结果交给模型继续。为满足 [expired 终态](../architecture/task-state-machine.md#L57-L76)，优先验证 `answerer=None` 保存问题、工作流在外层等待、只在有效答复时继续。原型只测了及时回答 |
 | MCP、Skill 和长上下文 | [ToolSearch](https://pydantic.dev/docs/ai/capabilities/tool-search/)、[Skills](https://pydantic.dev/docs/ai/harness/skills/)、[Compaction](https://pydantic.dev/docs/ai/harness/compaction/) | 可让 Skills 读取平台冻结的资料，纯查阅不分配 Cube。Skill 权限、SSE、真实模型与压缩行为尚未对照 |
 | 文件与命令 | 用 [WorkspaceBackend 扩展点](https://pydantic.dev/docs/ai/core-concepts/workspace-custom/) 或注册自定义工具，对接 Cube Python SDK | 保持既定六个工具与按任务隔离策略。禁用宿主执行回退。需重验 [Cube 文件和命令语义](dsh-six-tools-cube-sdk-20261218.md)以及写权限交接 |
-| 进度、交付、协议 | 平台继续管理业务状态，按事件转换给现有前端，A2A 继续管理协议 | 移除 [Worker 进程通信](../../apps/server/src/orchmesh/platform/engine.py#L895-L962)前须替换历史读取、分支、模型探测、[Skill](../../apps/server/src/orchmesh/platform/skills.py#L90-L102) 和 [MCP 探测](../../apps/server/src/orchmesh/platform/mcp.py#L98-L106)。取消仍需核实外部命令退出 |
+| 进度、交付、协议 | 平台继续管理业务状态，按事件转换给现有前端，A2A 继续管理协议 | 移除 [Worker 进程通信](https://github.com/ABClize/OrchMesh/blob/79919a2/apps/server/src/orchmesh/platform/engine.py#L895-L962)前须替换历史读取、分支、模型探测、[Skill](../../apps/server/src/orchmesh/platform/skills.py#L90-L102) 和 [MCP 探测](../../apps/server/src/orchmesh/platform/mcp.py#L98-L106)。取消仍需核实外部命令退出 |
 
 ## 切换前的三个判断条件
 

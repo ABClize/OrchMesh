@@ -13,12 +13,12 @@
 [当前接口](../../apps/server/src/orchmesh/main.py#L602-L659)先离开答案写入事务，再调用 `DBOS.send_async`。[实验](../../.scratch/cube-sdk-execution/probes/om_collaboration_edges.py#L58-L122)在发送处注入一次连接异常。
 
 - 其他使用者提交返回 404，没有答案。本人提交遇到故障返回 500，数据库已有答案，等待的工作流仍为 PENDING。
-- 改答案重发得到 409。同一答案重发返回 200，原等待者收到消息。这是一次可恢复的不一致。现有[超时发布逻辑](../../apps/server/src/orchmesh/platform/engine.py#L75-L97)也会复查答案，不能断言已永久丢失。
+- 改答案重发得到 409。同一答案重发返回 200，原等待者收到消息。这是一次可恢复的不一致。现有[超时发布逻辑](https://github.com/ABClize/OrchMesh/blob/2c05332/apps/server/src/orchmesh/platform/engine.py#L75-L97)也会复查答案，不能断言已永久丢失。
 - 在另一个工作流里，用同一事务写答案和 [DBOS 3.3.0 的 send_in_transaction](https://github.com/dbos-inc/dbos-transact-py/blob/61426cb95bcd749dd18137b4eb483d02b9975d7d/dbos/_client.py#L655-L684)。先回滚，再用同一去重键提交另一条标记。数据库无回滚答案，接收者只收到提交标记。正例验证的是事务接口，尚未接回正式路由。
 
 ### 旧等待误删新等待，循环直到收尾才发现
 
-[实验](../../.scratch/cube-sdk-execution/probes/om_collaboration_edges.py#L125-L169)暂停在旧 `collect` 已读取结果、尚未清理时。真实的[等待登记](../../apps/server/src/orchmesh/platform/protocol.py#L299-L311)与[清理](../../apps/server/src/orchmesh/platform/protocol.py#L342-L367)都按等待者和目标识别。
+[实验](../../.scratch/cube-sdk-execution/probes/om_collaboration_edges.py#L125-L169)暂停在旧 `collect` 已读取结果、尚未清理时。真实的[等待登记](https://github.com/ABClize/OrchMesh/blob/2c05332/apps/server/src/orchmesh/platform/protocol.py#L299-L311)与[清理](https://github.com/ABClize/OrchMesh/blob/2c05332/apps/server/src/orchmesh/platform/protocol.py#L342-L367)都按等待者和目标识别。
 
 | 顺序 | 预期活跃记录 | 实际观察 |
 | --- | --- | --- |
@@ -32,13 +32,13 @@
 
 ### 业务提交成功后，展示同步失败
 
-[真实 execute_task](../../apps/server/src/orchmesh/platform/engine.py#L132-L172)依次调用运行、发布、资源回收与协议投影。实验只替换模型运行结果、工作区回收和投影端点。第一次投影从另一个数据库会话读到 `completed`，随后主动抛错。异常处理将它改成了 `failed`，第二次投影从库中读到了失败。
+[真实 execute_task](https://github.com/ABClize/OrchMesh/blob/2c05332/apps/server/src/orchmesh/platform/engine.py#L132-L172)依次调用运行、发布、资源回收与协议投影。实验只替换模型运行结果、工作区回收和投影端点。第一次投影从另一个数据库会话读到 `completed`，随后主动抛错。异常处理将它改成了 `failed`，第二次投影从库中读到了失败。
 
 [这项断言](../../.scratch/cube-sdk-execution/probes/om_collaboration_edges.py#L172-L213)说明故障发生在业务提交之后。将来即使删除 A2A，文件归档、通知或缓存更新也不能覆盖终态。新增正向回归应要求业务仍成功、成果只发布一次、仅同步可重试。
 
 ### 业务已显示停止，工作流仍在等待
 
-[现行停止函数](../../apps/server/src/orchmesh/platform/engine.py#L1116-L1155)先写停止，再逐个通知 DBOS。实验在发出取消调用之前观察到 `Task=stopped`、`DBOS=PENDING`。随后放行真实取消，工作流变为 CANCELLED。[同一实验](../../.scratch/cube-sdk-execution/probes/om_collaboration_edges.py#L214-L240)尝试只允许仍运行且修订未变的任务提交，更新了零行。该条件更新是对照，尚未进入正式发布函数。
+[现行停止函数](https://github.com/ABClize/OrchMesh/blob/2c05332/apps/server/src/orchmesh/platform/engine.py#L1116-L1155)先写停止，再逐个通知 DBOS。实验在发出取消调用之前观察到 `Task=stopped`、`DBOS=PENDING`。随后放行真实取消，工作流变为 CANCELLED。[同一实验](../../.scratch/cube-sdk-execution/probes/om_collaboration_edges.py#L214-L240)尝试只允许仍运行且修订未变的任务提交，更新了零行。该条件更新是对照，尚未进入正式发布函数。
 
 这里的工作流在等待消息。实验没有启动真实命令，也没有证明一个正在运行的远端进程会随 DBOS 取消退出。
 
@@ -51,7 +51,7 @@
 3. [队列对照](../../.scratch/cube-sdk-execution/probes/pa_wait_batches.py#L257-L311)给共用队列设置一个并发名额。连续十次观察期间约 1.2 秒，主任务始终为 PENDING，库存始终为 ENQUEUED。工作进程直接退出后，测试驱动强停再启动原临时 PostgreSQL。新进程沿用执行器身份和应用版本，解除队列上限。
 4. 库存提交成功与通知在同一事务完成。恢复后第一批仍为「价格失败、库存处理中」，第二批为「价格失败、库存成功」。主任务一次交回三个结果，结论明确缺失价格。记录到两次模型决策，分别为初次请求和材料齐备后的续跑。没有额外重复初次请求。
 
-这里的重启与解除上限同时发生。单凭时间观测无法推断无限期阻塞。[队列中的 PENDING 筛选](https://github.com/dbos-inc/dbos-transact-py/blob/3.9.0/dbos/_sys_db.py#L5970-L5980)及[扣减并发预算的逻辑](https://github.com/dbos-inc/dbos-transact-py/blob/3.9.0/dbos/_sys_db.py#L6328-L6370)解释了依赖关系。项目[当前队列](../../apps/server/src/orchmesh/platform/engine.py#L207-L223)没有设置这个上限，实验是在防止今后的限流改动引入饥饿。
+这里的重启与解除上限同时发生。单凭时间观测无法推断无限期阻塞。[队列中的 PENDING 筛选](https://github.com/dbos-inc/dbos-transact-py/blob/3.9.0/dbos/_sys_db.py#L5970-L5980)及[扣减并发预算的逻辑](https://github.com/dbos-inc/dbos-transact-py/blob/3.9.0/dbos/_sys_db.py#L6328-L6370)解释了依赖关系。项目[当前队列](https://github.com/ABClize/OrchMesh/blob/2c05332/apps/server/src/orchmesh/platform/engine.py#L207-L223)没有设置这个上限，实验是在防止今后的限流改动引入饥饿。
 
 ## 3. 源码与验证边界
 
