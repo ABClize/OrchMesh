@@ -5,6 +5,7 @@ from contextlib import aclosing
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+import pytest
 from conftest import authenticated
 from pydantic_ai.messages import (
     ModelRequest,
@@ -123,3 +124,29 @@ async def test_only_successful_publication_reveals_downloads(monkeypatch):
     task.outcome = "succeeded"
     assert "@artifacts/id/report" in str(await transcript.display(None, task))
     assert data["files"][0]["path"] == "@artifacts/id/report"
+
+
+async def test_fetch_only_task_suffix_using_authorized_store_windows(monkeypatch):
+    task = task_row(uuid.uuid4(), "chat")
+    task.inputs.start_after_entry = "499"
+    task.started_at = task.created_at
+    log = [SimpleNamespace(id=str(i), parent_id=str(i - 1)) for i in range(524)]
+    limits = []
+
+    async def fetch(session_id, *, scope, limit=None):
+        assert scope == str(task.owner_id)
+        assert session_id == task.session_id
+        limits.append(limit)
+        return log[-limit:] if limit else log
+
+    store = SimpleNamespace(load_entries=fetch)
+    monkeypatch.setattr(transcript, "store", AsyncMock(return_value=store))
+    session = SimpleNamespace(
+        get_bind=lambda: SimpleNamespace(dialect=SimpleNamespace(name="postgresql"))
+    )
+    assert await transcript.entries(session, task) == log[500:]
+    assert all(limit and limit <= 64 for limit in limits)
+    assert len(limits) <= 3
+    task.inputs.start_after_entry = "unknown"
+    with pytest.raises(ValueError):
+        await transcript.entries(session, task)

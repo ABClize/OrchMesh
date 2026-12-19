@@ -164,17 +164,25 @@ async def entries(session, task: Task):
         or session.get_bind().dialect.name != "postgresql"
     ):
         return []
-    rows = await (await store(session)).load_entries(
-        task.session_id, scope=str(task.owner_id)
-    )
-    if not rows:
-        return []
-    if start := task.inputs.start_after_entry:
-        offset = next((i for i, e in enumerate(rows) if e.id == start), None)
-        if offset is None:
+    log = await store(session)
+    prefix = task.inputs.start_after_entry
+    # Fork histories share linked entries. Ask the official scoped store for
+    # the tail first so N tasks in a chat don't decode all N prefixes again.
+    limit = 16 if prefix else None
+    while True:
+        rows = await log.load_entries(
+            task.session_id, scope=str(task.owner_id), limit=limit
+        )
+        if not rows or not prefix or not limit:
+            return rows or []
+        if rows[0].parent_id == prefix:
+            return rows
+        offset = next((i for i, entry in enumerate(rows) if entry.id == prefix), None)
+        if offset is not None:
+            return rows[offset + 1 :]
+        if len(rows) < limit or rows[0].parent_id is None:
             raise ValueError("History has no validated path to the parent entry")
-        rows = rows[offset + 1 :]
-    return rows
+        limit *= 2
 
 
 async def display(session, task: Task, live=None) -> list[dict]:

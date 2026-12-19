@@ -10,7 +10,7 @@ from pydantic_ai.exceptions import RunTimedOut
 
 from ..logging import failure
 from ..models import http_client
-from . import agent, history, lifecycle, remote_tools
+from . import agent, history, lifecycle, remote_tools, transcript
 from .coordination import Claim, NoLongerActive, authorized, claim, locked_task
 from .dispatch import QUEUE, VERSION
 from .pauses import pause
@@ -42,14 +42,12 @@ async def read_turn(token: Claim, resuming: bool):
         conversation = await history.load(session, task, resuming=resuming)
         size = 0
         if task.inputs.start_after_entry:
-            entries = await (await history.store(session)).load_entries(
-                task.session_id, scope=str(task.owner_id)
-            )
-            size = next(
-                i + 1
-                for i, e in enumerate(entries or [])
-                if e.id == task.inputs.start_after_entry
-            )
+            # The branch contains exactly the inherited prefix at first admission.
+            size = len(conversation.messages)
+            if resuming:
+                size -= len(await transcript.entries(session, task))
+                if size < 0:
+                    raise ValueError("Invalid history prefix")
         connections = await remote_tools.profiles(session, current().settings, task)
     catalog, failed = await remote_tools.discover(connections, current().settings)
     if failed:

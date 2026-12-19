@@ -97,8 +97,9 @@ export function Chat({
       update(data) {
         setConnectionError(false);
         const value = JSON.parse(data);
-        if (value.type === "snapshot") {
-          useChat.getState().snapshot(value);
+        if (value.type === "snapshot" || value.type === "task") {
+          if (value.type === "snapshot") useChat.getState().snapshot(value);
+          else useChat.getState().updateTask(value);
           if (value.status !== "running") {
             void query.invalidateQueries({ queryKey: ["workspace"] });
             void query.invalidateQueries({ queryKey: ["conversations"] });

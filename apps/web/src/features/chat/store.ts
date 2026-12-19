@@ -41,6 +41,7 @@ export type Snapshot = {
 type State = Snapshot & {
   reset: () => void;
   snapshot: (snapshot: Snapshot) => void;
+  updateTask: (frame: Snapshot & { replace_from: number }) => void;
 };
 const empty: Snapshot = {
   messages: [],
@@ -57,6 +58,29 @@ export const useChat = create<State>((set) => ({
   ...empty,
   reset: () => set(empty),
   snapshot: (value) => set({ ...empty, ...value }),
+  updateTask: ({ replace_from: start, ...frame }) =>
+    set((previous) => {
+      const id = frame.run_id;
+      if (
+        !id ||
+        previous.run_id !== id ||
+        !Number.isInteger(start) ||
+        start < 0 ||
+        previous.messages[start]?.task_id !== id ||
+        previous.messages[start - 1]?.task_id === id ||
+        frame.cursor !== start + frame.messages.length ||
+        !frame.messages.length ||
+        frame.messages.some((message) => message.task_id !== id)
+      ) {
+        // fetch-event-source reconnects to obtain a full snapshot.
+        throw new Error("无法确认对话更新的起点。");
+      }
+      return {
+        ...empty,
+        ...frame,
+        messages: [...previous.messages.slice(0, start), ...frame.messages],
+      };
+    }),
 }));
 
 // The server projects saved and live Pydantic AI messages to the same Pi envelope.

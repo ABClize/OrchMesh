@@ -212,3 +212,41 @@ test("legacy history and assistant groups with mixed origins get no misleading T
   expect(mixed).toHaveLength(1);
   expect(mixed[0].metadata?.custom?.orchmeshTaskId).toBeUndefined();
 });
+
+test("a task frame replaces only this run, preserving previous tasks across reconnect", () => {
+  const prefix: PiMessage = { role: "user", task_id: "past", content: "saved" };
+  const initial = {
+    messages: [prefix, { role: "user", task_id: "current", content: "new" }],
+    cursor: 2,
+    run_id: "current",
+    status: "running",
+  };
+  const chat = useChat.getState();
+  chat.snapshot(initial);
+  const frame = {
+    ...initial,
+    messages: [
+      initial.messages[1],
+      { role: "assistant", task_id: "current", content: "result" },
+    ],
+    cursor: 3,
+    status: "succeeded",
+    replace_from: 1,
+  };
+  chat.updateTask(frame);
+  chat.updateTask(frame);
+  expect(useChat.getState().messages[0]).toBe(prefix);
+  expect(useChat.getState().messages).toEqual([prefix, ...frame.messages]);
+  for (const invalid of [
+    { run_id: "other" },
+    { replace_from: 0 },
+    { replace_from: 2 },
+    { cursor: 6 },
+    { messages: [prefix, prefix] },
+  ]) {
+    expect(() => chat.updateTask({ ...frame, ...invalid })).toThrow();
+  }
+  expect(useChat.getState().messages).toEqual([prefix, ...frame.messages]);
+  chat.snapshot(initial);
+  expect(useChat.getState().messages).toHaveLength(2);
+});

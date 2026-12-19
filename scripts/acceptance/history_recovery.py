@@ -1,5 +1,6 @@
 """Fork at a past turn and stop during a question, using only authenticated HTTP."""
 
+import json
 import secrets
 import tempfile
 from pathlib import Path
@@ -52,7 +53,35 @@ def scenario(app):
     app.wait(cid, tid, "waiting")
     q = app.get(path)["pending_questions"][0]
     assert q["questions"][0]["callId"] == "question"
-    assert app(f"{path}/stop", task_id=tid)["status"] == "cancelling"
+
+    # A new SSE reader always gets a full snapshot. Later frames replace only
+    # the active task, including the terminal transition after cancellation.
+    def next_frame(lines):
+        return next(
+            json.loads(line.removeprefix("data: "))
+            for line in lines
+            if line.startswith("data: ")
+        )
+
+    with app.client.stream("GET", f"{path}/events") as response:
+        response.raise_for_status()
+        frames = response.iter_lines()
+        snapshot = next_frame(frames)
+        assert snapshot["type"] == "snapshot" and snapshot["run_id"] == tid
+        assert snapshot["messages"][:4] == original["messages"]
+        assert app(f"{path}/stop", task_id=tid)["status"] == "cancelling"
+        for _ in range(20):
+            frame = next_frame(frames)
+            assert frame["type"] == "task" and frame["replace_from"] == 4, frame["type"]
+            assert frame["run_id"] == tid and all(
+                m["task_id"] == tid for m in frame["messages"]
+            )
+            assert frame["cursor"] == 4 + len(frame["messages"])
+            if frame["status"] == "cancelled":
+                break
+        else:
+            raise AssertionError("SSE never closed")
+        assert not frame["pending_questions"]
     app.wait(cid, tid, "cancelled")
     _, new = app.start("fresh_after_cancel", "5", cid)
     assert app(f"{path}/stop", task_id=tid)["status"] == "cancelled"

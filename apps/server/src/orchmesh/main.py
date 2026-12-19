@@ -441,11 +441,13 @@ def create_app(settings: Settings | None = None, containers=None) -> FastAPI:
             value.reasoning = effort
         return read(value)
 
-    async def snapshot_for(conversation):
+    async def snapshot_for(
+        conversation, *, run_id: str | None = None, replace_from: int = 0
+    ):
         from .platform.transcript import display
         from .platform.views import open_actions, questions
 
-        messages = deepcopy(conversation.legacy_messages)
+        messages = [] if run_id else deepcopy(conversation.legacy_messages)
         for message in messages:
             message.pop("task_id", None)
         async with db.sessions() as session:
@@ -457,6 +459,8 @@ def create_app(settings: Settings | None = None, containers=None) -> FastAPI:
                 )
                 .order_by(Task.created_at, Task.id)
             )
+            if run_id:
+                query = query.where(Task.root_id == run_id)
             tasks = list(await session.scalars(query.where(Task.parent_id.is_(None))))
             last = tasks[-1] if tasks else None
             pending = []
@@ -484,7 +488,7 @@ def create_app(settings: Settings | None = None, containers=None) -> FastAPI:
                 )
         return {
             "messages": messages,
-            "cursor": len(messages),
+            "cursor": replace_from + len(messages),
             "status": ("running" if last.status in ACTIVE else last.status)
             if last
             else "idle",
@@ -578,15 +582,35 @@ def create_app(settings: Settings | None = None, containers=None) -> FastAPI:
         user: Annotated[User, Depends(auth.current_user)],
     ) -> AsyncIterable[ServerSentEvent]:
         conversation = await owned(conversation_id, user)
+        state = await snapshot_for(conversation)
+        yield ServerSentEvent(event="update", data={"type": "snapshot", **state})
+        run_id = state["run_id"]
+        if not run_id or state["status"] != "running":
+            return
+        # A run can only change its own suffix. A reconnect always starts with
+        # a full snapshot. Never send an unanchored delta or retain a DB session.
+        start = next(
+            i for i, m in enumerate(state["messages"]) if m.get("task_id") == run_id
+        )
+        state["messages"] = state["messages"][start:]
         while not await request.is_disconnected():
+            await asyncio.sleep(0.3 if not state["pending_questions"] else 1)
             if not await auth.valid_token(token):
                 yield ServerSentEvent(event="unauthorized", data={})
                 return
-            state = await snapshot_for(conversation)
-            yield ServerSentEvent(event="update", data={"type": "snapshot", **state})
-            if state["status"] != "running":
+            current = await snapshot_for(
+                conversation, run_id=run_id, replace_from=start
+            )
+            if current["run_id"] != run_id:
                 return
-            await asyncio.sleep(0.3)
+            if current != state:
+                yield ServerSentEvent(
+                    event="update",
+                    data={"type": "task", "replace_from": start, **current},
+                )
+                state = current
+            if current["status"] != "running":
+                return
 
     @app.api_route(
         "/api/{path:path}",
