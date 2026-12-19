@@ -109,6 +109,8 @@ def task_row(
                 "mcps": mcps or [],
                 "platform_prompt": "Use tools safely.",
                 "run_timeout": 60,
+                "task_request_limit": 50,
+                "max_tasks_per_root": 32,
             },
         ),
     )

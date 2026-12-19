@@ -257,6 +257,7 @@ async def effective_prompt(session, task):
     for i in reversed(range(len(root.messages))):
         m = root.messages[i]
         if isinstance(m, ModelRequest):
+            start = (m.metadata or {}).get("orchmesh_history_from", 0)
             return {
                 "captured_at": utc(m.timestamp or task.created_at).isoformat(),
                 "task_id": task.id,
@@ -266,9 +267,10 @@ async def effective_prompt(session, task):
                 "input": {
                     "system": m.instructions,
                     "messages": project(
-                        root.messages[: i + 1], publication="succeeded"
+                        root.messages[start : i + 1], publication="succeeded"
                     ),
                     "tools": (m.metadata or {}).get("orchmesh_tools", []),
+                    "omitted_messages": start,
                 },
             }
     return None

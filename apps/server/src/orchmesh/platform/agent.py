@@ -1,7 +1,7 @@
 """One Pydantic AI agent, bound to immutable application data for each turn."""
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from fastapi import HTTPException
 from jsonschema import Draft202012Validator
@@ -26,6 +26,7 @@ from ..storage import Conversation, Memory, Preference, Task
 from . import remote_tools, tools, transcript, web_tools, workspace_tools
 from .authoring import agent_author
 from .catalog import published_agent_catalog
+from .context import fit_history
 from .coordination import Claim
 from .operations import identity
 from .pauses import Action
@@ -213,10 +214,22 @@ class InspectRequest(AbstractCapability[Turn]):
         if ctx.messages and isinstance(ctx.messages[-1], ModelRequest):
             last = ctx.messages[-1]
             params = request_context.model_request_parameters
+            tools_for_request = list(params.declared_function_tools)
+            start = fit_history(
+                ctx.deps.model,
+                request_context.messages,
+                tools_for_request,
+                ctx.deps.offset,
+            )
             last.metadata = {
                 **(last.metadata or {}),
-                "orchmesh_tools": [d.name for d in params.declared_function_tools],
+                "orchmesh_tools": [d.name for d in tools_for_request],
+                **({"orchmesh_history_from": start} if start else {}),
             }
+            if start:
+                return replace(
+                    request_context, messages=request_context.messages[start:]
+                )
         return request_context
 
     async def after_model_request(self, ctx, *, request_context, response):

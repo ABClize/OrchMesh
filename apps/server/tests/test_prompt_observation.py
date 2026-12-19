@@ -24,10 +24,12 @@ from orchmesh.storage import Memory, Preference, Task
 async def test_tool_names_do_not_change_model_input_or_reveal_credentials():
     req = ModelRequest.user_text_prompt("text", instructions="instruction")
     req.metadata = {"other": "value"}
-    ctx = SimpleNamespace(messages=[req])
-    spec = SimpleNamespace(name="lookup", secret="private")
+    ctx = SimpleNamespace(messages=[req], deps=SimpleNamespace(model={}, offset=0))
+    spec = SimpleNamespace(
+        name="lookup", description=None, parameters_json_schema={}, secret="private"
+    )
     params = SimpleNamespace(declared_function_tools=[spec])
-    value = SimpleNamespace(model_request_parameters=params)
+    value = SimpleNamespace(model_request_parameters=params, messages=[req])
     assert await InspectRequest().before_model_request(ctx, value) is value
     assert req.metadata == {"other": "value", "orchmesh_tools": ["lookup"]}
     assert req.instructions == "instruction" and req.parts[0].content == "text"
@@ -150,3 +152,35 @@ async def test_fetch_only_task_suffix_using_authorized_store_windows(monkeypatch
     task.inputs.start_after_entry = "unknown"
     with pytest.raises(ValueError):
         await transcript.entries(session, task)
+
+
+def test_request_window_keeps_whole_turns_and_never_drops_current_tools():
+    from pydantic_ai.messages import ToolCallPart
+
+    from orchmesh.platform.context import InputTooLarge, fit_history
+
+    schema = {"context_window": 4096, "max_output_tokens": 1024}
+    old = [
+        ModelRequest.user_text_prompt("very old " * 2500),
+        ModelResponse([TextPart("old")]),
+    ]
+    pair = [
+        ModelRequest.user_text_prompt("verify"),
+        ModelResponse([ToolCallPart("read", {"path": "f"}, "id")]),
+        ModelRequest(parts=[ToolReturnPart("read", "ok", "id")]),
+        ModelResponse([TextPart("done")]),
+    ]
+    recent = [ModelRequest.user_text_prompt("next", instructions="follow instructions")]
+    history = old + pair + recent
+    assert fit_history(schema, history, [], 6) == 2
+    assert fit_history(schema, history[2:], [], 4) == 0
+    pair[2].parts[0].content = "large output " * 2500
+    assert fit_history(schema, history, [], 6) == 6
+    with pytest.raises(InputTooLarge):
+        fit_history(schema, history, [], 2)
+    huge = SimpleNamespace(
+        name="remote", description="many words " * 3000, parameters_json_schema={}
+    )
+    with pytest.raises(InputTooLarge):
+        fit_history(schema, recent, [huge], 0)
+    assert len(history) == 7 and history[0].parts[0].content.startswith("very old")

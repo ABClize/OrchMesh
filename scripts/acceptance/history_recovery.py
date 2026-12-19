@@ -10,6 +10,8 @@ from postgres import connect, database
 
 
 def respond(user, results, body):
+    if "WINDOW_" in user:
+        return {"content": "limited prefix"}
     if "fresh_after_cancel" in user:
         assert "interrupt" not in user
         return {"content": "clean"}
@@ -115,6 +117,36 @@ def request_budget(app, model):
     print("PASS per-task model request limit resets only across tasks")
 
 
+def context_limit(app, model):
+    cid = None
+    for index in range(5):
+        text = f"WINDOW_{index} " + ("a brief history. " * 1000)
+        cid, tid = app.start(text, "context-" + str(index), cid)
+        app.wait(cid, tid)
+    sent = [
+        item["content"]
+        for item in model.requests[-1]["messages"]
+        if item["role"] == "user"
+    ]
+    assert 1 <= len(sent) < 5 and sent[-1].startswith("WINDOW_4")
+    messages = app.get(f"conversations/{cid}")["messages"]
+    assert len(messages) == 10 and messages[0]["content"][0]["text"].startswith(
+        "WINDOW_0"
+    )
+    prompt = app.get(f"tasks/{tid}/effective-prompt")["snapshot"]["input"]
+    shown = [
+        item["content"][0]["text"]
+        for item in prompt["messages"]
+        if item["role"] == "user"
+    ]
+    assert shown == sent and prompt["omitted_messages"] == 2 * (5 - len(sent))
+    count = len(model.requests)
+    _, too_big = app.start("WINDOW_TOO_LARGE " + "字" * 30000, "overflow", cid)
+    item = app.wait(cid, too_big, "failed")
+    assert "上下文窗口" in item["error"] and len(model.requests) == count
+    print("PASS request and inspector agree, full transcript retained")
+
+
 if __name__ == "__main__":
     with (
         database() as pg,
@@ -129,8 +161,23 @@ if __name__ == "__main__":
                 model,
                 secrets.token_urlsafe(20),
                 dsn,
-                overrides={"ORCHMESH_TASK_REQUEST_LIMIT": "1"},
+                overrides={
+                    "ORCHMESH_TASK_REQUEST_LIMIT": "1",
+                    "ORCHMESH_MODELS": json.dumps(
+                        [
+                            {
+                                "id": "local-model",
+                                "key": "default",
+                                "name": "Local",
+                                "api_key": "local-only",
+                                "base_url": f"http://127.0.0.1:{model.server_port}/v1",
+                                "context_window": 16384,
+                            }
+                        ]
+                    ),
+                },
             ) as app,
         ):
             scenario(app)
             request_budget(app, model)
+            context_limit(app, model)

@@ -11,6 +11,7 @@ from pydantic_ai.exceptions import RunTimedOut, UsageLimitExceeded
 from ..logging import failure
 from ..models import http_client
 from . import agent, history, lifecycle, remote_tools, transcript
+from .context import InputTooLarge
 from .coordination import Claim, NoLongerActive, authorized, claim, locked_task
 from .dispatch import QUEUE, VERSION
 from .pauses import pause
@@ -140,6 +141,10 @@ async def run_agent_turn(token: Claim, answers: dict | None) -> RunResult:
             return RunResult(result.conversation, result.output)
         except NoLongerActive:
             return RunResult()
+        except InputTooLarge:
+            return RunResult(
+                error="本任务内容超过模型上下文窗口，请减少输入、工具或单次读取内容，或选择更大窗口的模型。"
+            )
         except UsageLimitExceeded:
             return RunResult(
                 error="本任务已达到模型调用次数上限，请缩小任务范围后重试。"
