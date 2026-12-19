@@ -94,7 +94,7 @@ def scenario(data, pg, url, effects, release, marker, *, sse=False):
         remote = "mcp__journal__shipment_receipt"
         if not seen:
             assert remote not in names and "search_tools" in names, sorted(names)
-            return call("search", "search_tools", queries=["shipment_receipt"])
+            return call("search", "search_tools", queries=["签收凭证"])
         if "ship" not in seen:
             assert remote in names, sorted(names)
             return call("ship", remote, order="hold" if user == "repeat" else user)

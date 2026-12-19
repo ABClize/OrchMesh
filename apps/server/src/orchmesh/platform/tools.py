@@ -175,12 +175,12 @@ def definitions(
             {
                 "name": "list_mcp_servers",
                 "description": (
-                    "List the user's MCP connections and binding IDs. No credentials. "
-                    "Selected connections are shared by callers of the published agent."
-                    " orchmesh_enabled controls only the main assistant; any listed "
-                    "connection may be bound to another agent."
+                    "For agent authoring, list owned MCP binding IDs and up to five "
+                    "probed tools per connection. Narrow by query. Use search_tools "
+                    "to find deferred tools. Publishing shares selected connections. "
+                    "orchmesh_enabled controls only the main assistant."
                 ),
-                "parameters": {},
+                "parameters": {"query": {"type": "string", "maxLength": 256}},
             }
         )
         tools.extend(

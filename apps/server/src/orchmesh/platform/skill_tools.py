@@ -242,5 +242,32 @@ async def manage(session, task, name, args):
     if name == "list_mcp_servers":
         from .mcp import agent_mcp_choices
 
-        return {"mcps": await agent_mcp_choices(session, task.owner_id)}
+        # Keep an authoring lookup from putting an entire deferred catalog back
+        # into the model context. The connection editor retains the full probe.
+        choices = await agent_mcp_choices(session, task.owner_id)
+        terms = args.get("query", "").casefold().split()
+        selected = []
+        for choice in choices:
+            matches = [
+                t
+                for t in choice["tools"]
+                if all(
+                    term in (t["name"] + " " + t["description"]).casefold()
+                    for term in terms
+                )
+            ]
+            if terms and not matches and not all(t in choice["name"] for t in terms):
+                continue
+            selected.append(
+                {
+                    **choice,
+                    "tool_count": len(choice["tools"]),
+                    "has_more": len(matches) > 5,
+                    "tools": [
+                        {"name": t["name"], "description": t["description"][:240]}
+                        for t in matches[:5]
+                    ],
+                }
+            )
+        return {"mcps": selected}
     raise ValueError("Unknown authoring tool")

@@ -265,8 +265,34 @@ async def test_authoring_can_list_bind_and_preserve_shared_mcp_connections(
         tid = await manager.admit(owner, cid, "Create an MCP agent", "author-mcp")
         async with app.state.db.sessions() as session:
             task = await session.get(Task, tid)
+        from orchmesh.storage import McpServer
+
+        async with manager.db.sessions.begin() as session:
+            row = await session.get(McpServer, connection["id"])
+            row.last_probe = {
+                "ok": True,
+                "tools": [
+                    {"name": f"mcp__research__tool_{i}", "description": "a" * 1000}
+                    for i in range(99)
+                ]
+                + [{"name": "mcp__research__proof", "description": "订单签收凭证"}],
+            }
         available = await execute_tool(
             manager, task, "list_mcp_servers", {}, "list-mcps"
+        )
+        view = available["mcps"][0]
+        assert view["tool_count"] == 100 and view["has_more"]
+        assert 0 < len(view["tools"]) <= 5 and len(json.dumps(view)) < 2500
+        found = await execute_tool(
+            manager, task, "list_mcp_servers", {"query": "签收"}, "search-mcps"
+        )
+        result = found["mcps"][0]
+        assert result["tools"] == [
+            {"name": "mcp__research__proof", "description": "订单签收凭证"}
+        ]
+        assert (
+            not result["has_more"]
+            and len((await client.get("/api/mcp")).json()[0]["probe"]["tools"]) == 100
         )
         assert available["mcps"][0]["id"] == connection["id"]
         assert "private-author-key" not in json.dumps(available)

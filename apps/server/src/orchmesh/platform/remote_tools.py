@@ -4,11 +4,14 @@ import asyncio
 import hashlib
 import json
 import re
+from collections.abc import Sequence
 
 import httpx2
 from fastmcp.client.transports import SSETransport, StreamableHttpTransport
-from pydantic_ai import CallDeferred, ModelRetry
+from pydantic_ai import CallDeferred, ModelRetry, RunContext
+from pydantic_ai.capabilities import keywords_search
 from pydantic_ai.mcp import MCPToolset
+from pydantic_ai.tools import ToolDefinition
 from pydantic_core import to_jsonable_python
 
 from ..storage import AgentDefinition, AgentVersion, McpServer
@@ -18,6 +21,27 @@ from .mcp import decrypt
 from .operations import intent, record
 from .outbound import Destination
 from .tool_errors import PlatformToolError
+
+
+def search_catalog(
+    ctx: RunContext, queries: Sequence[str], tools: Sequence[ToolDefinition]
+) -> list[str]:
+    """Keep PA's word ranking. Han phrases need not have spaces around them."""
+    ranked = keywords_search(ctx, queries, tools)
+    phrases = set(re.findall(r"[\u3400-\u9fff]{2,}", " ".join(queries)))
+    specific = {
+        tool.name
+        for tool in tools
+        if any(phrase in (tool.description or "") for phrase in phrases)
+    }
+    # Fold in substring matches without reordering equal results or exposing
+    # anything outside the deferred tools supplied by Pydantic AI.
+    extra = specific.difference(ranked)
+    ranked.extend(t.name for t in tools if t.name in extra)
+    return sorted(
+        ranked,
+        key=lambda name: (name in ctx.discovered_tool_names, name not in specific),
+    )
 
 
 def _connection(config, settings):

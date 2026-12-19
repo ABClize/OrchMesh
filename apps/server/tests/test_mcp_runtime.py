@@ -274,3 +274,24 @@ async def test_local_endpoint_is_unreachable_without_server_trust(app):
         )
         assert not probe.json()["ok"]
         assert not requests and not effects
+
+
+def test_search_matches_chinese_phrases_inside_descriptions_and_keeps_latin_tokens():
+    from types import SimpleNamespace
+
+    from pydantic_ai.tools import ToolDefinition
+
+    from orchmesh.platform.remote_tools import search_catalog
+
+    ctx = SimpleNamespace(discovered_tool_names=set())
+    weather = ToolDefinition(name="mcp__store__weather", description="查询地区天气。")
+    receipt = ToolDefinition(
+        name="mcp__store__proof", description="查询订单物流签收凭证。"
+    )
+    tools = [weather, receipt]
+    assert search_catalog(ctx, ["签收凭证"], tools) == [receipt.name]
+    assert search_catalog(ctx, ["store", "物流"], tools) == [receipt.name, weather.name]
+    assert search_catalog(ctx, ["weather"], tools) == [weather.name]
+    assert search_catalog(ctx, ["wea"], tools) == []
+    ctx.discovered_tool_names.add(receipt.name)
+    assert search_catalog(ctx, ["store", "物流"], tools) == [weather.name, receipt.name]

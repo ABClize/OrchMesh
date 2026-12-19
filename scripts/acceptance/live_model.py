@@ -35,8 +35,8 @@ def run(app, profile, mode, effects, marker):
             f"conversations/{cid}/reasoning", json={"reasoning": "off"}
         ).raise_for_status()
     prompt = (
-        "[OrchMesh 验收] 请使用 journal 服务查询订单 OM-701 的签收凭证。"
-        "工具关键词 shipment_receipt。按需搜索并实际调用一次，不要使用网页。"
+        "[OrchMesh 验收] 帮我从已连接的物流系统里查一下订单 OM-701 的签收凭证。"
+        "请实际查询一次，不要使用网页。"
         "只回答工具返回的完整凭证字符串。"
     )
     start = time.monotonic()
@@ -104,6 +104,9 @@ def main():
                 f"mcp/{dest}",
                 json={"name": "journal", "url": url, "tool_loading": "on-demand"},
             ).raise_for_status()
+            # Keep the same probe information available in both editors. The
+            # request itself names neither the server nor the tool to discover.
+            assert app(f"mcp/{dest}/probe", id=dest)["ok"]
             demand = run(app, profile, "on-demand", effects, marker)
             if eager[0] and demand[0]:
                 assert demand[0] < eager[0]

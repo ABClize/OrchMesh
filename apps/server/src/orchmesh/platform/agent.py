@@ -268,7 +268,11 @@ def build():
             ),
             AskUser(answerer=None),
             ToolSearch(
-                strategy="keywords",
+                strategy=remote_tools.search_catalog,
+                tool_description=(
+                    "Find authorized MCP tools by purpose before calling them. "
+                    "Try English keywords and short phrases in the user's language."
+                ),
                 tools=lambda ctx, t: any(
                     spec["name"] == t.name and spec.get("deferred")
                     for spec in ctx.deps.catalog
