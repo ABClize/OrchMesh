@@ -1,12 +1,12 @@
 """The only execution path. DBOS owns replay, scheduling, notification and waiting."""
 
 import asyncio
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from typing import Any
 
 from dbos import DBOS, AsyncSQLAlchemyDatasource, DBOSClient
-from pydantic_ai import DeferredToolRequests
-from sqlalchemy.exc import SQLAlchemyError
+from pydantic_ai import Conversation, DeferredToolRequests
+from pydantic_ai.exceptions import RunTimedOut
 
 from ..logging import failure
 from ..models import http_client
@@ -84,9 +84,11 @@ async def read_pause(tid: str, pid: str):
     return await lifecycle.advance(ds.sql_session(), current(), tid, pid)
 
 
-async def record_failure(token: Claim, message: str):
-    return await lifecycle.finish(
-        ds.sql_session(), current(), token, "failed", {"error": message}
+async def record_failure(
+    tid: str, message: str, token: Claim | None = None, pid: str | None = None
+):
+    return await lifecycle.fail_boundary(
+        ds.sql_session(), current(), tid, message, token, pid
     )
 
 
@@ -115,40 +117,92 @@ async def seal(tid: str, token: Claim | None, *, save: bool = False) -> dict:
         backoff = min(60, backoff * 2)
 
 
-async def one_turn(token: Claim, answers: dict | None, state: dict) -> str | None:
-    service = current()
+@dataclass(frozen=True)
+class RunResult:
+    conversation: Conversation | None = None
+    output: str | DeferredToolRequests | None = None
+    error: str | None = None
+
+
+@DBOS.workflow()
+async def run_agent_turn(token: Claim, answers: dict | None) -> RunResult:
+    """Isolate a timed model run from replay of the long-lived parent.
+
+    Pydantic AI recovers the original run deadline. Once a turn has finished,
+    DBOS must return that result rather than re-enter an expired run to replay
+    earlier steps on the way to a user answer.
+    """
+    app = current()
     tid = token.task_id
-    async with service.model_slots:
-        service.live[tid] = []
+    async with app.model_slots:
+        app.live[tid] = []
         try:
-            try:
-                turn, conversation = await read_turn(token, answers is not None)
-                result = await agent.run(runtime, turn, conversation, answers)
-            except (NoLongerActive, SQLAlchemyError):
-                raise
-            except Exception as exc:
-                failure("agent.turn", exc, task_id=tid)
-                await seal(tid, token)
-                return await mark_failure(
-                    token, "智能体执行失败，请检查模型和工具状态。"
-                )
-            state = {**state, **(await seal(tid, token, save=True))}
-            if state.get("workspace_error"):
-                return await mark_failure(
-                    token, "无法保存工作区。请检查容量或沙盒状态，原有快照未覆盖。"
-                )
-            return await publish(token, result.conversation, result.output, state)
+            turn, conversation = await read_turn(token, answers is not None)
+            result = await agent.run(runtime, turn, conversation, answers)
+            return RunResult(result.conversation, result.output)
+        except NoLongerActive:
+            return RunResult()
+        except Exception as exc:
+            failure("agent.turn", exc, task_id=tid)
+            return RunResult(
+                error="智能体本轮执行超时。"
+                if isinstance(exc, RunTimedOut)
+                else "智能体执行失败，请检查模型和工具状态。"
+            )
         finally:
-            service.live.pop(tid, None)
+            app.live.pop(tid, None)
+
+
+async def one_turn(token: Claim, answers: dict | None, state: dict) -> str | None:
+    tid = token.task_id
+    try:
+        result = await run_agent_turn(token, answers)
+    except Exception as exc:
+        failure("task.run", exc, task_id=tid)
+        result = RunResult(error="执行中断，未能取得本轮结果。")
+    if result.error:
+        await seal(tid, token)
+        return await mark_failure(tid, result.error, token)
+    if result.conversation is None or result.output is None:
+        raise NoLongerActive
+
+    # Limit capacity for model runs. A provider that is slow to confirm
+    # VM exit must not monopolize a slot needed by unrelated agents.
+    state = {**state, **(await seal(tid, token, save=True))}
+    if state.get("workspace_error"):
+        return await mark_failure(
+            tid, "无法保存工作区。请检查容量或沙盒状态，原有快照未覆盖。", token
+        )
+    try:
+        return await publish(token, result.conversation, result.output, state)
+    except NoLongerActive:
+        raise
+    except Exception as exc:
+        failure("task.publish", exc, task_id=tid)
+        return await mark_failure(tid, "结果保存失败，未发布本轮输出。", token)
 
 
 @DBOS.workflow()
 async def execute_task(tid: str):
     try:
-        token = await begin(tid)
+        try:
+            token = await begin(tid)
+        except NoLongerActive:
+            raise
+        except Exception as exc:
+            failure("task.start", exc, task_id=tid)
+            await mark_failure(tid, "任务启动失败，请核对历史会话是否完整。")
+            return
         pid = await one_turn(token, None, {})
         while pid:
-            decision = await resume(tid, pid)
+            try:
+                decision = await resume(tid, pid)
+            except NoLongerActive:
+                raise
+            except Exception as exc:
+                failure("task.continue", exc, task_id=tid)
+                pid = await mark_failure(tid, "无法恢复这轮等待，任务已中止。", pid=pid)
+                continue
             if decision is None:
                 break
             if decision.token:
@@ -169,7 +223,7 @@ async def execute_task(tid: str):
 
 @DBOS.step()
 async def cancel_workers(tids: list[str]):
-    await DBOS.cancel_workflows_async(tids)
+    await DBOS.cancel_workflows_async(tids, cancel_children=True)
 
 
 @DBOS.step()
@@ -206,7 +260,7 @@ async def start(service: Tasks) -> None:
             "system_database_url": url,
             "application_version": VERSION,
             "enable_otlp": False,
-            "log_level": "WARNING",
+            "log_level": "ERROR",
         }
     )
     runtime = agent.build()

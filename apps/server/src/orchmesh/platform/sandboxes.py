@@ -13,9 +13,10 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..logging import failure
-from ..storage import Artifact, Operation, SandboxBinding, Task, now_utc
+from ..storage import Artifact, SandboxBinding, Task, now_utc
 from . import boxes, workfiles
 from .coordination import Claim, NoLongerActive, authorized, locked_task
+from .operations import outstanding
 from .skills import bound_packages, safe_path, unpack
 from .tool_errors import PlatformToolError
 
@@ -31,14 +32,6 @@ async def latest(session: AsyncSession, tid: str):
         .where(SandboxBinding.task_id == tid)
         .order_by(SandboxBinding.generation.desc())
         .limit(1)
-    )
-
-
-async def outstanding(session: AsyncSession, tid: str):
-    return await session.scalar(
-        select(Operation.tool).where(
-            Operation.task_id == tid, Operation.receipt.is_(None)
-        )
     )
 
 

@@ -126,3 +126,36 @@ async def test_review_and_receipt_race_preserves_one_resolution_and_blocks_resen
                 assert saved["result"] == result
         send = service.client.send_bulk_in_transaction
         assert send.call_count == (0 if arrival == "early" else 1)
+
+
+async def test_failed_resume_closes_only_the_current_batch(
+    app,
+):
+    from test_task_coordination import question, series
+
+    from orchmesh.platform.lifecycle import fail_boundary
+    from orchmesh.storage import PendingAction
+
+    async with aclosing(await authenticated(app)) as client:
+        service, root = await series(app, client, 0)
+        begin = service.db.sessions.begin
+        async with begin() as session:
+            current = await pause(session, root, [question()])
+        with pytest.raises(NoLongerActive):
+            async with begin() as session:
+                await fail_boundary(
+                    session, service, root.task_id, "stale", pid="stale"
+                )
+        async with begin() as session:
+            await fail_boundary(
+                session, service, root.task_id, "interrupted", pid=current
+            )
+        with pytest.raises(NoLongerActive):
+            async with begin() as session:
+                await fail_boundary(session, service, root.task_id, "outdated", root)
+        async with service.db.sessions() as session:
+            failed = await session.get(Task, root.task_id)
+            assert failed.status == "failed" and failed.error == "interrupted"
+            assert (
+                await session.get(PendingAction, (root.task_id, current, "ask"))
+            ).resolution == {"closed": "failed"}

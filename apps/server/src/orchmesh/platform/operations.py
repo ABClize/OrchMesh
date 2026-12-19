@@ -3,7 +3,18 @@
 import hashlib
 import json
 
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
 from ..storage import Operation, Task
+
+
+async def outstanding(session: AsyncSession, tid: str):
+    return await session.scalar(
+        select(Operation.tool).where(
+            Operation.task_id == tid, Operation.receipt.is_(None)
+        )
+    )
 
 
 def identity(*parts) -> str:
@@ -39,7 +50,6 @@ def local_receipt(
 
 async def acknowledged(session, task_id: str, name: str, args: dict):
     """A fresh model call ID cannot bypass an acknowledged unknown outcome."""
-    from sqlalchemy import select
 
     receipts = await session.scalars(
         select(Operation.receipt).where(
@@ -54,7 +64,6 @@ async def acknowledged(session, task_id: str, name: str, args: dict):
 async def intent(session, task: Task, key: str, name: str, args: dict):
     """Return a recorded result, or reserve the only outstanding write for dispatch."""
     from pydantic_ai import CallDeferred
-    from sqlalchemy import select
 
     if existing := await session.get(Operation, (task.id, key)):
         saved = check_receipt(existing, name, args)
@@ -89,7 +98,6 @@ async def intent(session, task: Task, key: str, name: str, args: dict):
 
 async def record(service, token, key: str, name: str, args: dict, result):
     """A late receipt may close its review. It cannot resurrect a revoked writer."""
-    from sqlalchemy import select
 
     from ..storage import PendingAction
     from .coordination import locked_task

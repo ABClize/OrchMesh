@@ -10,8 +10,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..storage import PendingAction, SandboxBinding, Task, utc
 from .artifacts import publish
-from .coordination import Claim, NoLongerActive, locked_task, same_tree
+from .coordination import Claim, NoLongerActive, claim, locked_task, same_tree
 from .dispatch import Dispatch
+from .operations import outstanding
 from .pauses import Action, clock, notify_waiters, pause, resolve
 
 Outcome = Literal["succeeded", "failed", "expired", "cancelled"]
@@ -164,6 +165,36 @@ async def finish(
             )
         ],
     )
+
+
+async def fail_boundary(
+    session: AsyncSession,
+    dispatch: Dispatch,
+    tid: str,
+    message: str,
+    token: Claim | None = None,
+    pid: str | None = None,
+) -> str | None:
+    """The preceding unit rolled back. Claim only that exact start, turn or pause."""
+
+    if token is None and pid is None:
+        token = await claim(session, tid)
+    if pid is not None:
+        task = await locked_task(session, tid)
+        if task.status != "waiting" or task.pause_id != pid:
+            raise NoLongerActive
+        at = await clock(session)
+        for row in await actions(session, task):
+            if not row.resolved_at:
+                resolve(row, at, closed="failed")
+        task.pause_id = None
+        task.writer_epoch += 1
+        token = Claim.current(task)
+    if token is None or token.task_id != tid:
+        raise NoLongerActive
+    if await outstanding(session, tid):
+        message += " 有操作未收到回执，无法确认是否已经执行。请先核实，避免重复操作。"
+    return await finish(session, dispatch, token, "failed", {"error": message})
 
 
 async def advance(
