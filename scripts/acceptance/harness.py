@@ -87,7 +87,11 @@ class Model(BaseHTTPRequestHandler):
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(payload.encode())))
         self.end_headers()
-        self.wfile.write(payload.encode())
+        try:
+            self.wfile.write(payload.encode())
+        except (BrokenPipeError, ConnectionResetError):
+            # SIGKILL during an in-flight model request is intentional.
+            return
 
 
 @contextmanager

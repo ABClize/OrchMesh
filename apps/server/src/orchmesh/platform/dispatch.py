@@ -6,11 +6,14 @@ from dbos import DBOSClient, SendMessage
 from fastapi import HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ..config import Settings
+
 QUEUE = "orchmesh-tasks-v2"
 VERSION = "orchmesh-v2.1"
 
 
 class Dispatch:
+    settings: Settings
     client: DBOSClient | None = None
 
     def require_client(self) -> DBOSClient:

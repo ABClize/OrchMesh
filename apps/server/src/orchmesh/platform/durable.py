@@ -94,6 +94,27 @@ async def finalize_stop(tid: str):
     await lifecycle.confirm_stop(ds.sql_session(), current(), tid)
 
 
+@DBOS.step()
+async def seal_once(tid: str, token: Claim | None, save: bool) -> dict | None:
+    try:
+        return await current().sandboxes.release(tid, token, save=save)
+    except NoLongerActive:
+        raise
+    except Exception as exc:
+        failure("workspace.stop", exc, task_id=tid)
+        return None
+
+
+async def seal(tid: str, token: Claim | None, *, save: bool = False) -> dict:
+    backoff = 1
+    while True:
+        state = await seal_once(tid, token, save)
+        if state is not None:
+            return state
+        await DBOS.sleep_async(backoff)
+        backoff = min(60, backoff * 2)
+
+
 async def one_turn(token: Claim, answers: dict | None, state: dict) -> str | None:
     service = current()
     tid = token.task_id
@@ -107,8 +128,14 @@ async def one_turn(token: Claim, answers: dict | None, state: dict) -> str | Non
                 raise
             except Exception as exc:
                 failure("agent.turn", exc, task_id=tid)
+                await seal(tid, token)
                 return await mark_failure(
                     token, "智能体执行失败，请检查模型和工具状态。"
+                )
+            state = {**state, **(await seal(tid, token, save=True))}
+            if state.get("workspace_error"):
+                return await mark_failure(
+                    token, "无法保存工作区。请检查容量或沙盒状态，原有快照未覆盖。"
                 )
             return await publish(token, result.conversation, result.output, state)
         finally:
@@ -156,6 +183,7 @@ async def close_tasks(tids: list[str]):
     for tid in tids:
         while not await drained(tid):
             await DBOS.sleep_async(1)
+        await seal(tid, None)
         await retire(tid)
 
 
@@ -190,6 +218,7 @@ async def start(service: Tasks) -> None:
 async def close(service: Tasks) -> None:
     try:
         await asyncio.to_thread(DBOS.destroy, workflow_completion_timeout_sec=0)
+        await service.sandboxes.boxes.shutdown()
         if service.client:
             service.client.destroy()
             service.client = None

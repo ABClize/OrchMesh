@@ -1,65 +1,68 @@
-"""Snapshot official present results into owner-scoped immutable artifacts."""
+"""Only receipts from present can publish a new download."""
 
+import asyncio
 import hashlib
-import json
-import os
 import uuid
+from pathlib import Path
 
-from ..storage import Artifact
+from sqlalchemy import select
+
+from ..storage import Artifact, Operation, Task
+from ..workspace import MAX_FILE
+from .workfiles import install_blob, read_guest, workspace_path
 
 
-async def capture(engine, session, task, messages):
-    for message in messages:
-        if message.get("role") != "toolResult":
+async def capture(
+    data_dir: Path, ws, task_id: str, key: str, files: list[dict]
+) -> dict:
+    result = []
+    for index, file in enumerate(files):
+        relative = workspace_path(file["path"])
+        data = await read_guest(ws, "/workspace/" + relative, MAX_FILE)
+        name = Path(relative).name
+        digest = hashlib.sha256(data).hexdigest()
+        identifier = str(
+            uuid.uuid5(uuid.NAMESPACE_URL, f"{task_id}/{key}/{index}/{digest}")
+        )
+        await asyncio.to_thread(
+            install_blob, data_dir / "artifacts" / identifier / name, data
+        )
+        result.append(
+            {
+                "id": identifier,
+                "name": name,
+                "description": file.get("description"),
+                "size": len(data),
+                "digest": digest,
+                "path": f"@artifacts/{identifier}/{name}",
+            }
+        )
+    return {"kind": "orchmesh.files.v1", "files": result}
+
+
+async def publish(session, data_dir: Path, task: Task) -> None:
+    receipts = await session.scalars(
+        select(Operation.receipt).where(
+            Operation.task_id == task.id,
+            Operation.tool == "present",
+            Operation.receipt.is_not(None),
+        )
+    )
+    for receipt in receipts:
+        result = (receipt or {}).get("result", {})
+        if result.get("kind") != "orchmesh.files.v1":
             continue
-        for part in message.get("content", []):
-            if part.get("type") != "text":
-                continue
-            try:
-                value = json.loads(part.get("text", ""))
-            except (ValueError, TypeError):
-                continue
-            if not isinstance(value, dict) or value.get("kind") != "dsh.deliverables":
-                continue
-            for file in value.get("files", []):
-                path = file.get("path", "")
-                if not path.startswith("/workspace/"):
-                    continue
-                relative = path[len("/workspace/") :]
-                identifier = str(
-                    uuid.uuid5(uuid.NAMESPACE_URL, task.id + ":" + relative)
+        for item in result["files"]:
+            identifier = item["id"]
+            session.add(
+                Artifact(
+                    id=identifier,
+                    owner_id=task.owner_id,
+                    task_id=task.id,
+                    conversation_id=task.conversation_id,
+                    name=item["name"],
+                    digest=item["digest"],
+                    size=item["size"],
+                    path=str(data_dir / "artifacts" / identifier / item["name"]),
                 )
-                record = await session.get(Artifact, identifier)
-                if record is None:
-                    data = await engine.sandboxes.read_file(task.id, relative)
-                    directory = (
-                        engine.sandboxes.root(task.id) / "artifacts" / identifier
-                    )
-                    directory.mkdir(parents=True, exist_ok=True, mode=0o700)
-                    target = directory / relative.rsplit("/", 1)[-1]
-                    # A retried checkpoint verifies a pre-
-                    # existing artifact, never overwrites it.
-                    if target.exists() and target.read_bytes() != data:
-                        raise ValueError(
-                            "Artifact changed before completion was checkpointed"
-                        )
-                    if not target.exists():
-                        with target.open("xb") as output:
-                            output.write(data)
-                            output.flush()
-                            os.fsync(output.fileno())
-                    record = Artifact(
-                        id=identifier,
-                        owner_id=task.owner_id,
-                        task_id=task.id,
-                        conversation_id=task.conversation_id,
-                        name=target.name,
-                        path=str(target),
-                        digest=hashlib.sha256(data).hexdigest(),
-                        size=len(data),
-                    )
-                    session.add(record)
-                    await session.flush()
-                file["path"] = f"/workspace/@artifacts/{identifier}/{record.name}"
-            part["text"] = json.dumps(value, ensure_ascii=False)
-    return messages
+            )

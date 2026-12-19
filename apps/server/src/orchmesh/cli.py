@@ -51,6 +51,47 @@ def setup():
     )
 
 
+def build_image(settings: Settings):
+    """Build an OCI layout once. Runtime workers never need a Docker socket."""
+    import hashlib
+    import tarfile
+    import tempfile
+    from pathlib import Path
+
+    from .config import ROOT
+
+    images = settings.data_dir.resolve() / "images"
+    images.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with tempfile.TemporaryDirectory(dir=images) as folder:
+        stage = Path(folder)
+        archive = stage / "base.tar"
+        with (ROOT / "deploy/sandbox.Dockerfile").open("rb") as dockerfile:
+            subprocess.run(
+                [
+                    "docker",
+                    "buildx",
+                    "build",
+                    "--provenance=false",
+                    "--output",
+                    f"type=oci,dest={archive}",
+                    "-",
+                ],
+                stdin=dockerfile,
+                cwd=stage,
+                check=True,
+            )
+        root = stage / "oci"
+        with tarfile.open(archive) as tar:
+            tar.extractall(root, filter="data")
+        digest = hashlib.sha256((root / "index.json").read_bytes()).hexdigest()
+        target = images / digest
+        if not target.exists():
+            root.rename(target)
+        (stage / "current").symlink_to(digest)
+        (stage / "current").replace(images / "current")
+        print(f"Installed BoxLite image {digest} at {target}")
+
+
 def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description="OrchMesh local administration")
@@ -68,21 +109,7 @@ def main():
 
         serve(dev=args.command == "dev")
     elif args.command == "build-image":
-        from .config import ROOT
-
-        subprocess.run(
-            [
-                "docker",
-                "build",
-                "-f",
-                "deploy/sandbox.Dockerfile",
-                "-t",
-                Settings().dsh_image,
-                ".",
-            ],
-            cwd=ROOT,
-            check=True,
-        )
+        build_image(Settings())
     elif args.command == "create-user":
         asyncio.run(create_user(args.email))
     elif args.command == "setup":

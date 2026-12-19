@@ -8,6 +8,7 @@ from pydantic import (
     Field,
     PrivateAttr,
     SecretStr,
+    field_validator,
     model_validator,
 )
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -111,14 +112,25 @@ class Settings(BaseSettings):
     )
     db_password: SecretStr = SecretStr("")
     db_port: int = 5433
-    dsh_image: str = "orchmesh-sandbox:0.3.0-rc.3"
+    sandbox_image_dir: Path | None = None
+    sandbox_dependency_hosts: list[str] = Field(default_factory=list)
+    sandbox_memory_mib: int = Field(default=1024, ge=512, le=16384)
+    sandbox_checkpoint_mib: int = Field(default=64, ge=1, le=512)
     runtime_dir: Path = ROOT / "apps/runtime"
-    sandbox_idle_seconds: int = Field(default=300, ge=1)
     max_active_runs: int = Field(default=4, ge=1)
-    runtime_idle_seconds: int = Field(default=600, ge=1)
     question_timeout: int = Field(default=86400, ge=1)
     run_timeout: int = Field(default=1800, ge=1)
     web_dir: Path = ROOT / "apps/web/dist"
+
+    @field_validator("sandbox_dependency_hosts")
+    @classmethod
+    def dependency_hosts(cls, values):
+        import re
+
+        for value in values:
+            if not re.fullmatch(r"(?:[a-z0-9][a-z0-9-]*\.)+[a-z]{2,63}", value):
+                raise ValueError("Explicit package registry domains only")
+        return sorted(set(values))
 
     def model_profiles(self) -> list[ModelProfile]:
         from .model_registry import stored_catalog

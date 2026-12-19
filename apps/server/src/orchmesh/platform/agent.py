@@ -9,6 +9,7 @@ from pydantic_ai import (
     Agent,
     DeferredToolRequests,
     DeferredToolResults,
+    ModelResolutionContext,
     RunContext,
     Tool,
 )
@@ -21,13 +22,14 @@ from sqlalchemy import select
 
 from ..models import resolve_provider
 from ..storage import Conversation, Memory, Preference, Task
-from . import remote_tools, tools, transcript
+from . import remote_tools, tools, transcript, workspace_tools
 from .authoring import agent_author
 from .catalog import published_agent_catalog
 from .coordination import Claim
 from .operations import identity
 from .pauses import Action
 from .runtime import current
+from .skill_runtime import skill_runtime_guidance
 from .tool_errors import PlatformToolError, tool_error_message
 
 
@@ -87,7 +89,25 @@ async def prepare(session, task: Task, token: Claim) -> Turn:
         if (d["name"] not in tools.COLLABORATION or "collaboration" in permissions)
         and (d["name"] != "remember_preference" or memory)
     ]
-    data: dict = {"agent_name": spec["agent_name"], "files": spec["grants"]}
+    skills = definition.get("skills", [])
+    execution = "execution" in permissions
+    catalog.extend(workspace_tools.catalog(execution, bool(skills)))
+    data: dict = {
+        "agent_name": spec["agent_name"],
+        "files": spec["grants"],
+        "execution": execution,
+    }
+    if skills:
+        data["skills"] = [
+            {
+                "name": item["name"],
+                "description": item.get("description", ""),
+                "path": "/skills/" + item["name"] + "/SKILL.md",
+            }
+            for item in skills
+        ]
+        if guidance := await skill_runtime_guidance(session, skills):
+            data["skill_guidance"] = guidance
     if "collaboration" in permissions:
         data["agents"] = await published_agent_catalog(session)
     if memory:
@@ -120,7 +140,7 @@ async def prepare(session, task: Task, token: Claim) -> Turn:
     return Turn(token, task.model, instructions, prompt, catalog, 0)
 
 
-def resolve(ctx: RunContext[Turn], model_id: str):
+def resolve(ctx: ModelResolutionContext[Turn], model_id: str):
     app = current()
     route = ctx.deps.model
     if model_id != "orchmesh:" + route["key"]:
@@ -146,6 +166,8 @@ def tool(spec: dict) -> Tool:
                 "message": "请根据工具参数定义修正输入。",
             }
         try:
+            if spec.get("workspace"):
+                return await workspace_tools.invoke(current(), token, name, args, key)
             if spec.get("connection"):
                 return await remote_tools.invoke(current(), token, spec, args, key)
             return await tools.invoke(current(), token, name, args, key)

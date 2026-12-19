@@ -37,6 +37,20 @@ def local_receipt(
     )
 
 
+async def acknowledged(session, task_id: str, name: str, args: dict):
+    """A fresh model call ID cannot bypass an acknowledged unknown outcome."""
+    from sqlalchemy import select
+
+    receipts = await session.scalars(
+        select(Operation.receipt).where(
+            Operation.task_id == task_id,
+            Operation.tool == name,
+            Operation.input_ref == identity(args),
+        )
+    )
+    return next((r for r in receipts if r and r.get("acknowledged")), None)
+
+
 async def intent(session, task: Task, key: str, name: str, args: dict):
     """Return a recorded result, or reserve the only outstanding write for dispatch."""
     from pydantic_ai import CallDeferred
@@ -59,6 +73,8 @@ async def intent(session, task: Task, key: str, name: str, args: dict):
                 "message": "存在未核实操作，当前请求未执行。",
             }
         }
+    if receipt := await acknowledged(session, task.id, name, args):
+        return receipt
     session.add(
         Operation(
             task_id=task.id,

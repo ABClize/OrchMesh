@@ -36,7 +36,7 @@ class Action:
 
 async def clock(session: AsyncSession) -> datetime:
     if session.get_bind().dialect.name == "postgresql":
-        return await session.scalar(select(func.clock_timestamp()))
+        return (await session.execute(select(func.clock_timestamp()))).scalar_one()
     return now_utc()
 
 
@@ -120,7 +120,7 @@ async def pause(
             if not try_wait(pending, tree, at):
                 before = graph[task.id]
                 graph[task.id] = before.union(
-                    k for k in pending.depends_on if not tree[k].outcome
+                    k for k in (pending.depends_on or []) if not tree[k].outcome
                 )
                 try:
                     TopologicalSorter(graph).prepare()

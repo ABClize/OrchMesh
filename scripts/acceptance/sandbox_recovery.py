@@ -1,0 +1,303 @@
+"""Exercise the actual Linux/KVM boundary through HTTP with a scripted model."""
+
+import hashlib
+import secrets
+import tempfile
+import threading
+import time
+from pathlib import Path
+
+from harness import api, call, model_server
+from postgres import connect, database, until
+
+from orchmesh.config import Settings
+from orchmesh.platform.boxes import image_path, still_running
+
+SOURCE = b"input=42\n"
+VALUE = b"answer=42\n"
+BINARY = bytes(range(256)) * 4000
+
+
+class Scenario:
+    source = ""
+
+    def __init__(self):
+        self.committed = threading.Event()
+        self.release = threading.Event()
+
+    def __call__(self, user, seen, body):
+        names = {d["function"]["name"] for d in body["tools"]}
+        assert {
+            "read",
+            "write",
+            "edit",
+            "grep",
+            "glob",
+            "run_command",
+            "present",
+        } <= names
+        assert not names.intersection({"bash", "request_execution"})
+        if "just-skill" in user:
+            if "skill" not in seen:
+                return call("skill", "read", path="/skills/skill-creator/SKILL.md")
+            assert "skill-creator" in seen["skill"], seen["skill"][:150]
+            return {"content": "no guest"}
+        if "recover-disk" in user:
+            if "commit" not in seen:
+                return call("commit", "run_command", command="echo once >> count")
+            if "verify" not in seen:
+                self.committed.set()
+                self.release.wait(20)
+                return call("verify", "run_command", command="wc -l count && cat count")
+            if "1 count" not in seen["verify"]:
+                print("FAIL recover", seen, flush=True)
+                return {"content": "lost"}
+            return {"content": "reattached"}
+        if "uncertain" in user or "cancel-vm" in user:
+            if "long" in seen:
+                assert "unknown" in seen["long"], seen
+                if "retry" not in seen:
+                    return call(
+                        "retry",
+                        "run_command",
+                        command="echo unsafe > partial ; sleep 90",
+                        timeout=130,
+                    )
+                assert "unknown" in seen["retry"]
+                return {"content": "unverified"}
+            return call(
+                "long",
+                "run_command",
+                command="echo unsafe > partial ; sleep 90",
+                timeout=130,
+            )
+        if "follow" in user:
+            if "next" not in seen:
+                return call(
+                    "next",
+                    "run_command",
+                    command=(
+                        "cat result.txt; sha256sum test.bin; echo updated > result.txt"
+                    ),
+                )
+            assert (
+                "answer=42" in seen["next"]
+                and hashlib.sha256(BINARY).hexdigest() in seen["next"]
+            ), seen["next"]
+            return {"content": "restored"}
+        if "branch" in user:
+            if "past" not in seen:
+                return call("past", "read", path="result.txt")
+            assert "answer=42" in seen["past"] and "updated" not in seen["past"], seen[
+                "past"
+            ]
+            return {"content": "isolated"}
+        if "answer" in user:
+            if "save" not in seen:
+                return call("save", "write", path="paused", content="remember")
+            if "ask" not in seen:
+                return call(
+                    "ask",
+                    "ask_user_question",
+                    questions=[
+                        {
+                            "header": "choose",
+                            "question": "Continue?",
+                            "options": [{"label": "A"}, {"label": "B"}],
+                        }
+                    ],
+                )
+            if "after" not in seen:
+                return call("after", "read", path="paused")
+            assert "remember" in seen["after"], seen["after"]
+            return {"content": "resumed"}
+        command = (
+            "set -eu\n"
+            'test "$(id -u)" != 0\n'
+            "test ! -e /var/run/docker.sock\n"
+            "test -e /skills/skill-creator/SKILL.md\n"
+            f"(echo altered > {self.source}) 2>/dev/null && exit 10\n"
+            "(echo altered > /skills/skill-creator/SKILL.md) 2>/dev/null && exit 11\n"
+            f"grep -q input=42 {self.source}\n"
+            "node -e \"console.log('node-ok')\"\n"
+            "python3 -c 'import socket;s=socket.socket();s.settimeout(2);"
+            'assert s.connect_ex(("1.1.1.1",443))!=0;'
+            'open("test.bin","wb").write(bytes(range(256))*4000);'
+            'print("offline-ok")\'\n'
+            "python3 main.py > result.txt && cat result.txt"
+        )
+        chain = [
+            ("input", "read", {"path": self.source}, "input=42"),
+            (
+                "create",
+                "write",
+                {"path": "main.py", "content": "print('answer=0')\n"},
+                "Wrote",
+            ),
+            (
+                "edit",
+                "edit",
+                {
+                    "path": "/workspace/main.py",
+                    "old_text": "answer=0",
+                    "new_text": "answer=42",
+                },
+                "Edited",
+            ),
+            ("find", "glob", {"pattern": "*.py"}, "main.py"),
+            ("grep", "grep", {"pattern": "answer"}, "answer=42"),
+            ("failure", "run_command", {"command": "exit 7"}, "7"),
+            ("run", "run_command", {"command": command}, "answer=42"),
+            (
+                "deliver",
+                "present",
+                {"files": [{"path": "result.txt"}, {"path": "test.bin"}]},
+                "@artifacts/",
+            ),
+        ]
+        for label, tool, args, match in chain:
+            if label not in seen:
+                return call(label, tool, **args)
+            if match not in seen[label]:
+                print("FAIL", label, seen[label][:300], flush=True)
+                return {"content": "bad " + label}
+        assert "offline-ok" in seen["run"] and "node-ok" in seen["run"]
+        return {"content": "delivered"}
+
+
+def guest(db, tid, *, count=1):
+    rows = db.execute(
+        "SELECT * FROM sandbox_binding WHERE task_id=%s ORDER BY generation", (tid,)
+    ).fetchall()
+    assert len(rows) == count
+    for row in rows:
+        proof = row["evidence"]["stop"]
+        assert row["released_at"] and proof["removed"] and proof["exited"]
+        assert row["instance_id"] == proof["instance_id"]
+        assert not still_running(proof["process"])
+    return rows[-1]
+
+
+def main(data, pg, image):
+    dsn, db = connect(*pg)
+    scenario = Scenario()
+    admin = secrets.token_urlsafe(20)
+    env = {
+        "ORCHMESH_SANDBOX_IMAGE_DIR": str(image),
+        "ORCHMESH_SANDBOX_DEPENDENCY_HOSTS": "[]",
+    }
+    with db, model_server(scenario) as model:
+        with api(data, model, admin, dsn, overrides=env) as app:
+            tid = app.start("just-skill", "lookup")
+            assert app.wait(*tid)["result"] == "no guest"
+            assert not db.execute("SELECT * FROM sandbox_binding").fetchall()
+            assert not (data / "boxlite").exists()
+            print("PASS bound Skill read without KVM", flush=True)
+            cid = app("conversations")["id"]
+            upload = app.client.post(
+                f"conversations/{cid}/inputs", files={"file": ("input.txt", SOURCE)}
+            ).json()
+            scenario.source = "/inputs/" + upload["id"] + "/input.txt"
+            _, one = app.start("start", "one", cid)
+            delivered = app.wait(cid, one, seconds=90)
+            assert delivered["result"] == "delivered", delivered["result"]
+            assert len(delivered["artifacts"]) == 2
+            for item in delivered["artifacts"]:
+                res = app.client.get("workspace/file", params={"path": item["path"]})
+                assert res.status_code == 200
+                assert (
+                    res.content
+                    == {"result.txt": VALUE, "test.bin": BINARY}[item["name"]]
+                )
+            original = guest(db, one)
+            assert original["checkpoint_ref"]
+            print(
+                "PASS one VM, six tools, read-only inputs + Skills, offline, downloads",
+                flush=True,
+            )
+            _, second = app.start("follow", "two", cid)
+            assert app.wait(cid, second)["result"] == "restored"
+            new = guest(db, second)
+            assert (
+                new["instance_id"] != original["instance_id"]
+                and new["checkpoint_ref"] != original["checkpoint_ref"]
+            )
+            fork = app(f"conversations/{cid}/fork", source_task_id=one)["id"]
+            _, branch = app.start("branch", "three", fork)
+            assert app.wait(fork, branch)["result"] == "isolated"
+            guest(db, branch)
+            print(
+                "PASS text and binary hash restored, isolated historical fork",
+                flush=True,
+            )
+            cid, tid = app.start("answer", "pause")
+            question = app.wait(cid, tid, "waiting")["questions"][0]
+            guest(db, tid)
+            app(
+                f"tasks/{tid}/answers",
+                pause_id=question["pauseId"],
+                call_id="ask",
+                answer={"answers": [{"id": "choose", "selected": ["A"]}]},
+            )
+            assert app.wait(cid, tid)["result"] == "resumed"
+            guest(db, tid, count=2)
+            print(
+                "PASS no VM held during question, workspace resumes after answer",
+                flush=True,
+            )
+            cid, tid = app.start("recover-disk", "worker")
+            assert scenario.committed.wait(30)
+            prev = db.execute(
+                "SELECT * FROM sandbox_binding WHERE task_id=%s", (tid,)
+            ).fetchone()
+            assert prev["instance_id"] and prev["released_at"] is None
+        scenario.release.set()
+        with api(data, model, admin, dsn, overrides=env) as app:
+            assert app.wait(cid, tid)["result"] == "reattached"
+            recovered = guest(db, tid)
+            assert recovered["instance_id"] == prev["instance_id"]
+            assert model.actions.count("commit") == 1
+            print(
+                "PASS same box ID, exactly one append after worker takeover", flush=True
+            )
+            for text in ("cancel-vm", "uncertain"):
+                cid, tid = app.start(text, text)
+                until(
+                    lambda: db.execute(
+                        "SELECT 1 FROM task_operation "
+                        "WHERE task_id=%s AND receipt IS NULL",
+                        (tid,),
+                    ).fetchone(),
+                    "dispatch",
+                    45,
+                )
+                time.sleep(1)
+                if text == "cancel-vm":
+                    app(f"conversations/{cid}/stop", task_id=tid)
+                    app.wait(cid, tid, "cancelled", seconds=25)
+                    guest(db, tid)
+                    print(
+                        "PASS verified process exit before cancellation",
+                        flush=True,
+                    )
+        with api(data, model, admin, dsn, overrides=env) as app:
+            pending = app.wait(cid, tid, "waiting", seconds=35)
+            assert pending["reasons"] == ["review"], pending
+            q = pending["questions"][0]
+            failed = guest(db, tid)
+            assert not failed["checkpoint_ref"]
+            app(
+                f"tasks/{tid}/answers",
+                pause_id=q["pauseId"],
+                call_id=q["callId"],
+                answer={"acknowledge": True},
+            )
+            assert app.wait(cid, tid)["result"] == "unverified"
+            assert not list((data / "grants").iterdir())
+            assert model.actions.count("long") == 2
+            print("PASS worker killed in command, no retry, explicit review")
+
+
+if __name__ == "__main__":
+    with database() as pg, tempfile.TemporaryDirectory() as folder:
+        main(Path(folder), pg, image_path(Settings()))

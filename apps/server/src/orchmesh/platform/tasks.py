@@ -11,11 +11,13 @@ from ..config import Settings
 from ..storage import Database
 from .admission import admit_root
 from .dispatch import Dispatch
+from .sandboxes import Sandboxes
 
 
 class Tasks(Dispatch):
     def __init__(self, db: Database, settings: Settings):
         self.db, self.settings = db, settings
+        self.sandboxes = Sandboxes(self)
         self.http: Any = None
         self.live: dict[str, list[dict]] = {}
         self.model_slots = asyncio.Semaphore(settings.max_active_runs)

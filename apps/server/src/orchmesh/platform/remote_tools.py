@@ -19,11 +19,15 @@ from .operations import intent, record
 from .tool_errors import PlatformToolError
 
 
-def _client(**kwargs):
+def _client(headers=None, timeout=None, auth=None):
     # Credentials are for one endpoint only. Never forward them to a redirect.
-    kwargs["follow_redirects"] = False
-    kwargs.setdefault("timeout", 30)
-    return httpx2.AsyncClient(trust_env=False, **kwargs)
+    return httpx2.AsyncClient(
+        trust_env=False,
+        headers=headers,
+        auth=auth,
+        follow_redirects=False,
+        timeout=timeout or 30,
+    )
 
 
 def _connection(config):

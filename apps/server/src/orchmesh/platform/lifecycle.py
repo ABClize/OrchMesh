@@ -9,6 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..storage import PendingAction, SandboxBinding, Task, utc
+from .artifacts import publish
 from .coordination import Claim, NoLongerActive, locked_task, same_tree
 from .dispatch import Dispatch
 from .pauses import Action, clock, notify_waiters, pause, resolve
@@ -116,6 +117,8 @@ async def _settle(
         "checkpoint": task.inputs.execution_spec.get("checkpoint"),
         **result,
     }
+    if outcome == "succeeded":
+        await publish(session, dispatch.settings.data_dir.resolve(), task)
     await notify_waiters(session, dispatch, task, at)
 
 

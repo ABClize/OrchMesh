@@ -52,24 +52,35 @@ def http_client(settings: Settings):
 
 def resolve_provider(client, profile: ModelProfile, reasoning: str = "default"):
     """Build the provider locally. Credentials never go into step inputs."""
-    from pydantic_ai.models.openai import OpenAIChatModel, OpenAIResponsesModel
+    from pydantic import TypeAdapter
+    from pydantic_ai.models.openai import (
+        OpenAIChatModel,
+        OpenAIResponsesModel,
+        OpenAIResponsesModelSettings,
+    )
     from pydantic_ai.providers.openai import OpenAIProvider
+    from pydantic_ai.settings import ThinkingEffort
 
     route = {
         "base_url": profile.base_url,
         "api_key": profile.api_key.get_secret_value(),
         "http_client": client,
     }
-    options: dict = {}
+    options: OpenAIResponsesModelSettings = {}
     if profile.max_output_tokens:
         options["max_tokens"] = profile.max_output_tokens
-    effort = (profile.reasoning_efforts or {}).get(reasoning, reasoning)
+    selected = (profile.reasoning_efforts or {}).get(reasoning, reasoning)
+    effort = (
+        TypeAdapter(ThinkingEffort).validate_python(selected)
+        if selected and selected not in {"off", "default", "none"}
+        else None
+    )
     if profile.api == "anthropic-messages":
         from pydantic_ai.models.anthropic import AnthropicModel
         from pydantic_ai.providers.anthropic import AnthropicProvider
 
         if reasoning != "default":
-            options["thinking"] = False if not effort or effort == "off" else effort
+            options["thinking"] = effort or False
         return AnthropicModel(
             profile.id, provider=AnthropicProvider(**route), settings=options
         )
@@ -79,11 +90,11 @@ def resolve_provider(client, profile: ModelProfile, reasoning: str = "default"):
         from pydantic_ai.profiles.openai import OpenAIModelProfile
 
         if reasoning != "default":
-            enabled = bool(effort and effort != "off")
+            enabled = bool(effort)
             options["extra_body"] = {
                 "thinking": {"type": "enabled" if enabled else "disabled"}
             }
-            if enabled:
+            if effort:
                 options["openai_reasoning_effort"] = effort
         compat = OpenAIModelProfile(
             supports_thinking=True,
@@ -95,9 +106,7 @@ def resolve_provider(client, profile: ModelProfile, reasoning: str = "default"):
             profile.id, provider=provider, profile=compat, settings=options
         )
     if reasoning != "default":
-        options["openai_reasoning_effort"] = (
-            effort if effort and effort != "off" else "none"
-        )
+        options["openai_reasoning_effort"] = effort or "none"
     if profile.api == "openai-responses":
         return OpenAIResponsesModel(profile.id, provider=provider, settings=options)
     return OpenAIChatModel(profile.id, provider=provider, settings=options)

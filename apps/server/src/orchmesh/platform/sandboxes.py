@@ -1,0 +1,264 @@
+"""Bind one active guest to a task. Keep VM work outside database transactions."""
+
+import asyncio
+import hashlib
+import re
+import shutil
+from contextlib import asynccontextmanager
+from pathlib import Path
+from weakref import WeakValueDictionary
+
+from sqlalchemy import select
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from ..logging import failure
+from ..storage import Artifact, Operation, SandboxBinding, SkillRevision, Task, now_utc
+from . import boxes, workfiles
+from .coordination import Claim, NoLongerActive, authorized, locked_task
+from .skills import safe_path, unpack
+from .tool_errors import PlatformToolError
+
+
+def check_execution(task: Task) -> None:
+    if "execution" not in task.definition.get("tools", []):
+        raise PlatformToolError("EXECUTION_DENIED", "本任务未获文件写入或执行权限。")
+
+
+async def latest(session: AsyncSession, tid: str):
+    return await session.scalar(
+        select(SandboxBinding)
+        .where(SandboxBinding.task_id == tid)
+        .order_by(SandboxBinding.generation.desc())
+        .limit(1)
+    )
+
+
+async def outstanding(session: AsyncSession, tid: str):
+    return await session.scalar(
+        select(Operation.tool).where(
+            Operation.task_id == tid, Operation.receipt.is_(None)
+        )
+    )
+
+
+def stage(
+    root: Path, skills: list, inputs: list, seed: Path | None, limit: int
+) -> None:
+    for folder in ("inputs", "skills", "seed"):
+        (root / folder).mkdir(parents=True, exist_ok=True, mode=0o700)
+    for name, files in skills:
+        if safe_path(name) != name or "/" in name:
+            raise ValueError("Invalid skill name")
+        unpack(files, root / "skills" / name)
+    for grant, path in inputs:
+        name = grant["name"]
+        if (
+            name != safe_path(name)
+            or "/" in name
+            or not re.fullmatch(r"[a-zA-Z0-9_-]+", grant["id"])
+        ):
+            raise ValueError("Invalid input name")
+        data = Path(path).read_bytes()
+        if hashlib.sha256(data).hexdigest() != grant["digest"]:
+            raise ValueError("Input changed")
+        workfiles.install_blob(root / "inputs" / grant["id"] / name, data)
+    if seed:
+        data = seed.read_bytes()
+        if hashlib.sha256(data).hexdigest() != seed.stem:
+            raise ValueError("Checkpoint changed")
+        workfiles.validate_archive(data, limit)
+        workfiles.install_blob(root / "seed" / "workspace.zip", data)
+
+
+class Sandboxes:
+    def __init__(self, service):
+        self.db = service.db
+        self.settings = service.settings
+        self.data = service.settings.data_dir.resolve()
+        self.limit = service.settings.sandbox_checkpoint_mib * 1024**2
+        self.boxes = boxes.Boxes(service.settings)
+        self.gates: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
+
+    def gate(self, tid: str) -> asyncio.Lock:
+        return self.gates.setdefault(tid, asyncio.Lock())
+
+    async def reserve(self, token: Claim) -> SandboxBinding:
+        async with self.db.sessions.begin() as session:
+            task = await authorized(session, token)
+            check_execution(task)
+            if await outstanding(session, task.id):
+                raise PlatformToolError("PENDING_OPERATION", "请先核实上一项操作。")
+            last = await latest(session, task.id)
+            if last and last.generation == token.epoch:
+                if last.released_at or last.evidence.get("closing"):
+                    raise NoLongerActive
+                return last
+            if last and not last.released_at:
+                raise ValueError("Previous writer still owns a VM")
+            item = SandboxBinding(
+                task_id=task.id,
+                generation=token.epoch,
+                creation_key=f"orch-{task.id}-{token.epoch}",
+                checkpoint_ref=(
+                    last.checkpoint_ref
+                    if last
+                    else task.inputs.execution_spec.get("checkpoint")
+                ),
+                evidence={"policy": boxes.policy(self.settings)},
+            )
+            session.add(item)
+            return item
+
+    async def prepare(self, token: Claim, binding: SandboxBinding, root: Path) -> None:
+        skills = []
+        inputs = []
+        async with self.db.sessions.begin() as session:
+            task = await authorized(session, token)
+            for item in task.definition.get("skills", []):
+                rev = await session.get(SkillRevision, item["revision"])
+                if not rev or rev.definition["name"] != item["name"]:
+                    raise ValueError("Skill binding changed")
+                skills.append((item["name"], rev.files))
+            for grant in task.inputs.execution_spec["grants"]:
+                source = await session.get(Artifact, grant["id"])
+                if (
+                    not source
+                    or source.owner_id != task.owner_id
+                    or source.digest != grant["digest"]
+                    or source.name != grant["name"]
+                ):
+                    raise ValueError("Input no longer authorized")
+                inputs.append((grant, source.path))
+        seed = None
+        if ref := binding.checkpoint_ref:
+            if not re.fullmatch("[0-9a-f]{64}", ref):
+                raise ValueError("Invalid checkpoint")
+            seed = self.data / "checkpoints" / (ref + ".zip")
+        await asyncio.to_thread(stage, root, skills, inputs, seed, self.limit)
+
+    async def open(self, token: Claim):
+        binding = await self.reserve(token)
+        name = binding.creation_key
+        root = self.data / "grants" / name
+        config = binding.evidence["policy"]
+        if config != boxes.policy(self.settings):
+            raise ValueError("VM configuration changed")
+        if not binding.instance_id:
+            await self.prepare(token, binding, root)
+        attached = await self.boxes.acquire(name, binding.instance_id, root, config)
+        if not binding.instance_id and binding.checkpoint_ref:
+            await workfiles.restore(attached.workspace)
+        async with self.db.sessions.begin() as session:
+            # Also remember a newly booted shim if stop raced with startup.
+            task = await locked_task(session, token.task_id, token.owner)
+            row = await latest(session, task.id)
+            if not row or row.creation_key != name or row.released_at:
+                raise NoLongerActive
+            row.instance_id = attached.id
+            row.evidence = {**row.evidence, "process": attached.process}
+        token.verify(task)
+        return attached.workspace
+
+    @asynccontextmanager
+    async def workspace(self, token: Claim):
+        async with self.gate(token.task_id):
+            opening = asyncio.create_task(self.open(token))
+            try:
+                workspace = await asyncio.shield(opening)
+            except asyncio.CancelledError:
+                # create() may finish after cancellation. Keep the gate until the
+                # reservation can be reconciled with the provider's named record.
+                try:
+                    await opening
+                finally:
+                    raise
+            except (PlatformToolError, SQLAlchemyError, NoLongerActive):
+                raise
+            except Exception as exc:
+                failure("workspace.open", exc, task_id=token.task_id)
+                raise PlatformToolError(
+                    "WORKSPACE_UNAVAILABLE",
+                    "沙盒不可用，未执行请求。请检查本机镜像、权限和资源。",
+                ) from None
+            yield workspace
+
+    async def snapshot(self, binding: SandboxBinding, root: Path) -> dict:
+        config = binding.evidence["policy"]
+        if config != boxes.policy(self.settings):
+            raise ValueError("VM configuration changed")
+        attached = await self.boxes.acquire(
+            binding.creation_key, binding.instance_id, root, config
+        )
+        data, skipped = await workfiles.pack(attached.workspace, ".", self.limit)
+        digest = await asyncio.to_thread(
+            workfiles.checkpoint, self.data, data, self.limit
+        )
+        return {"candidate": digest, "process": attached.process, "skipped": skipped}
+
+    @staticmethod
+    def result(binding: SandboxBinding | None) -> dict:
+        state = {}
+        if binding:
+            if binding.checkpoint_ref:
+                state["checkpoint"] = binding.checkpoint_ref
+            if binding.evidence.get("error"):
+                state["workspace_error"] = True
+            if skipped := binding.evidence.get("skipped"):
+                state["skipped_files"] = skipped
+        return state
+
+    async def release(
+        self, tid: str, token: Claim | None = None, *, save: bool = False
+    ) -> dict | None:
+        """Return None until exit is established. Keep the last good seed on failure."""
+        async with self.gate(tid):
+            async with self.db.sessions.begin() as session:
+                task = await locked_task(session, tid)
+                if token:
+                    token.verify(task)
+                elif not task.stop_requested_at:
+                    raise NoLongerActive
+                binding = await latest(session, tid)
+                if not binding or binding.released_at:
+                    return self.result(binding)
+                pending = await outstanding(session, tid)
+            name = binding.creation_key
+            root = self.data / "grants" / name
+            # A crash after shutdown must not boot a fresh VM or overwrite the
+            # candidate. Persist the decision before issuing any stop request.
+            if not binding.evidence.get("closing"):
+                change = {}
+                if (
+                    save
+                    and binding.instance_id
+                    and pending not in ("write", "edit", "run_command")
+                ):
+                    try:
+                        change = await self.snapshot(binding, root)
+                    except Exception as exc:
+                        failure("workspace.seal", exc, task_id=tid)
+                        change = {"error": True}
+                async with self.db.sessions.begin() as session:
+                    await locked_task(session, tid)
+                    binding = await latest(session, tid)
+                    if not binding or binding.released_at:
+                        return self.result(binding)
+                    binding.evidence = {**binding.evidence, **change, "closing": True}
+            proof = await self.boxes.stop(name, binding.instance_id, binding.evidence)
+            if proof is None:
+                return None
+            if root.exists():
+                await asyncio.to_thread(shutil.rmtree, root)
+            async with self.db.sessions.begin() as session:
+                await locked_task(session, tid)
+                row = await latest(session, tid)
+                if not row or row.creation_key != name:
+                    raise NoLongerActive
+                if not row.released_at:
+                    row.released_at = now_utc()
+                    row.evidence = {**row.evidence, "stop": proof}
+                    row.checkpoint_ref = row.evidence.get(
+                        "candidate", row.checkpoint_ref
+                    )
+                return self.result(row)
