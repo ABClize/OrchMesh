@@ -5,7 +5,7 @@
 - 来源：`anthropics/skills`
 - 上游 commit：`ca45fc496a3436251f191354091d557da31c15b5`
 - 获取：项目锁定的 skills CLI 1.7.4，明确选择 `skill-creator`，复制到隔离的管理目录。
-- 格式：使用现有 `pack` 保存原始文件字节、官方 DSH 文件系统解析器生成元数据，与普通技能导入一致。
+- 初次导入时使用 `pack` 保存原始文件字节，由 DSH 解析器生成元数据。V2 保留此不可变包。新导入改用 Pydantic AI Harness 校验说明文件。
 - 许可：Apache-2.0，原始 `LICENSE.txt` 包含在文件包中，旁边的 `skill-creator.LICENSE.txt` 也保留原文。
 
 未改写上游说明或脚本，未安装、执行脚本的额外依赖。部分评测脚本使用 Claude CLI，不代表 OrchMesh 默认执行镜像具备这些能力。

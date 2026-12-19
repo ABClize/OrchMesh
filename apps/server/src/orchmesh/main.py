@@ -107,7 +107,7 @@ class Snapshot(BaseModel):
     error: str | None = None
 
 
-def create_app(settings: Settings | None = None, containers=None) -> FastAPI:
+def create_app(settings: Settings | None = None) -> FastAPI:
     from .model_settings import router as model_settings_router
     from .platform.catalog import router as catalog_router
     from .platform.tasks import Tasks
