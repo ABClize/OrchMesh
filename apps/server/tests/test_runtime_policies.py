@@ -70,6 +70,7 @@ async def test_deadline_is_frozen_and_resuming_does_not_repeat_the_prompt(
 ):
     service = configure(app)
     service.settings.run_timeout = 42
+    service.settings.task_request_limit = 6
     async with aclosing(await authenticated(app)) as client:
         _, _, tid = await admit(service, client)
         token = await start(service, tid)
@@ -80,9 +81,11 @@ async def test_deadline_is_frozen_and_resuming_does_not_repeat_the_prompt(
     assert engine.run.await_args.kwargs["timeout"] == 42
     assert engine.run.await_args.args == (turn.prompt,)
     service.settings.run_timeout = 120
+    service.settings.task_request_limit = 19
     await agent.run(engine, turn, None, {"question": "yes"})
     assert engine.run.await_args.kwargs["timeout"] == 42
     assert engine.run.await_args.args == (None,)
+    assert engine.run.await_args.kwargs["usage_limits"].request_limit == 6
 
 
 def test_operation_id_is_stable_on_replay_and_distinct_across_model_steps():
@@ -121,3 +124,27 @@ async def test_model_client_excludes_local_endpoints_from_the_project_proxy():
         async with http_client(settings) as client:
             assert (await client.get(f"http://127.0.0.1:{port}/v1")).status_code == 204
         assert len(visited) == 1
+
+
+async def test_new_task_resets_only_cost_and_resuming_cannot_refill_it(monkeypatch):
+    from pydantic_ai import Conversation
+    from pydantic_ai.messages import ModelRequest
+    from pydantic_ai.usage import RunUsage
+
+    from orchmesh.platform import history
+
+    task = SimpleNamespace(
+        session_id="own",
+        owner_id="account",
+        inputs=SimpleNamespace(start_after_entry="anchor"),
+    )
+    saved = Conversation(
+        messages=[ModelRequest.user_text_prompt("keep")], usage=RunUsage(requests=49)
+    )
+    store = SimpleNamespace(load=AsyncMock(return_value=saved))
+    monkeypatch.setattr(history, "store", AsyncMock(return_value=store))
+    loaded = await history.load(None, task, resuming=False)
+    assert loaded.usage.requests == 0 and loaded.messages[0].parts[0].content == "keep"
+    saved.usage.requests = 10
+    saved.deferred_tool_requests = object()
+    assert (await history.load(None, task, resuming=True)).usage.requests == 10

@@ -4,6 +4,7 @@ from copy import deepcopy
 from typing import Any
 
 from pydantic_ai import Conversation
+from pydantic_ai.usage import RunUsage
 from pydantic_ai_harness.conversation_store import PostgresConversationStore
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -56,6 +57,10 @@ async def load(session: AsyncSession, task: Task, *, resuming: bool) -> Conversa
         return Conversation(conversation_id=task.session_id)
     if bool(conversation.deferred_tool_requests) != resuming:
         raise ValueError("Stale conversation boundary")
+    # A fork at the tip copies the predecessor's usage. Keep all the linked
+    # messages and store metadata, but charge the new task only for its own work.
+    if not resuming:
+        conversation.usage = RunUsage()
     return conversation
 
 

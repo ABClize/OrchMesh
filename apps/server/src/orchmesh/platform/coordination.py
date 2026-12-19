@@ -4,7 +4,7 @@ import uuid
 from dataclasses import dataclass
 
 from fastapi import HTTPException
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..storage import Artifact, Delegation, Task, User, now_utc
@@ -167,6 +167,18 @@ async def delegate(
                 raise HTTPException(409, "不能将当前任务或不同重做请求作为委派目标")
             check_identity(target, conv.id, request)
         else:
+            # locked_task already holds the root lock. Parallel delegates
+            # cannot both admit the last slot. References consume no slots.
+            total = await session.scalar(
+                same_tree(parent).with_only_columns(func.count(Task.id))
+            )
+            if (
+                total is None
+                or total >= root.inputs.execution_spec["max_tasks_per_root"]
+            ):
+                raise HTTPException(
+                    409, "已达到本次协作的任务数上限。请复用已有任务或直接完成。"
+                )
             if retry_of:
                 original = await session.scalar(
                     same_tree(parent).where(

@@ -51,6 +51,8 @@ class ExecutionSpec(BaseModel):
     model: dict
     platform_prompt: str
     run_timeout: int
+    max_tasks_per_root: int
+    task_request_limit: int
     search: dict | None
     grants: list[dict]
     mcps: list[dict]
@@ -261,6 +263,10 @@ async def create_task(
         model=model,
         platform_prompt=prompts.platform,
         run_timeout=settings.run_timeout,
+        max_tasks_per_root=parent.inputs.execution_spec["max_tasks_per_root"]
+        if parent
+        else settings.max_tasks_per_root,
+        task_request_limit=settings.task_request_limit,
         search=search_route(settings) if "web" in effective.get("tools", []) else None,
         grants=await file_grants(session, conversation, parent, request.input_ids),
         mcps=[connection_grant(s) for s in servers],

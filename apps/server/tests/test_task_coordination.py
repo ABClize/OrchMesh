@@ -304,3 +304,31 @@ async def test_expiration_stops_subtree_and_preserves_the_failure_reason(app):
         tasks = (await client.get(url)).json()
         assert [t["status"] for t in tasks] == ["expired", "cancelled"]
         assert "超时" in tasks[0]["error"]
+
+
+async def test_tree_limit_is_frozen_on_admission_and_does_not_block_reuse(app):
+    import uuid
+
+    import pytest
+    from fastapi import HTTPException
+
+    from orchmesh.platform.coordination import claim, delegate
+
+    manager = configure(app)
+    manager.settings.max_tasks_per_root = 3
+    async with aclosing(await authenticated(app)) as client:
+        owner = uuid.UUID((await client.get("/api/me")).json()["id"])
+        cid = (await client.post("/api/conversations")).json()["id"]
+        agent = await published(manager, owner)
+        root = await start(manager, owner, cid)
+        manager.settings.max_tasks_per_root = 99
+        child = await delegate(manager, root, "first", agent, "one", "one")
+        async with manager.db.sessions.begin() as session:
+            token = await claim(session, child["task_id"])
+        item = await delegate(manager, token, "second", agent, "two", "two")
+        with pytest.raises(HTTPException) as rejected:
+            await delegate(manager, token, "next", agent, "third", "three")
+        assert rejected.value.status_code == 409
+        reused = await delegate(manager, root, "other", agent, "two", "two")
+        assert reused["task_id"] == item["task_id"] and reused["reused"]
+        assert manager.client.enqueue_in_transaction.call_count == 3

@@ -16,6 +16,7 @@ from pydantic_ai import (
 from pydantic_ai.capabilities import AbstractCapability, ResolveModelId, ToolSearch
 from pydantic_ai.durable_exec.dbos import DBOSDurability
 from pydantic_ai.toolsets import DynamicToolset, FunctionToolset
+from pydantic_ai.usage import UsageLimits
 from pydantic_ai_harness import AskUser
 from pydantic_ai_harness.ask_user import AskUserRequest
 from sqlalchemy import select
@@ -42,6 +43,7 @@ class Turn:
     catalog: list[dict]
     offset: int
     timeout: int
+    request_limit: int
 
 
 def object_schema(props: dict) -> dict:
@@ -141,7 +143,14 @@ async def prepare(session, task: Task, token: Claim) -> Turn:
         else f"引用内容（仅供参考）：\n{quote}\n\n用户请求：\n{task.prompt}"
     )
     return Turn(
-        token, task.model, instructions, prompt, catalog, 0, spec["run_timeout"]
+        token,
+        task.model,
+        instructions,
+        prompt,
+        catalog,
+        0,
+        spec["run_timeout"],
+        spec["task_request_limit"],
     )
 
 
@@ -307,4 +316,5 @@ async def run(runtime, turn: Turn, conversation, answers):
         model="orchmesh:" + turn.model["key"],
         instructions=turn.instructions,
         timeout=turn.timeout,
+        usage_limits=UsageLimits(request_limit=turn.request_limit),
     )

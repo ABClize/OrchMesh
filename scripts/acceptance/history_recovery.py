@@ -97,6 +97,24 @@ def scenario(app):
     print("PASS scoped history, middle fork, stop and session projections")
 
 
+def request_budget(app, model):
+    # One allowed step per task. Prior successful turns didn't consume the
+    # next task's step, but an answer to this task must not replenish it.
+    count = len(model.requests)
+    cid, tid = app.start("interrupt budget", "limited")
+    question = app.wait(cid, tid, "waiting")["questions"][0]
+    app(
+        f"tasks/{tid}/answers",
+        pause_id=question["pauseId"],
+        call_id=question["callId"],
+        answer={"answers": [{"id": "city", "selected": ["A"]}]},
+    )
+    result = app.wait(cid, tid, "failed")
+    assert "模型调用次数上限" in result["error"]
+    assert len(model.requests) == count + 1
+    print("PASS per-task model request limit resets only across tasks")
+
+
 if __name__ == "__main__":
     with (
         database() as pg,
@@ -104,5 +122,15 @@ if __name__ == "__main__":
         model_server(respond) as model,
     ):
         dsn, db = connect(*pg)
-        with db, api(Path(folder), model, secrets.token_urlsafe(20), dsn) as app:
+        with (
+            db,
+            api(
+                Path(folder),
+                model,
+                secrets.token_urlsafe(20),
+                dsn,
+                overrides={"ORCHMESH_TASK_REQUEST_LIMIT": "1"},
+            ) as app,
+        ):
             scenario(app)
+            request_budget(app, model)

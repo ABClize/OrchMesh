@@ -120,6 +120,8 @@ class Settings(BaseSettings):
     sandbox_checkpoint_mib: int = Field(default=64, ge=1, le=512)
     skills_cli: Path = ROOT / "tools/skill-import/node_modules/skills/bin/cli.mjs"
     max_active_runs: int = Field(default=4, ge=1)
+    max_tasks_per_root: int = Field(default=32, ge=1, le=128)
+    task_request_limit: int = Field(default=50, ge=1, le=2000)
     question_timeout: int = Field(default=86400, ge=1)
     run_timeout: int = Field(default=1800, ge=1)
     web_dir: Path = ROOT / "apps/web/dist"

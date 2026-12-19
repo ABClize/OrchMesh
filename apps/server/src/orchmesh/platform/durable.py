@@ -6,7 +6,7 @@ from typing import Any
 
 from dbos import DBOS, AsyncSQLAlchemyDatasource, DBOSClient
 from pydantic_ai import Conversation, DeferredToolRequests
-from pydantic_ai.exceptions import RunTimedOut
+from pydantic_ai.exceptions import RunTimedOut, UsageLimitExceeded
 
 from ..logging import failure
 from ..models import http_client
@@ -140,6 +140,10 @@ async def run_agent_turn(token: Claim, answers: dict | None) -> RunResult:
             return RunResult(result.conversation, result.output)
         except NoLongerActive:
             return RunResult()
+        except UsageLimitExceeded:
+            return RunResult(
+                error="本任务已达到模型调用次数上限，请缩小任务范围后重试。"
+            )
         except Exception as exc:
             failure("agent.turn", exc, task_id=tid)
             return RunResult(
