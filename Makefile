@@ -54,6 +54,7 @@ test-db-upgrade:
 
 test-platform-recovery: test-db-upgrade
 	$(ACCEPT)/platform_recovery.py
+	$(ACCEPT)/collaboration.py
 	$(ACCEPT)/history_recovery.py
 	$(ACCEPT)/task_failures.py
 	$(ACCEPT)/mcp_recovery.py
