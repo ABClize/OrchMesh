@@ -148,3 +148,63 @@ async def test_new_task_resets_only_cost_and_resuming_cannot_refill_it(monkeypat
     saved.usage.requests = 10
     saved.deferred_tool_requests = object()
     assert (await history.load(None, task, resuming=True)).usage.requests == 10
+
+
+async def test_replayed_turn_appends_only_new_messages_and_keeps_the_store_revision(
+    monkeypatch,
+):
+    from pydantic_ai import Conversation, DeferredToolRequests
+    from pydantic_ai.messages import (
+        ModelRequest,
+        ModelResponse,
+        TextPart,
+        ToolCallPart,
+        ToolReturnPart,
+    )
+    from pydantic_ai.usage import RunUsage
+
+    from orchmesh.platform import history
+
+    call = ToolCallPart("question", {"which": "one"}, "c1")
+    prior = [
+        ModelRequest.user_text_prompt("inherited"),
+        ModelResponse([TextPart("answer")]),
+    ]
+    first = [ModelRequest.user_text_prompt("this task"), ModelResponse([call])]
+    paused = Conversation(
+        conversation_id="chat",
+        revision="on-disk",
+        usage=RunUsage(requests=1),
+        messages=prior + first,
+        new_message_index=4,
+        deferred_tool_requests=DeferredToolRequests(
+            calls=[call], metadata={"c1": {"ref": "abc"}}
+        ),
+    )
+    paused.messages[-1].metadata = {"start": 3}
+    replay = history.unpack(history.pack(paused))
+    assert replay == paused and replay.new_message_index == 4
+    additions = [
+        ModelRequest(parts=[ToolReturnPart("question", "answered", "c1")]),
+        ModelResponse([TextPart("done")]),
+    ]
+    replay.messages.extend(additions)
+    replay.deferred_tool_requests = None
+    replay.usage.requests += 1
+    task_only = history.window(replay, len(prior))
+    assert task_only.messages == first + additions and task_only.new_message_index == 2
+    assert len(replay.messages) == 6 and replay.new_message_index == 4
+    with pytest.raises(ValueError):
+        history.window(replay, 5)
+    log = SimpleNamespace(save=AsyncMock(return_value=[SimpleNamespace(id="latest")]))
+    monkeypatch.setattr(history, "store", AsyncMock(return_value=log))
+    task = SimpleNamespace(session_id="chat", owner_id="owner")
+    assert (await history.save(None, task, task_only))["head"] == "latest"
+    delta = log.save.await_args.args[0]
+    assert delta.revision == "on-disk" and delta.usage.requests == 2
+    assert delta.messages == additions and delta.new_message_index == 0
+    assert log.save.await_args.kwargs["scope"] == "owner"
+    task_only.new_message_index = None
+    with pytest.raises(ValueError):
+        await history.save(None, task, task_only)
+    log.save.assert_awaited_once()

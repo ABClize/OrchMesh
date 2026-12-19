@@ -44,6 +44,7 @@ class Turn:
     offset: int
     timeout: int
     request_limit: int
+    history_base: int = 0
 
 
 def object_schema(props: dict) -> dict:
@@ -218,10 +219,11 @@ class InspectRequest(AbstractCapability[Turn]):
                 tools_for_request,
                 ctx.deps.offset,
             )
+            omitted = ctx.deps.history_base + start
             last.metadata = {
                 **(last.metadata or {}),
                 "orchmesh_tools": [d.name for d in tools_for_request],
-                **({"orchmesh_history_from": start} if start else {}),
+                **({"orchmesh_history_from": omitted} if omitted else {}),
             }
             if start:
                 return replace(

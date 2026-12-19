@@ -7,11 +7,12 @@ from typing import Any
 from dbos import DBOS, AsyncSQLAlchemyDatasource, DBOSClient
 from pydantic_ai import Conversation, DeferredToolRequests
 from pydantic_ai.exceptions import RunTimedOut, UsageLimitExceeded
+from pydantic_ai.messages import ModelRequest
 
 from ..logging import failure
 from ..models import http_client
 from . import agent, history, lifecycle, remote_tools, transcript
-from .context import InputTooLarge
+from .context import InputTooLarge, fit_history
 from .coordination import Claim, NoLongerActive, authorized, claim, locked_task
 from .dispatch import QUEUE, VERSION
 from .pauses import pause
@@ -50,6 +51,19 @@ async def read_turn(token: Claim, resuming: bool):
                 if size < 0:
                     raise ValueError("Invalid history prefix")
         connections = await remote_tools.profiles(session, current().settings, task)
+    # Bound the replay snapshot before DBOS persists it. InspectRequest will
+    # further narrow this window using the actual tools for each model request.
+    omitted = 0
+    if size:
+        candidate = list(conversation.messages)
+        if not resuming:
+            candidate.append(
+                ModelRequest.user_text_prompt(
+                    turn.prompt, instructions=turn.instructions
+                )
+            )
+        omitted = fit_history(turn.model, candidate, [], size)
+        conversation = history.window(conversation, omitted)
     catalog, failed = await remote_tools.discover(connections, current().settings)
     if failed:
         turn = replace(
@@ -58,7 +72,13 @@ async def read_turn(token: Claim, resuming: bool):
             + "\n当前无法读取以下 MCP 连接的工具，不能声称已执行。"
             + "、".join(failed),
         )
-    return replace(turn, offset=size, catalog=turn.catalog + catalog), conversation
+    turn = replace(
+        turn,
+        offset=size - omitted,
+        history_base=omitted,
+        catalog=turn.catalog + catalog,
+    )
+    return turn, history.pack(conversation)
 
 
 async def publish_turn(token: Claim, conversation, output, state: dict) -> str | None:
@@ -121,7 +141,6 @@ class RunResult:
     conversation: Conversation | None = None
     output: str | DeferredToolRequests | None = None
     error: str | None = None
-    offset: int = 0
 
 
 @DBOS.workflow()
@@ -137,9 +156,11 @@ async def run_agent_turn(token: Claim, answers: dict | None) -> RunResult:
     async with app.model_slots:
         app.active_runs.add(tid)
         try:
-            turn, conversation = await read_turn(token, answers is not None)
-            result = await agent.run(runtime, turn, conversation, answers)
-            return RunResult(result.conversation, result.output, offset=turn.offset)
+            turn, packed = await read_turn(token, answers is not None)
+            result = await agent.run(runtime, turn, history.unpack(packed), answers)
+            return RunResult(
+                history.window(result.conversation, turn.offset), result.output
+            )
         except NoLongerActive:
             return RunResult()
         except InputTooLarge:
@@ -190,9 +211,7 @@ async def run_and_publish(
     # Replay can return a completed child with no stream events. Rebuild only
     # this task's suffix. Uncommitted present receipts stay pending.
     try:
-        current().live[tid] = transcript.project(
-            result.conversation.messages[result.offset :]
-        )
+        current().live[tid] = transcript.project(result.conversation.messages)
     except Exception as exc:
         failure("task.preview", exc, task_id=tid)
 
