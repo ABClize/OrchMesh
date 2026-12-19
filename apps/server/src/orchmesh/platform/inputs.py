@@ -70,7 +70,7 @@ def router(auth, db, settings):
             if await session.scalar(
                 select(Task.id).where(
                     Task.conversation_id == conversation_id,
-                    Task.status.in_(("queued", "running", "waiting")),
+                    Task.outcome.is_(None),
                 )
             ):
                 raise HTTPException(409, "Upload before starting a task")

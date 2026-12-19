@@ -15,9 +15,9 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select, true
 
 from ..auth import bearer
-from ..storage import Artifact, Conversation, Task, TaskWait, User
+from ..storage import Artifact, Conversation, Task, PendingAction, User
 from . import sessions
-from .engine import ACTIVE
+from ..storage import ACTIVE
 
 
 class TaskNode(BaseModel):

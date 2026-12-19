@@ -16,6 +16,7 @@ from ..storage import (
     Memory,
     Preference,
     Task,
+    TaskInput,
     User,
 )
 from .mcp import McpBinding, agent_mcp_choices, freeze_agent_mcps
@@ -307,10 +308,13 @@ def router(auth, db):
             frozen = await freeze_definition(session, agent)
             trials = (
                 await session.scalars(
-                    select(Task).where(
-                        Task.agent_id == "draft:" + agent.id,
+                    select(Task)
+                    .join(TaskInput, TaskInput.task_id == Task.id)
+                    .where(
+                        TaskInput.execution_spec["agent_id"].as_string()
+                        == "draft:" + agent.id,
                         Task.owner_id == agent.owner_id,
-                        Task.status == "completed",
+                        Task.outcome == "succeeded",
                     )
                 )
             ).all()

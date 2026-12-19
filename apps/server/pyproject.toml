@@ -3,29 +3,34 @@ name = "orchmesh-server"
 version = "0.1.0"
 requires-python = ">=3.12"
 dependencies = [
-    "a2a-sdk[http-server,postgresql]==1.2.3",
     "aiosqlite>=0.22.1",
     "alembic>=1.20.1",
+    "asyncpg==0.32.0",
+    "boxlite==0.10.8",
     "cryptography>=50.0.2",
     "dbos==3.9.0",
     "email-validator>=2.3.0",
     "fastapi>=0.162.0",
     "fastapi-cli>=0.0.32",
     "httpx>=0.28.1",
+    "httpx2>=2.16.0",
+    "jsonschema>=4.24",
     "limits>=5.8.0",
+    "mcp==2.4.0",
     "psycopg[binary,pool]>=3.3.10",
     "pwdlib[argon2,bcrypt]>=0.3.1",
+    "pydantic-ai-harness[boxlite]==0.83.0",
+    "pydantic-ai-slim[anthropic,dbos,mcp,openai]==2.83.0",
     "pydantic-settings>=2.16.1",
+    "pyyaml>=6.0.3",
     "pyjwt>=2.15.1",
     "python-multipart>=0.0.32",
-    "sqlalchemy[asyncio]>=2.0.55",
+    "sqlalchemy[asyncio]>=2.1.10",
     "uvicorn[standard]>=0.54.0",
 ]
 
 [dependency-groups]
 dev = [
-    "httpx>=0.28.1",
-    "httpx2>=2.16.0",
     "pyright>=1.1.414",
     "pytest>=9.1.1",
     "pytest-asyncio>=1.4.0",

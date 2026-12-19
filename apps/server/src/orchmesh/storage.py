@@ -1,9 +1,23 @@
 import uuid
 from datetime import UTC, datetime
 
-from sqlalchemy import JSON, String, Text, UniqueConstraint, false
+from sqlalchemy import (
+    JSON,
+    BigInteger,
+    CheckConstraint,
+    DateTime,
+    Index,
+    String,
+    Text,
+    UniqueConstraint,
+    case,
+    false,
+)
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
+from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
-from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+from sqlalchemy.ext.hybrid import hybrid_property
+from sqlalchemy.orm import DeclarativeBase, Mapped, foreign, mapped_column, relationship
 
 from .config import Settings
 
@@ -41,7 +55,7 @@ class Conversation(Base):
     archived: Mapped[bool] = mapped_column(default=False)
     legacy: Mapped[bool] = mapped_column(default=False)
     legacy_messages: Mapped[list] = mapped_column(JSON, default=list)
-    # DSH owns native history. SQL stores only its identity and immutable fork binding.
+    # Harness holds model history. Fork metadata pins an authorized file snapshot.
     session_id: Mapped[str | None] = mapped_column(String(64), unique=True)
     session_fork: Mapped[dict | None] = mapped_column(JSON)
     history_notice: Mapped[str | None] = mapped_column(Text)
@@ -199,58 +213,269 @@ class AgentComment(Base):
     )
 
 
+# New execution rows never point at a DSH log. Alembic preserves old logs and
+# the original task rows separately for historical reference.
+ACTIVE = ("accepted", "running", "waiting", "cancelling")
+SETTLED = ("succeeded", "failed", "cancelled", "expired")
+JSON_VALUE = JSON(none_as_null=True).with_variant(
+    JSONB(none_as_null=True), "postgresql"
+)
+
+
+def now_utc() -> datetime:
+    return datetime.now(UTC)
+
+
+def utc(value: datetime) -> datetime:
+    # SQLite test databases don't round-trip timezone information.
+    return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
+
+
+class TaskInput(Base):
+    """Frozen once on admission. Secrets are resolved by reference at dispatch."""
+
+    __tablename__ = "task_input"
+    task_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    request_body: Mapped[dict] = mapped_column(JSON_VALUE)
+    execution_spec: Mapped[dict] = mapped_column(JSON_VALUE)
+    session_key: Mapped[str] = mapped_column(String(128), index=True)
+    start_after_entry: Mapped[str | None] = mapped_column(String(128))
+    retry_of: Mapped[str | None] = mapped_column(String(64))
+
+
 class Task(Base):
     __tablename__ = "task"
-    __table_args__ = (UniqueConstraint("owner_id", "request_id"),)
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
     owner_id: Mapped[uuid.UUID] = mapped_column(index=True)
-    request_id: Mapped[str] = mapped_column(String(128))
     conversation_id: Mapped[str] = mapped_column(String(128), index=True)
-    # NULL identifies the pre-native, task-local Session layout; never backfill it.
-    session_id: Mapped[str | None] = mapped_column(String(64), index=True)
-    session_start_seq: Mapped[int | None] = mapped_column()
-    session_end_seq: Mapped[int | None] = mapped_column()
     root_id: Mapped[str] = mapped_column(String(64), index=True)
     parent_id: Mapped[str | None] = mapped_column(String(64), index=True)
-    agent_id: Mapped[str | None] = mapped_column(String(64))
+    request_key: Mapped[str] = mapped_column(String(128))
     version_id: Mapped[str | None] = mapped_column(String(64))
-    definition: Mapped[dict] = mapped_column(JSON)
-    continuation_prompt: Mapped[str | None] = mapped_column(Text)
-    platform_prompt: Mapped[str | None] = mapped_column(Text)
-    prompt: Mapped[str] = mapped_column(Text)
-    context: Mapped[list] = mapped_column(JSON, default=list)
-    model: Mapped[dict] = mapped_column(JSON, default=dict)
-    status: Mapped[str] = mapped_column(String(32), default="queued", index=True)
-    messages: Mapped[list] = mapped_column(JSON, default=list)
-    questions: Mapped[list] = mapped_column(JSON, default=list)
-    finished_at: Mapped[str | None] = mapped_column(String(64))
-    sandbox: Mapped[bool] = mapped_column(default=False)
-    # Container/SSH/skill staging cleanup, not deletion of the persistent workspace.
-    workspace_cleaned_at: Mapped[str | None] = mapped_column(String(64))
-    a2a_id: Mapped[str | None] = mapped_column(String(128))
-    a2a_context: Mapped[str | None] = mapped_column(String(128))
-    error: Mapped[str | None] = mapped_column(Text)
-    revision: Mapped[int] = mapped_column(default=0)
-    # Management-list removal must not alter execution, deduplication or chat history.
-    admin_deleted_at: Mapped[str | None] = mapped_column(String(64))
-    created_at: Mapped[str] = mapped_column(
-        default=lambda: datetime.now(UTC).isoformat()
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=now_utc
+    )
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    stop_requested_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    outcome: Mapped[str | None] = mapped_column(String(16))
+    resolution: Mapped[dict | None] = mapped_column(JSON_VALUE)
+    pause_id: Mapped[str | None] = mapped_column(String(64))
+    writer_epoch: Mapped[int] = mapped_column(BigInteger, default=0)
+    revision: Mapped[int] = mapped_column(BigInteger, default=0)
+    admin_hidden_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    inputs: Mapped[TaskInput] = relationship(
+        primaryjoin=lambda: Task.id == foreign(TaskInput.task_id),
+        lazy="selectin",
+        uselist=False,
+        cascade="save-update, merge",
+    )
+    version: Mapped[AgentVersion | None] = relationship(
+        primaryjoin=lambda: foreign(Task.version_id) == AgentVersion.id,
+        lazy="selectin",
+        viewonly=True,
+    )
+    __table_args__ = (
+        CheckConstraint(
+            "(parent_id IS NULL) = (root_id = id)", name="task_root_identity"
+        ),
+        CheckConstraint("parent_id IS NULL OR parent_id <> id", name="task_not_self"),
+        CheckConstraint(
+            "length(request_key) BETWEEN 1 AND 128", name="task_key_length"
+        ),
+        CheckConstraint("writer_epoch >= 0 AND revision >= 0", name="task_counters"),
+        CheckConstraint(
+            "outcome IN ('succeeded','failed','cancelled','expired')",
+            name="task_outcomes",
+        ),
+        CheckConstraint(
+            "(outcome IS NULL) = (finished_at IS NULL) "
+            "AND (outcome IS NULL) = (resolution IS NULL)",
+            name="task_complete_result",
+        ),
+        CheckConstraint(
+            "pause_id IS NULL OR (started_at IS NOT NULL AND outcome IS NULL)",
+            name="task_active_pause",
+        ),
+        CheckConstraint(
+            "outcome IS NULL OR (outcome = 'cancelled') "
+            "= (stop_requested_at IS NOT NULL)",
+            name="task_stop_confirmed",
+        ),
+        CheckConstraint(
+            "outcome NOT IN ('succeeded','expired') OR started_at IS NOT NULL",
+            name="task_started",
+        ),
+        Index(
+            "uq_task_request",
+            owner_id,
+            request_key,
+            unique=True,
+            postgresql_where=parent_id.is_(None),
+            sqlite_where=parent_id.is_(None),
+        ),
+        Index(
+            "uq_task_work",
+            owner_id,
+            root_id,
+            request_key,
+            unique=True,
+            postgresql_where=parent_id.is_not(None),
+            sqlite_where=parent_id.is_not(None),
+        ),
+        Index(
+            "uq_task_active_root",
+            owner_id,
+            conversation_id,
+            unique=True,
+            postgresql_where=parent_id.is_(None) & outcome.is_(None),
+            sqlite_where=parent_id.is_(None) & outcome.is_(None),
+        ),
+    )
+    # SQLAlchemy also guards writes made by other ORM paths (e.g. admin hide).
+    __mapper_args__ = {"version_id_col": revision}
+
+    @hybrid_property
+    def status(self) -> str:
+        if self.outcome:
+            return self.outcome
+        if self.stop_requested_at:
+            return "cancelling"
+        if self.pause_id:
+            return "waiting"
+        return "running" if self.started_at else "accepted"
+
+    @status.inplace.expression
+    @classmethod
+    def _phase(cls):
+        return case(
+            (cls.outcome.is_not(None), cls.outcome),
+            (cls.stop_requested_at.is_not(None), "cancelling"),
+            (cls.pause_id.is_not(None), "waiting"),
+            (cls.started_at.is_(None), "accepted"),
+            else_="running",
+        )
+
+    @property
+    def definition(self) -> dict:
+        base = self.version.definition if self.version else {}
+        return {**base, **self.inputs.execution_spec.get("definition", {})}
+
+    @property
+    def agent_id(self) -> str | None:
+        return self.inputs.execution_spec.get("agent_id")
+
+    @property
+    def session_id(self) -> str:
+        return self.inputs.session_key
+
+    @property
+    def legacy(self) -> bool:
+        return bool(self.inputs.execution_spec.get("legacy"))
+
+    @property
+    def model(self) -> dict:
+        return self.inputs.execution_spec["model"]
+
+    @property
+    def prompt(self) -> str:
+        return self.inputs.request_body["prompt"]
+
+    @property
+    def error(self) -> str | None:
+        return (self.resolution or {}).get("error")
+
+
+class Delegation(Base):
+    __tablename__ = "delegation"
+    caller_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    turn_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    call_id: Mapped[str] = mapped_column(String(256), primary_key=True)
+    target_id: Mapped[str] = mapped_column(String(64), index=True)
+    reused: Mapped[bool]
+    __table_args__ = (
+        CheckConstraint("caller_id <> target_id", name="delegation_not_self"),
     )
 
 
-class ToolReceipt(Base):
-    __tablename__ = "tool_receipt"
-    id: Mapped[str] = mapped_column(String(256), primary_key=True)
-    task_id: Mapped[str] = mapped_column(String(64), index=True)
-    result: Mapped[dict] = mapped_column(JSON)
+class PendingAction(Base):
+    __tablename__ = "pending_action"
+    task_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    pause_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    call_id: Mapped[str] = mapped_column(String(256), primary_key=True)
+    kind: Mapped[str] = mapped_column(String(16))
+    wait_mode: Mapped[str | None] = mapped_column(String(8))
+    depends_on: Mapped[list[str] | None] = mapped_column(
+        ARRAY(String(64)).with_variant(JSON(none_as_null=True), "sqlite")
+    )
+    payload: Mapped[dict] = mapped_column(JSON_VALUE)
+    deadline: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    resolution: Mapped[dict | None] = mapped_column(JSON_VALUE)
+    __table_args__ = (
+        CheckConstraint(
+            "kind IN ('question','wait','review','join')", name="action_kind"
+        ),
+        CheckConstraint("wait_mode IN ('any','all')", name="action_mode"),
+        CheckConstraint(
+            "(kind IN ('wait','join')) = (depends_on IS NOT NULL) "
+            "AND (depends_on IS NULL) = (wait_mode IS NULL)",
+            name="action_dependencies",
+        ),
+        CheckConstraint("kind <> 'join' OR wait_mode = 'all'", name="join_all"),
+        CheckConstraint(
+            "(resolved_at IS NULL) = (resolution IS NULL)", name="action_answer"
+        ),
+        Index(
+            "ix_action_open_waits",
+            depends_on,
+            postgresql_using="gin",
+            postgresql_where=resolved_at.is_(None),
+        ).ddl_if(dialect="postgresql"),
+    )
 
 
-class Answer(Base):
-    __tablename__ = "task_answer"
-    id: Mapped[str] = mapped_column(String(256), primary_key=True)
-    task_id: Mapped[str] = mapped_column(String(64), index=True)
-    call_id: Mapped[str] = mapped_column(String(128))
-    answer: Mapped[dict] = mapped_column(JSON)
+class Operation(Base):
+    __tablename__ = "task_operation"
+    task_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    operation_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    writer_epoch: Mapped[int] = mapped_column(BigInteger)
+    tool: Mapped[str] = mapped_column(String(256))
+    input_ref: Mapped[str] = mapped_column(String(64))
+    registered_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=now_utc
+    )
+    receipt: Mapped[dict | None] = mapped_column(JSON_VALUE)
+    __table_args__ = (
+        Index(
+            "uq_task_inflight",
+            task_id,
+            unique=True,
+            postgresql_where=receipt.is_(None),
+            sqlite_where=receipt.is_(None),
+        ),
+    )
+
+
+class SandboxBinding(Base):
+    __tablename__ = "sandbox_binding"
+    task_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    generation: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    creation_key: Mapped[str] = mapped_column(String(128), unique=True)
+    instance_id: Mapped[str | None] = mapped_column(String(128))
+    checkpoint_ref: Mapped[str | None] = mapped_column(String(128))
+    evidence: Mapped[dict] = mapped_column(JSON_VALUE, default=dict)
+    released_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    __table_args__ = (
+        Index(
+            "uq_task_active_sandbox",
+            task_id,
+            unique=True,
+            postgresql_where=released_at.is_(None),
+            sqlite_where=released_at.is_(None),
+        ),
+    )
 
 
 class Artifact(Base):
@@ -304,7 +529,10 @@ class Knowledge(Base):
 
 class Database:
     def __init__(self, settings: Settings):
-        self.engine = create_async_engine(settings.database_url, hide_parameters=True)
+        url = make_url(settings.database_url)
+        if url.get_backend_name() == "postgresql":
+            url = url.set(drivername="postgresql+asyncpg")
+        self.engine = create_async_engine(url, hide_parameters=True, pool_pre_ping=True)
         self.sessions = async_sessionmaker(self.engine, expire_on_commit=False)
 
     async def session(self):
@@ -318,11 +546,3 @@ async def require_record(session, model, identifier):
     if record is None:
         raise ValueError(f"Missing {model.__tablename__} record")
     return record
-
-
-class TaskWait(Base):
-    mode: Mapped[str] = mapped_column(String(8), default="all", server_default="all")
-    __tablename__ = "task_wait"
-    waiter_id: Mapped[str] = mapped_column(String(64), primary_key=True)
-    dependency_id: Mapped[str] = mapped_column(String(64), primary_key=True)
-    root_id: Mapped[str] = mapped_column(String(64), index=True)

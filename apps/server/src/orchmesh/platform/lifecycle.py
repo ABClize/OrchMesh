@@ -1,0 +1,207 @@
+"""Only this module may publish a task outcome. Run within the caller's transaction."""
+
+import uuid
+from dataclasses import dataclass
+from typing import Literal
+
+from fastapi import HTTPException
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from ..storage import PendingAction, SandboxBinding, Task, utc
+from .coordination import Claim, NoLongerActive, locked_task, same_tree
+from .dispatch import Dispatch
+from .pauses import Action, clock, notify_waiters, pause, resolve
+
+Outcome = Literal["succeeded", "failed", "expired", "cancelled"]
+
+
+@dataclass(frozen=True)
+class Next:
+    token: Claim | None = None
+    results: dict | None = None
+    timeout: float | None = None
+    state: dict | None = None
+
+
+async def actions(session, task):
+    return list(
+        await session.scalars(
+            select(PendingAction)
+            .where(
+                PendingAction.task_id == task.id,
+                PendingAction.pause_id == task.pause_id,
+            )
+            .order_by(PendingAction.call_id)
+        )
+    )
+
+
+async def active_children(session, task):
+    return list(
+        await session.scalars(
+            same_tree(task)
+            .where(Task.parent_id == task.id, Task.outcome.is_(None))
+            .order_by(Task.id)
+        )
+    )
+
+
+async def stop_tree(session: AsyncSession, dispatch: Dispatch, task: Task) -> None:
+    if task.outcome or task.stop_requested_at:
+        return
+    tree = list(
+        await session.scalars(
+            same_tree(task)
+            .where(Task.outcome.is_(None))
+            .order_by(Task.id)
+            .with_for_update()
+        )
+    )
+    by_parent: dict[str, list[Task]] = {}
+    for child in tree:
+        if child.parent_id:
+            by_parent.setdefault(child.parent_id, []).append(child)
+    branch = [task]
+    for parent in branch:
+        branch.extend(by_parent.get(parent.id, []))
+    at = await clock(session)
+    for target in branch:
+        if not target.stop_requested_at:
+            target.stop_requested_at = at
+            target.writer_epoch += 1
+    # Leaves first. A stop does not follow reuse or waiting edges.
+    await dispatch.enqueue(
+        session, "close_tasks", f"close/{task.id}", [t.id for t in reversed(branch)]
+    )
+
+
+async def stop(service, owner: uuid.UUID, cid: str, tid: str) -> str:
+    async with service.db.sessions.begin() as session:
+        task = await locked_task(session, tid, owner)
+        if task.conversation_id != cid:
+            raise HTTPException(404, "Task not found")
+        await stop_tree(session, service, task)
+        return task.status
+
+
+async def _settle(
+    session: AsyncSession,
+    dispatch: Dispatch,
+    task: Task,
+    outcome: Outcome,
+    result: dict,
+) -> None:
+    if task.outcome or (outcome == "cancelled") != (task.stop_requested_at is not None):
+        raise NoLongerActive
+    if await active_children(session, task):
+        raise ValueError("Active children cannot be orphaned")
+    if await session.scalar(
+        select(SandboxBinding.task_id).where(
+            SandboxBinding.task_id == task.id, SandboxBinding.released_at.is_(None)
+        )
+    ):
+        raise ValueError("The sandbox has not been released")
+    at = await clock(session)
+    if task.pause_id:
+        for row in await actions(session, task):
+            if not row.resolved_at:
+                resolve(row, at, closed=outcome)
+    task.pause_id = None
+    task.finished_at = at
+    task.outcome = outcome
+    task.resolution = {
+        "head": task.inputs.start_after_entry,
+        "source_session": task.inputs.execution_spec.get("source_session"),
+        "checkpoint": task.inputs.execution_spec.get("checkpoint"),
+        **result,
+    }
+    await notify_waiters(session, dispatch, task, at)
+
+
+async def confirm_stop(session: AsyncSession, dispatch: Dispatch, tid: str) -> None:
+    """The control workflow has revoked the worker and verified VM exit."""
+    task = await locked_task(session, tid)
+    if task.outcome == "cancelled":
+        return
+    await _settle(session, dispatch, task, "cancelled", {})
+
+
+async def finish(
+    session: AsyncSession,
+    dispatch: Dispatch,
+    token: Claim,
+    outcome: Outcome,
+    result: dict,
+) -> str | None:
+    task = await locked_task(session, token.task_id)
+    token.verify(task)
+    if outcome == "cancelled":
+        raise ValueError("Only the stop workflow can confirm cancellation")
+    children = await active_children(session, task)
+    if not children:
+        await _settle(session, dispatch, task, outcome, result)
+        return None
+    if outcome != "succeeded":
+        for child in children:
+            await stop_tree(session, dispatch, child)
+    return await pause(
+        session,
+        token,
+        [
+            Action(
+                "finish",
+                "join",
+                {
+                    "mode": "all",
+                    "task_ids": [c.id for c in children],
+                    "outcome": outcome,
+                    "result": result,
+                },
+            )
+        ],
+    )
+
+
+async def advance(
+    session: AsyncSession, dispatch: Dispatch, tid: str, pid: str
+) -> Next | None:
+    task = await locked_task(session, tid)
+    if task.status != "waiting" or task.pause_id != pid:
+        raise NoLongerActive
+    rows = await actions(session, task)
+    if not rows:
+        raise ValueError("Incomplete pause")
+    at = await clock(session)
+    unresolved = [r for r in rows if not r.resolved_at]
+    deadlines = [
+        utc(r.deadline) for r in unresolved if r.deadline and r.kind == "question"
+    ]
+    expired = bool(deadlines and min(deadlines) <= at)
+    if unresolved and not expired:
+        return Next(
+            timeout=(min(deadlines) - at).total_seconds() if deadlines else None
+        )
+    task.pause_id = None
+    task.writer_epoch += 1
+    token = Claim.current(task)
+    state = rows[0].payload.get("state", {})
+    if expired:
+        for row in unresolved:
+            resolve(row, at, closed="expired")
+        await session.flush()
+        join = await finish(
+            session, dispatch, token, "expired", {"error": "提问已超时。"}
+        )
+        return Next(state={"join": join}) if join else None
+    if rows[0].kind == "join":
+        candidate = rows[0].payload
+        await _settle(
+            session, dispatch, task, candidate["outcome"], candidate["result"]
+        )
+        return None
+    return Next(
+        token=token,
+        results={r.call_id: r.resolution["result"] for r in rows},
+        state=state,
+    )

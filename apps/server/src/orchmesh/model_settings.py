@@ -12,8 +12,7 @@ from sqlalchemy import select
 from .config import ModelProfile
 from .dsh.model_probe import probe_model
 from .model_registry import stored_catalog, write_catalog
-from .platform.engine import ACTIVE
-from .storage import Task, User
+from .storage import ACTIVE, Task, User
 
 
 class ModelWrite(ModelProfile):

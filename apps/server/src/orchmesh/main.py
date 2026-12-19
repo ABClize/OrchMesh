@@ -20,7 +20,7 @@ from .config import Settings
 from .logging import application_logging, failure, logger
 from .platform.capabilities import ExplicitSkill
 from .projects import ProjectRead
-from .storage import Artifact, Conversation, Database, User
+from .storage import Conversation, Database, User
 from .workspace import router as workspace_router
 
 
@@ -67,8 +67,14 @@ class ReasoningPreference(BaseModel):
     model_id: str | None = Field(default=None, min_length=1, max_length=128)
 
 
+class StopTask(BaseModel):
+    task_id: str = Field(min_length=1, max_length=64)
+
+
 class QuestionAnswer(BaseModel):
-    call_id: str
+    model_config = ConfigDict(extra="forbid")
+    pause_id: str = Field(min_length=1, max_length=64)
+    call_id: str = Field(min_length=1, max_length=256)
     answer: dict
 
 
@@ -106,15 +112,14 @@ class Snapshot(BaseModel):
 def create_app(settings: Settings | None = None, containers=None) -> FastAPI:
     from .model_settings import router as model_settings_router
     from .platform.catalog import router as catalog_router
-    from .platform.engine import ACTIVE, Engine
-    from .platform.protocol import Protocol
+    from .platform.tasks import Tasks
     from .prompt_settings import router as prompt_settings_router
-    from .storage import Project, Task
+    from .storage import ACTIVE, Project, Task
 
     settings = settings or Settings()
     settings.secret()
     db = Database(settings)
-    manager = Engine(db, settings)
+    manager = Tasks(db, settings)
     auth = Auth(db, settings)
 
     @asynccontextmanager
@@ -128,8 +133,6 @@ def create_app(settings: Settings | None = None, containers=None) -> FastAPI:
                     async with db.sessions.begin() as session:
                         await ensure_builtins(session)
                     await bootstrap(db, settings)
-                    assert manager.protocol is not None
-                    await manager.protocol.initialize()
                     await manager.start()
                     yield
                 finally:
@@ -181,7 +184,6 @@ def create_app(settings: Settings | None = None, containers=None) -> FastAPI:
     from .admin import router as admin_router
 
     app.include_router(admin_router(auth, db, manager))
-    manager.protocol = Protocol(manager, auth, app)
 
     @app.middleware("http")
     async def request_log(request: Request, call_next):
@@ -546,58 +548,27 @@ def create_app(settings: Settings | None = None, containers=None) -> FastAPI:
 
     @app.post("/api/conversations/{conversation_id}/stop")
     async def stop(
-        conversation_id: str, user: Annotated[User, Depends(auth.current_user)]
+        conversation_id: str,
+        body: StopTask,
+        user: Annotated[User, Depends(auth.current_user)],
     ) -> dict[str, str]:
+        from .platform.lifecycle import stop as request_stop
+
         await owned(conversation_id, user)
-        await manager.stop(user.id, conversation_id)
-        return {"status": "stopped"}
+        return {
+            "status": await request_stop(
+                manager, user.id, conversation_id, body.task_id
+            )
+        }
 
     @app.get("/api/conversations/{conversation_id}/tasks")
     async def tasks(
         conversation_id: str, user: Annotated[User, Depends(auth.current_user)]
     ) -> list[dict]:
         await owned(conversation_id, user)
-        async with db.sessions() as session:
-            values = (
-                await session.scalars(
-                    select(Task)
-                    .where(
-                        Task.conversation_id == conversation_id,
-                        Task.owner_id == user.id,
-                    )
-                    .order_by(Task.created_at)
-                )
-            ).all()
-            artifacts = (
-                await session.scalars(
-                    select(Artifact).where(
-                        Artifact.conversation_id == conversation_id,
-                        Artifact.owner_id == user.id,
-                        Artifact.task_id != "input",
-                    )
-                )
-            ).all()
-        return [
-            {
-                "id": t.id,
-                "parent_id": t.parent_id,
-                "agent_id": t.agent_id,
-                "prompt": t.prompt,
-                "status": t.status,
-                "questions": t.questions,
-                "sandbox": t.sandbox,
-                "artifacts": [
-                    {
-                        "name": item.name,
-                        "size": item.size,
-                        "path": f"@artifacts/{item.id}/{item.name}",
-                    }
-                    for item in artifacts
-                    if item.task_id == t.id
-                ],
-            }
-            for t in values
-        ]
+        from .platform.views import task_listing
+
+        return await task_listing(db, conversation_id, user.id)
 
     @app.post("/api/tasks/{task_id}/answers")
     async def answer(
@@ -605,65 +576,11 @@ def create_app(settings: Settings | None = None, containers=None) -> FastAPI:
         body: QuestionAnswer,
         user: Annotated[User, Depends(auth.current_user)],
     ) -> dict:
-        from .storage import Answer
+        from .platform.pauses import answer_action
 
-        async with db.sessions.begin() as session:
-            task = await session.scalar(
-                select(Task).where(Task.id == task_id).with_for_update()
-            )
-            if not task or task.owner_id != user.id:
-                raise HTTPException(404, "Task not found")
-            key = f"{task_id}:{body.call_id}"
-            old = await session.get(Answer, key)
-            if old and old.answer != body.answer:
-                raise HTTPException(409, "Question already answered differently")
-            if not old:
-                pending = next(
-                    (q for q in task.questions if q["callId"] == body.call_id), None
-                )
-                if pending is None or task.status not in ("running", "waiting"):
-                    raise HTTPException(409, "Question is not pending")
-                if (
-                    pending.get("deadline")
-                    and pending["deadline"] <= datetime.now(UTC).timestamp() * 1000
-                ):
-                    raise HTTPException(409, "提问已超时，请直接发送消息继续。")
-                answers = body.answer.get("answers")
-                expected = {q["id"] for q in pending["questions"]}
-                if (
-                    not isinstance(answers, list)
-                    or len(answers) != len(expected)
-                    or any(not isinstance(a, dict) for a in answers)
-                    or {a.get("id") for a in answers} != expected
-                    or any(
-                        not isinstance(a.get("selected", []), list)
-                        or not isinstance(a.get("custom", ""), str)
-                        or not (a.get("selected") or a.get("custom", "").strip())
-                        for a in answers
-                    )
-                ):
-                    raise HTTPException(422, "Answer every pending question")
-                session.add(
-                    Answer(
-                        id=key,
-                        task_id=task_id,
-                        call_id=body.call_id,
-                        answer=body.answer,
-                    )
-                )
-                client = manager.client
-                if client is None:
-                    raise HTTPException(503, "任务服务暂未就绪")
-                connection = await session.connection()
-                await connection.run_sync(
-                    lambda conn: client.send_in_transaction(
-                        conn,
-                        task_id,
-                        body.model_dump(),
-                        topic="answer",
-                        idempotency_key=key,
-                    )
-                )
+        await answer_action(
+            manager, user.id, task_id, body.pause_id, body.call_id, body.answer
+        )
         return {"status": "accepted"}
 
     async def event_owner(

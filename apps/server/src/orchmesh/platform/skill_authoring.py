@@ -14,12 +14,12 @@ from sqlalchemy.exc import IntegrityError
 
 from ..storage import (
     Conversation,
+    Operation,
     Skill,
     SkillDraft,
     SkillRevision,
     SkillSubmission,
     Task,
-    ToolReceipt,
     User,
 )
 from .skills import (
@@ -179,9 +179,9 @@ async def save_from_task(engine, task, args, key):
         # Receipt + draft commit atomically; a lost tool response never re-reads
         # mutable task files or creates a second draft on retry.
         saved = await session.get(Task, task.id, with_for_update=True)
-        receipt = await session.get(ToolReceipt, key)
+        receipt = await session.get(Operation, (task.id, key))
         if receipt:
-            return receipt.result
+            return receipt.receipt
         conversation = (
             await session.get(Conversation, saved.conversation_id) if saved else None
         )
@@ -249,7 +249,9 @@ async def save_from_task(engine, task, args, key):
                         await session.get(SkillRevision, item.revision)
                     ).definition["name"],
                 }
-                session.add(ToolReceipt(id=key, task_id=saved.id, result=result))
+                from .operations import local_receipt
+
+                session.add(local_receipt(saved, key, "save_skill_draft", args, result))
                 return result
         except HTTPException as error:
             if error.status_code == 404:

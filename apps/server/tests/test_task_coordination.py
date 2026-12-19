@@ -1,0 +1,306 @@
+"""Owner-visible behaviour of the task service, without a live worker."""
+
+from contextlib import aclosing
+from unittest.mock import Mock
+
+from conftest import authenticated
+
+from orchmesh.config import ModelProfile
+
+
+def configure(app):
+    manager = app.state.manager
+    manager.client = Mock()
+    manager.settings.models = [
+        ModelProfile(
+            key="unit",
+            name="Unit",
+            id="unit",
+            base_url="https://example.invalid/v1",
+            api_key="unit",
+        )
+    ]
+    return manager
+
+
+async def test_same_request_keeps_first_task_and_cannot_replace_its_input(app):
+    manager = configure(app)
+    async with aclosing(await authenticated(app)) as client:
+        cid = (await client.post("/api/conversations")).json()["id"]
+        url = f"/api/conversations/{cid}/runs"
+        data = {"text": "报价", "request_id": "same", "quote": "华东"}
+        first = await client.post(url, json=data)
+        assert first.status_code == 202, first.text
+        assert (await client.post(url, json=data)).json() == first.json()
+        changed = {**data, "quote": "西北"}
+        assert (await client.post(url, json=changed)).status_code == 409
+        other = {**data, "request_id": "other"}
+        assert (await client.post(url, json=other)).status_code == 409
+        tasks = (await client.get(f"/api/conversations/{cid}/tasks")).json()
+        assert [(t["id"], t["status"]) for t in tasks] == [
+            (first.json()["id"], "accepted")
+        ]
+        manager.client.enqueue_in_transaction.assert_called_once()
+
+
+async def start(engine, owner, cid, key="main"):
+    from orchmesh.platform.coordination import claim
+
+    tid = await engine.admit(owner, cid, "报价", key)
+    async with engine.db.sessions.begin() as session:
+        return await claim(session, tid)
+
+
+async def published(engine, owner, name="价格助手"):
+    import uuid
+
+    from orchmesh.storage import AgentDefinition, AgentVersion
+
+    agent_id = str(uuid.uuid4())
+    vid = str(uuid.uuid4())
+    async with engine.db.sessions.begin() as session:
+        session.add(
+            AgentDefinition(
+                id=agent_id, owner_id=owner, name=name, published_version=vid
+            )
+        )
+        session.add(
+            AgentVersion(
+                id=vid,
+                agent_id=agent_id,
+                definition={
+                    "name": name,
+                    "instructions": "只提供报价",
+                    "tools": ["collaboration"],
+                },
+            )
+        )
+    return agent_id
+
+
+async def test_two_branches_share_one_assignment_and_cannot_change_the_request(app):
+    import uuid
+
+    import pytest
+    from fastapi import HTTPException
+
+    from orchmesh.platform.coordination import claim, delegate, task_statuses
+
+    service = configure(app)
+    async with aclosing(await authenticated(app)) as client:
+        cid = (await client.post("/api/conversations")).json()["id"]
+        owner = uuid.UUID((await client.get("/api/me")).json()["id"])
+        parent = await start(service, owner, cid)
+        agent = await published(service, owner)
+        branch = await delegate(service, parent, "a", agent, "汇总", "summary")
+        async with service.db.sessions.begin() as session:
+            peer = await claim(session, branch["task_id"])
+        order = (agent, "查价格", "price")
+        first = await delegate(service, parent, "b", *order)
+        assert await delegate(service, parent, "b", *order) == first
+        second = await delegate(service, peer, "c", *order)
+        assert first["task_id"] == second["task_id"]
+        assert not first["reused"] and second["reused"]
+        for call, key in [("d", "price"), ("b", "changed")]:
+            with pytest.raises(HTTPException) as exc:
+                await delegate(service, parent, call, agent, "换内容", key)
+            assert exc.value.status_code == 409
+        assert service.client.enqueue_in_transaction.call_count == 3
+        summary = await task_statuses(service, peer)
+        assert len(summary) == 3
+        assert all("prompt" not in t for t in summary)
+        assert (
+            next(t for t in summary if t["id"] == first["task_id"])["parent_id"]
+            == parent.task_id
+        )
+
+
+async def series(app, client, count=2):
+    import uuid
+
+    from orchmesh.platform.coordination import claim, delegate
+
+    service = configure(app)
+    cid = (await client.post("/api/conversations")).json()["id"]
+    owner = uuid.UUID((await client.get("/api/me")).json()["id"])
+    root = await start(service, owner, cid)
+    agent = await published(service, owner)
+    children = []
+    for i in range(count):
+        tid = (
+            await delegate(
+                service, root, f"call-{i}", agent, f"查价格 {i}", f"price-{i}"
+            )
+        )["task_id"]
+        async with service.db.sessions.begin() as session:
+            children.append(await claim(session, tid))
+    return service, root, *children
+
+
+def question():
+    from orchmesh.platform.pauses import Action
+
+    return Action(
+        "ask",
+        "question",
+        {
+            "questions": [
+                {
+                    "header": "地区",
+                    "question": "哪个地区？",
+                    "options": [{"label": "华东"}, {"label": "华南"}],
+                }
+            ]
+        },
+    )
+
+
+def answer_for(pause, value="华东"):
+    return {
+        "pause_id": pause,
+        "call_id": "ask",
+        "answer": {"answers": [{"id": "地区", "selected": [value]}]},
+    }
+
+
+async def test_multiple_waits_freeze_different_snapshots_and_atomic_answer(app):
+    import pytest
+
+    from orchmesh.platform.lifecycle import advance, finish
+    from orchmesh.platform.pauses import Action, pause
+
+    async with aclosing(await authenticated(app)) as client:
+        service, root, left, right = await series(app, client)
+        begin = service.db.sessions.begin
+        targets = [left.task_id, right.task_id]
+        async with begin() as session:
+            pid = await pause(
+                session,
+                root,
+                [
+                    Action("fast", "wait", {"task_ids": targets, "mode": "any"}),
+                    Action("both", "wait", {"task_ids": targets, "mode": "all"}),
+                    question(),
+                ],
+            )
+        async with begin() as session:
+            await finish(session, service, left, "succeeded", {"summary": "10"})
+        async with begin() as session:
+            assert (await advance(session, service, root.task_id, pid)).token is None
+            await finish(session, service, right, "failed", {"error": "unknown"})
+
+        send = service.client.send_bulk_in_transaction
+        assert send.call_count == 2
+        url = f"/api/tasks/{root.task_id}/answers"
+        assert (await client.post(url, json=answer_for(pid, "无"))).status_code == 422
+        assert (await client.post(url, json=answer_for("stale"))).status_code == 409
+        send.side_effect = RuntimeError("dbos rolled back")
+        with pytest.raises(RuntimeError, match="rolled back"):
+            await client.post(url, json=answer_for(pid))
+        send.side_effect = None
+        async with begin() as session:
+            assert (await advance(session, service, root.task_id, pid)).token is None
+        for _ in range(2):
+            assert (await client.post(url, json=answer_for(pid))).status_code == 200
+        assert send.call_count == 4
+        assert (await client.post(url, json=answer_for(pid, "华南"))).status_code == 409
+        async with begin() as session:
+            ready = await advance(session, service, root.task_id, pid)
+            assert ready.token.epoch > root.epoch
+            assert ready.results["ask"] == {"地区": ["华东"]}
+            assert [t["status"] for t in ready.results["fast"]["tasks"]] == [
+                "succeeded",
+                "running",
+            ]
+            assert [t["status"] for t in ready.results["both"]["tasks"]] == [
+                "succeeded",
+                "failed",
+            ]
+            await finish(session, service, ready.token, "succeeded", {"summary": "10"})
+        assert (await client.post(url, json=answer_for(pid))).status_code == 200
+
+
+async def test_cycles_include_automatic_join_and_reuse_does_not_own_stop(app):
+    import pytest
+
+    from orchmesh.platform.coordination import NoLongerActive
+    from orchmesh.platform.lifecycle import advance, confirm_stop, finish
+    from orchmesh.platform.pauses import Action, pause
+
+    def wait(target):
+        return Action("w", "wait", {"task_ids": [target.task_id], "mode": "all"})
+
+    async with aclosing(await authenticated(app)) as client:
+        service, root, a, b = await series(app, client)
+        begin = service.db.sessions.begin
+        async with begin() as session:
+            p = await pause(session, a, [wait(root)])
+        async with begin() as session:
+            reply = await advance(session, service, a.task_id, p)
+            assert "循环" in reply.results["w"]["error"]
+            a = reply.token
+        async with begin() as session:
+            left = await pause(session, a, [wait(b)])
+        async with begin() as session:
+            right = await pause(session, b, [wait(a)])
+        async with begin() as session:
+            reply = await advance(session, service, b.task_id, right)
+            assert "循环" in reply.results["w"]["error"]
+            b = reply.token
+        async with begin() as session:
+            join = await finish(session, service, root, "succeeded", {"summary": "ok"})
+        url = f"/api/conversations/{root.conversation_id}/stop"
+        for _ in range(2):
+            assert (await client.post(url, json={"task_id": b.task_id})).json() == {
+                "status": "cancelling"
+            }
+        assert service.client.enqueue_in_transaction.call_count == 4
+        with pytest.raises(NoLongerActive):
+            async with begin() as session:
+                await finish(session, service, b, "succeeded", {})
+        async with begin() as session:
+            await confirm_stop(session, service, b.task_id)
+        async with begin() as session:
+            assert (await advance(session, service, root.task_id, join)).token is None
+            ready = await advance(session, service, a.task_id, left)
+            assert ready.results["w"]["tasks"][0]["status"] == "cancelled"
+        async with begin() as session:
+            await finish(session, service, ready.token, "succeeded", {})
+        async with begin() as session:
+            assert await advance(session, service, root.task_id, join) is None
+        new = await start(service, root.owner, root.conversation_id, "next")
+        assert (await client.post(url, json={"task_id": root.task_id})).json() == {
+            "status": "succeeded"
+        }
+        tasks = (await client.get(url.replace("/stop", "/tasks"))).json()
+        assert tasks[-1]["id"] == new.task_id and tasks[-1]["status"] == "running"
+
+
+async def test_expiration_stops_subtree_and_preserves_the_failure_reason(app):
+    from orchmesh.platform.lifecycle import advance, confirm_stop
+    from orchmesh.platform.pauses import pause
+
+    async with aclosing(await authenticated(app)) as client:
+        service, root, child = await series(app, client, 1)
+        begin = service.db.sessions.begin
+        async with begin() as session:
+            pid = await pause(session, root, [question()], question_timeout=0)
+        assert (
+            await client.post(
+                f"/api/tasks/{root.task_id}/answers", json=answer_for(pid)
+            )
+        ).status_code == 409
+        async with begin() as session:
+            join = (await advance(session, service, root.task_id, pid)).state["join"]
+        url = f"/api/conversations/{root.conversation_id}/tasks"
+        assert [t["status"] for t in (await client.get(url)).json()] == [
+            "waiting",
+            "cancelling",
+        ]
+        async with begin() as session:
+            await confirm_stop(session, service, child.task_id)
+        async with begin() as session:
+            assert await advance(session, service, root.task_id, join) is None
+        tasks = (await client.get(url)).json()
+        assert [t["status"] for t in tasks] == ["expired", "cancelled"]
+        assert "超时" in tasks[0]["error"]
