@@ -79,6 +79,14 @@ class Boxes:
     def options(root: Path, config: dict):
         import boxlite as b
 
+        # A virtio-fs device per mount exhausts x86 libkrun IRQs when the
+        # guest also gets a NIC. Only this dedicated read-only tree is shared.
+        if (
+            root.is_symlink()
+            or {path.name for path in root.iterdir()} != {"inputs", "skills", "seed"}
+            or any(path.is_symlink() or not path.is_dir() for path in root.iterdir())
+        ):
+            raise ValueError("Expected a dedicated grant directory")
         hosts = config["hosts"]
         return b.BoxOptions(
             rootfs_path=config["image"],
@@ -92,10 +100,7 @@ class Boxes:
                 ),
                 inbound=b.InboundNetworkSpec(mode="disabled"),
             ),
-            volumes=[
-                (str(root / item), "/" + item, True)
-                for item in ("inputs", "skills", "seed")
-            ],
+            volumes=[(str(root), "/mnt/grants", True)],
             user=f"{config['uid']}:{config['gid']}",
             auto_delete=0,
             detach=False,

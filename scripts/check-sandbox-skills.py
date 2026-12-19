@@ -54,10 +54,12 @@ async def main():
     parser.add_argument("--image", type=Path)
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="orchmesh-skill-check-") as temp:
-        root = Path(temp)
+        root = Path(temp) / "grants"
+        root.mkdir(mode=0o700)
         settings = Settings(
             _env_file=None,
-            data_dir=root,
+            data_dir=Path(temp),
+            sandbox_dependency_hosts=[],
             sandbox_image_dir=args.image or image_path(Settings()),
         )
         for name in ("skills", "inputs", "seed"):

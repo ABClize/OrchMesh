@@ -4,8 +4,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       python3 python-is-python3 python3-yaml python3-venv python3-pip \
       bash ripgrep git ca-certificates make g++ procps unzip zip \
     && rm -rf /var/lib/apt/lists/* \
-    && mkdir -p /workspace /inputs /skills
-RUN chmod 1777 /workspace && mkdir -p /seed
+    && mkdir -p /workspace /mnt/grants \
+    && chmod 1777 /workspace \
+    && ln -s /mnt/grants/inputs /inputs \
+    && ln -s /mnt/grants/skills /skills \
+    && ln -s /mnt/grants/seed /seed
 ENV HOME=/tmp/home PYTHONDONTWRITEBYTECODE=1 PIP_DISABLE_PIP_VERSION_CHECK=1
 WORKDIR /workspace
 ENTRYPOINT []

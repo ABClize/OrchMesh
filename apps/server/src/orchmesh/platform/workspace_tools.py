@@ -168,7 +168,9 @@ async def inspect_skill(session, task, name, path, args):
 async def input_tool(ws: Workspace, name: str, args: dict):
     path = args["path"]
     if name == "read":
-        data = await workfiles.read_guest(ws, path, 20 * 1024**2)
+        # Resolve only the image-owned /inputs alias. The reader rejects all
+        # other symlinks, including any below this canonical grant path.
+        data = await workfiles.read_guest(ws, "/mnt/grants" + path, 20 * 1024**2)
         return excerpt(data.decode(), args)
     command = ["/usr/bin/rg", "--no-config", "--hidden"]
     if name == "glob":

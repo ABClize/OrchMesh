@@ -160,6 +160,18 @@ class Scenario:
         chain = [
             ("input", "read", {"path": self.source}, "input=42"),
             (
+                "input-glob",
+                "glob",
+                {"path": "/inputs", "pattern": "*.txt"},
+                self.source,
+            ),
+            (
+                "input-grep",
+                "grep",
+                {"path": "/inputs", "pattern": "input=42"},
+                self.source,
+            ),
+            (
                 "create",
                 "write",
                 {"path": "main.py", "content": "print('answer=0')\n"},

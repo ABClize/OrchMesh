@@ -38,6 +38,7 @@ async def latest(session: AsyncSession, tid: str):
 def stage(
     root: Path, skills: list, inputs: list, seed: Path | None, limit: int
 ) -> None:
+    root.mkdir(parents=True, exist_ok=True, mode=0o700)
     for folder in ("inputs", "skills", "seed"):
         (root / folder).mkdir(parents=True, exist_ok=True, mode=0o700)
     for name, files in skills:

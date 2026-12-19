@@ -7,7 +7,7 @@ import zipfile
 
 import pytest
 
-from orchmesh.platform.boxes import process_identity, still_running
+from orchmesh.platform.boxes import Boxes, process_identity, still_running
 from orchmesh.platform.workfiles import (
     checkpoint,
     install_blob,
@@ -76,3 +76,31 @@ def test_pid_reuse_does_not_identify_a_previous_vm():
     assert still_running(evidence)
     assert not still_running({**evidence, "start": "obsolete"})
     assert not still_running({**evidence, "boot": "older boot"})
+
+
+def test_networked_box_uses_one_strictly_readonly_grant_tree(tmp_path, monkeypatch):
+    import boxlite
+
+    config = {
+        "hosts": ["pypi.org"],
+        "image": "/i",
+        "memory": 512,
+        "uid": 1000,
+        "gid": 1000,
+    }
+    root = tmp_path / "grants" / "one"
+    for leaf in ("inputs", "skills", "seed"):
+        (root / leaf).mkdir(parents=True)
+    monkeypatch.setattr(boxlite, "BoxOptions", lambda **kw: kw)
+    opts = Boxes.options(root, config)
+    assert opts["volumes"] == [(str(root), "/mnt/grants", True)]
+    assert opts["network"].outbound.allow_net == ["pypi.org"]
+    assert opts["network"].inbound.mode == "disabled"
+    (root / "private").write_text("not a grant")
+    with pytest.raises(ValueError):
+        Boxes.options(root, config)
+    (root / "private").unlink()
+    (root / "seed").rmdir()
+    (root / "seed").symlink_to(tmp_path)
+    with pytest.raises(ValueError):
+        Boxes.options(root, config)
