@@ -10,7 +10,7 @@ from pydantic import SecretStr
 from sqlalchemy import select
 
 from .config import ModelProfile
-from .dsh.model_probe import probe_model
+from .models import probe_model
 from .model_registry import stored_catalog, write_catalog
 from .storage import ACTIVE, Task, User
 

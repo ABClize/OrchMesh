@@ -1,0 +1,190 @@
+"""The only execution path. DBOS owns replay, scheduling, notification and waiting."""
+
+import asyncio
+from dataclasses import replace
+from typing import Any
+
+from dbos import DBOS, AsyncSQLAlchemyDatasource, DBOSClient
+from pydantic_ai import DeferredToolRequests
+from sqlalchemy.exc import SQLAlchemyError
+
+from ..logging import failure
+from ..models import http_client
+from . import agent, history, lifecycle
+from .coordination import Claim, NoLongerActive, authorized, claim, locked_task
+from .dispatch import QUEUE, VERSION
+from .pauses import pause
+from .runtime import bind, current
+from .tasks import Tasks
+
+ds: AsyncSQLAlchemyDatasource
+runtime: Any
+begin: Any
+publish: Any
+resume: Any
+retire: Any
+mark_failure: Any
+
+
+async def begin_task(tid: str) -> Claim:
+    session = ds.sql_session()
+    token = await claim(session, tid)
+    await session.flush()
+    await history.open_branch(session, await locked_task(session, tid))
+    return token
+
+
+@DBOS.step()
+async def read_turn(token: Claim, resuming: bool):
+    async with current().db.sessions.begin() as session:
+        task = await authorized(session, token)
+        turn = await agent.prepare(session, task, token)
+        conversation = await history.load(session, task, resuming=resuming)
+        size = 0
+        if task.inputs.start_after_entry:
+            entries = await (await history.store(session)).load_entries(
+                task.session_id, scope=str(task.owner_id)
+            )
+            size = next(
+                i + 1
+                for i, e in enumerate(entries or [])
+                if e.id == task.inputs.start_after_entry
+            )
+        return replace(turn, offset=size), conversation
+
+
+async def publish_turn(token: Claim, conversation, output, state: dict) -> str | None:
+    session = ds.sql_session()
+    task = await locked_task(session, token.task_id)
+    token.verify(task)
+    cursor = await history.save(session, task, conversation)
+    if isinstance(output, DeferredToolRequests):
+        return await pause(
+            session,
+            token,
+            agent.actions(output),
+            question_timeout=current().settings.question_timeout,
+            state={**state, **cursor},
+        )
+    return await lifecycle.finish(
+        session, current(), token, "succeeded", {"summary": output, **state, **cursor}
+    )
+
+
+async def read_pause(tid: str, pid: str):
+    return await lifecycle.advance(ds.sql_session(), current(), tid, pid)
+
+
+async def record_failure(token: Claim, message: str):
+    return await lifecycle.finish(
+        ds.sql_session(), current(), token, "failed", {"error": message}
+    )
+
+
+async def finalize_stop(tid: str):
+    await lifecycle.confirm_stop(ds.sql_session(), current(), tid)
+
+
+async def one_turn(token: Claim, answers: dict | None, state: dict) -> str | None:
+    service = current()
+    tid = token.task_id
+    async with service.model_slots:
+        service.live[tid] = []
+        try:
+            try:
+                turn, conversation = await read_turn(token, answers is not None)
+                result = await agent.run(runtime, turn, conversation, answers)
+            except (NoLongerActive, SQLAlchemyError):
+                raise
+            except Exception as exc:
+                failure("agent.turn", exc, task_id=tid)
+                return await mark_failure(
+                    token, "智能体执行失败，请检查模型和工具状态。"
+                )
+            return await publish(token, result.conversation, result.output, state)
+        finally:
+            service.live.pop(tid, None)
+
+
+@DBOS.workflow()
+async def execute_task(tid: str):
+    try:
+        token = await begin(tid)
+        pid = await one_turn(token, None, {})
+        while pid:
+            decision = await resume(tid, pid)
+            if decision is None:
+                break
+            if decision.token:
+                pid = await one_turn(
+                    decision.token, decision.results, decision.state or {}
+                )
+            elif (decision.state or {}).get("join"):
+                pid = decision.state["join"]
+            else:
+                # The authoritative answers are read in read_pause. No DB connection,
+                # agent slot, or VM is required while awaiting a user or another task.
+                await DBOS.recv_async(
+                    topic=f"pause/{pid}", timeout_seconds=decision.timeout or 86400
+                )
+    except NoLongerActive:
+        return
+
+
+@DBOS.step()
+async def cancel_workers(tids: list[str]):
+    await DBOS.cancel_workflows_async(tids)
+
+
+@DBOS.step()
+async def drained(tid: str) -> bool:
+    return tid not in current().live
+
+
+@DBOS.workflow()
+async def close_tasks(tids: list[str]):
+    await cancel_workers(tids)
+    for tid in tids:
+        while not await drained(tid):
+            await DBOS.sleep_async(1)
+        await retire(tid)
+
+
+async def start(service: Tasks) -> None:
+    global ds, runtime, begin, publish, resume, retire, mark_failure
+    bind(service)
+    url = service.settings.database_url
+    service.http = http_client(service.settings)
+    await history.initialize(service.db)
+    ds = await AsyncSQLAlchemyDatasource.create(url, engine=service.db.engine)
+    transaction = ds.transaction(isolation_level="READ COMMITTED")
+    begin = transaction(begin_task)
+    publish = transaction(publish_turn)
+    resume = transaction(read_pause)
+    retire = transaction(finalize_stop)
+    mark_failure = transaction(record_failure)
+    DBOS(
+        config={
+            "name": "orchmesh",
+            "system_database_url": url,
+            "application_version": VERSION,
+            "enable_otlp": False,
+            "log_level": "WARNING",
+        }
+    )
+    runtime = agent.build()
+    DBOS.launch()
+    service.client = DBOSClient(system_database_url=url, application_name="orchmesh")
+    await DBOS.register_queue_async(QUEUE, polling_interval_sec=0.2)
+
+
+async def close(service: Tasks) -> None:
+    try:
+        await asyncio.to_thread(DBOS.destroy, workflow_completion_timeout_sec=0)
+        if service.client:
+            service.client.destroy()
+            service.client = None
+        if service.http:
+            await service.http.aclose()
+    finally:
+        bind(None)

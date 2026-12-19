@@ -116,6 +116,7 @@ class Settings(BaseSettings):
     sandbox_idle_seconds: int = Field(default=300, ge=1)
     max_active_runs: int = Field(default=4, ge=1)
     runtime_idle_seconds: int = Field(default=600, ge=1)
+    question_timeout: int = Field(default=86400, ge=1)
     run_timeout: int = Field(default=1800, ge=1)
     web_dir: Path = ROOT / "apps/web/dist"
 

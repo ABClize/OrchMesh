@@ -19,9 +19,9 @@ from .admin_tasks import (
     task_session_page,
     with_session_order,
 )
-from .storage import AgentDefinition, AgentVersion, Skill, Task, User
+from .storage import SETTLED, AgentDefinition, AgentVersion, Skill, Task, User
 
-FINISHED = ("completed", "failed", "stopped")
+FINISHED = SETTLED
 
 
 class DeleteTasks(BaseModel):
@@ -76,16 +76,16 @@ def router(auth, db, manager):
             ):
                 statement = select(func.count()).select_from(model)
                 if model is Task:
-                    statement = statement.where(Task.admin_deleted_at.is_(None))
+                    statement = statement.where(Task.admin_hidden_at.is_(None))
                 elif model is AgentDefinition:
                     statement = statement.where(AgentDefinition.archived.is_(False))
                 counts[key] = await session.scalar(statement)
             statuses = dict(
                 (
                     await session.execute(
-                        select(Task.status, func.count())
-                        .where(Task.admin_deleted_at.is_(None))
-                        .group_by(Task.status)
+                        select(Task.status.label("phase"), func.count())
+                        .where(Task.admin_hidden_at.is_(None))
+                        .group_by("phase")
                     )
                 ).all()
             )
@@ -250,11 +250,11 @@ def router(auth, db, manager):
             owners = {t.id: t.owner_id for t in roots}
             if any(t.owner_id != owners[t.root_id] for t in tree):
                 raise HTTPException(409, "任务归属不一致，无法删除。")
-            timestamp = datetime.now(UTC).isoformat()
+            timestamp = datetime.now(UTC)
             removed = 0
             for task in tree:
-                if task.admin_deleted_at is None:
-                    task.admin_deleted_at = timestamp
+                if task.admin_hidden_at is None:
+                    task.admin_hidden_at = timestamp
                     removed += 1
         return DeletedTasks(deleted_tasks=removed)
 

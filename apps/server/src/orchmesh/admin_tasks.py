@@ -10,7 +10,7 @@ from sqlalchemy import String, and_, case, cast, func, literal, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql import Select
 
-from .storage import Conversation, Task, User
+from .storage import Conversation, Task, TaskInput, User, utc
 
 
 @dataclass(frozen=True)
@@ -67,8 +67,17 @@ def search_pattern(value: str) -> str:
     )
 
 
+def is_archive():
+    return func.coalesce(TaskInput.execution_spec["legacy"].as_boolean(), False)
+
+
 def effective_session_id():
-    return func.coalesce(Task.session_id, Task.id)
+    # Root turns share a logical conversation, each child owns its own history.
+    return case(
+        (is_archive(), TaskInput.session_key),
+        (Task.parent_id.is_(None), Task.conversation_id),
+        else_=TaskInput.session_key,
+    )
 
 
 def session_key():
@@ -76,7 +85,7 @@ def session_key():
     # legacy identifiers containing separators. The storage kind stays explicit.
     identifier = effective_session_id()
     return (
-        case((Task.session_id.is_(None), literal("legacy")), else_=literal("native"))
+        case((is_archive(), literal("legacy")), else_=literal("native"))
         + literal("|")
         + cast(Task.owner_id, String)
         + literal("|")
@@ -98,8 +107,9 @@ def task_query(filters: TaskFilters, attached: list[str]) -> Select:
             Conversation.title.label("conversation_title"),
             session_key().label("session_key"),
             effective_session_id().label("effective_session_id"),
-            Task.session_id.is_(None).label("legacy_session"),
+            is_archive().label("legacy_session"),
         )
+        .join(TaskInput, TaskInput.task_id == Task.id)
         .outerjoin(User, Task.owner_id == User.id)
         .outerjoin(
             Conversation,
@@ -108,7 +118,7 @@ def task_query(filters: TaskFilters, attached: list[str]) -> Select:
                 Task.owner_id == Conversation.user_id,
             ),
         )
-        .where(Task.admin_deleted_at.is_(None))
+        .where(Task.admin_hidden_at.is_(None))
     )
     if filters.owner_id:
         statement = statement.where(Task.owner_id == filters.owner_id)
@@ -120,17 +130,21 @@ def task_query(filters: TaskFilters, attached: list[str]) -> Select:
             User.email.ilike(pattern, escape="\\")
             | Task.id.ilike(pattern, escape="\\")
             | Conversation.title.ilike(pattern, escape="\\")
-            | Task.prompt.ilike(pattern, escape="\\")
-            | Task.definition["name"].as_string().ilike(pattern, escape="\\")
+            | TaskInput.request_body["prompt"].as_string().ilike(pattern, escape="\\")
+            | TaskInput.execution_spec["agent_name"]
+            .as_string()
+            .ilike(pattern, escape="\\")
         )
     if filters.worker:
         statement = statement.where(Task.id.in_(attached))
     if filters.agent_id:
         statement = statement.where(
-            Task.agent_id.in_([filters.agent_id, "draft:" + filters.agent_id])
+            TaskInput.execution_spec["agent_id"]
+            .as_string()
+            .in_([filters.agent_id, "draft:" + filters.agent_id])
         )
     if filters.period:
-        since = (datetime.now(UTC) - timedelta(days=int(filters.period))).isoformat()
+        since = datetime.now(UTC) - timedelta(days=int(filters.period))
         statement = statement.where(Task.created_at >= since)
     if filters.kind:
         statement = statement.where(
@@ -151,20 +165,14 @@ def scoped_task_query(
     if session_id:
         statement = statement.where(effective_session_id() == session_id)
     if legacy_session is not None:
-        statement = statement.where(
-            Task.session_id.is_(None)
-            if legacy_session
-            else Task.session_id.is_not(None)
-        )
+        statement = statement.where(is_archive() if legacy_session else ~is_archive())
     if conversation_id:
         statement = statement.where(Task.conversation_id == conversation_id)
     return statement
 
 
 def chronological_tasks(statement: Select) -> Select:
-    return statement.order_by(
-        Task.created_at.asc(), Task.session_start_seq.asc().nulls_last(), Task.id
-    )
+    return statement.order_by(Task.created_at.asc(), Task.id)
 
 
 def with_session_order(
@@ -187,12 +195,11 @@ def with_session_order(
                 partition_by=session_key(),
                 order_by=(
                     Task.created_at.asc(),
-                    Task.session_start_seq.asc().nulls_last(),
                     Task.id.asc(),
                 ),
             )
             .label("session_order"),
-        ),
+        ).join(TaskInput, TaskInput.task_id == Task.id),
         session_id=session_id,
         legacy_session=legacy_session,
         conversation_id=conversation_id,
@@ -208,7 +215,7 @@ def with_session_order(
 async def task_session_page(
     session: AsyncSession, statement: Select, offset: int
 ) -> TaskSessionPage:
-    matched = statement.subquery()
+    matched = statement.add_columns(Task.status.label("status")).subquery()
     c = matched.c
     grouped = (
         select(
@@ -248,7 +255,6 @@ async def task_session_page(
             partition_by=c.session_key,
             order_by=(
                 c.created_at.asc(),
-                c.session_start_seq.asc().nulls_last(),
                 c.id.asc(),
             ),
         )
@@ -302,8 +308,8 @@ async def task_session_page(
                 parent_id=row["parent_id"],
                 task_count=row["task_count"],
                 statuses=statuses.get(row["session_key"], {}),
-                first_at=row["first_at"],
-                last_at=row["last_at"],
+                first_at=utc(row["first_at"]).isoformat(),
+                last_at=utc(row["last_at"]).isoformat(),
             )
             for row in rows
         ],

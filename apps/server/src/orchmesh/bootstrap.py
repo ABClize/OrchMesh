@@ -5,7 +5,7 @@ from sqlalchemy import select
 
 from .accounts import UserCreate, create_account, find_user
 from .config import Settings
-from .dsh.configuration import validate_model
+from .models import validate_model
 from .storage import Database, User
 
 

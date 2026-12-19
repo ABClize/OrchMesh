@@ -5,7 +5,6 @@ import uuid
 from collections.abc import AsyncIterable
 from contextlib import asynccontextmanager
 from copy import deepcopy
-from datetime import UTC, datetime
 from typing import Annotated
 
 from fastapi import Depends, FastAPI, HTTPException, Request
@@ -353,7 +352,8 @@ def create_app(settings: Settings | None = None, containers=None) -> FastAPI:
                 select(Task.id)
                 .where(
                     Task.conversation_id == source.id,
-                    (Task.status.in_(ACTIVE) | Task.id.in_(tuple(manager.live))),
+                    Task.owner_id == source.user_id,
+                    Task.outcome.is_(None),
                 )
                 .limit(1)
             ):
@@ -443,75 +443,54 @@ def create_app(settings: Settings | None = None, containers=None) -> FastAPI:
         return read(value)
 
     async def snapshot_for(conversation):
-        async with db.sessions() as session:
-            tasks = list(
-                (
-                    await session.scalars(
-                        select(Task)
-                        .where(
-                            Task.conversation_id == conversation.id,
-                            Task.owner_id == conversation.user_id,
-                            Task.parent_id.is_(None),
-                        )
-                        .order_by(
-                            Task.created_at,
-                            Task.session_start_seq.asc().nulls_last(),
-                            Task.id,
-                        )
-                    )
-                ).all()
-            )
-            last = tasks[-1] if tasks else None
-            pending = (
-                (
-                    await session.execute(
-                        select(Task.id, Task.parent_id, Task.definition, Task.questions)
-                        .where(
-                            Task.conversation_id == conversation.id,
-                            Task.owner_id == conversation.user_id,
-                            Task.root_id == last.id,
-                            Task.status.in_(ACTIVE),
-                        )
-                        .order_by(Task.created_at, Task.id)
-                    )
-                ).all()
-                if last
-                else []
-            )
+        from .platform.transcript import display
+        from .platform.views import open_actions, questions
+
         messages = deepcopy(conversation.legacy_messages)
         for message in messages:
-            # Inherited display history has no Task in this conversation.
             message.pop("task_id", None)
-        for task in tasks:
-            projection = manager.live.get(task.id)
-            # Provenance belongs to this display envelope, never persisted history.
-            messages.extend(
-                {**message, "task_id": task.id}
-                for message in (projection.messages if projection else task.messages)
+        async with db.sessions() as session:
+            query = (
+                select(Task)
+                .where(
+                    Task.conversation_id == conversation.id,
+                    Task.owner_id == conversation.user_id,
+                )
+                .order_by(Task.created_at, Task.id)
             )
-        status = (
-            ("running" if last.status in ACTIVE else last.status) if last else "idle"
-        )
+            tasks = list(await session.scalars(query.where(Task.parent_id.is_(None))))
+            last = tasks[-1] if tasks else None
+            pending = []
+            if last and last.status in ACTIVE:
+                tree = list(
+                    await session.scalars(
+                        query.where(Task.root_id == last.id, Task.pause_id.is_not(None))
+                    )
+                )
+                actions = await open_actions(session, tree)
+                pending = [
+                    {
+                        "task_id": t.id,
+                        "parent_id": t.parent_id,
+                        "name": t.inputs.execution_spec["agent_name"],
+                        "questions": items,
+                    }
+                    for t in tree
+                    if (items := questions(actions[t.id]))
+                ]
+            for task in tasks:
+                projected = await display(session, task, manager.live)
+                messages.extend(
+                    {**message, "task_id": task.id} for message in projected
+                )
         return {
             "messages": messages,
-            "status": status,
-            "run_id": last.id if last else None,
             "cursor": len(messages),
-            "pending_questions": [
-                {
-                    "task_id": row.id,
-                    "parent_id": row.parent_id,
-                    "name": row.definition.get("name", "Agent"),
-                    "questions": [
-                        q
-                        for q in row.questions
-                        if not q.get("deadline")
-                        or q["deadline"] > datetime.now(UTC).timestamp() * 1000
-                    ],
-                }
-                for row in pending
-                if row.questions
-            ],
+            "status": ("running" if last.status in ACTIVE else last.status)
+            if last
+            else "idle",
+            "run_id": last.id if last else None,
+            "pending_questions": pending,
             "read_only": conversation.legacy,
             "history_notice": conversation.history_notice,
             "error": last.error if last else None,

@@ -62,7 +62,7 @@ class ContextBody(BaseModel):
 async def published_agent_catalog(session: AsyncSession) -> list[dict]:
     """Public capability summaries come from the callable published version."""
     rows = await session.execute(
-        select(AgentDefinition.id, AgentVersion.definition)
+        select(AgentDefinition.id, AgentVersion.id, AgentVersion.definition)
         .join(
             AgentVersion,
             (AgentVersion.id == AgentDefinition.published_version)
@@ -74,10 +74,11 @@ async def published_agent_catalog(session: AsyncSession) -> list[dict]:
         [
             {
                 "id": identifier,
+                "version_id": version_id,
                 "name": definition.get("name", "Agent"),
                 "description": definition.get("description", ""),
             }
-            for identifier, definition in rows
+            for identifier, version_id, definition in rows
         ],
         key=lambda item: (item["name"], item["id"]),
     )

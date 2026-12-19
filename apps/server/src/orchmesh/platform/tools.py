@@ -1,17 +1,27 @@
-"""Platform business tools; DSH supplies the agent loop and execution tools."""
+"""Authorized operations exposed to an agent as a Pydantic AI dynamic toolset."""
 
 import uuid
 
 from fastapi import HTTPException
-from sqlalchemy import select
+from pydantic_ai import CallDeferred
 
-from ..storage import AgentDefinition, Memory, Preference, Task, ToolReceipt
+from ..storage import AgentDefinition, Memory, Operation, Preference, Task
+from .coordination import Claim, authorized, delegate, task_result, task_statuses
+from .operations import check_receipt, local_receipt
 from .tool_errors import PlatformToolError, validate_tool_arguments
+
+COLLABORATION = frozenset(
+    {
+        "start_agent_task",
+        "wait_for_tasks",
+        "get_task_result",
+        "discover_agents",
+        "list_agent_tasks",
+    }
+)
 
 
 def definitions(
-    creator: bool,
-    skill_admin: bool = False,
     skill_author: bool = False,
     agent_author: bool = False,
 ) -> list[dict]:
@@ -39,22 +49,6 @@ def definitions(
             "parameters": {"content": {"type": "string", "required": True}},
         },
         {
-            "name": "request_execution",
-            "description": (
-                "Enable isolated code execution for this task if needed, then "
-                "continue with its read/write/command tools. "
-                "If already enabled, returns execution_ready without restarting. "
-                "Bound Skill references can already be read with read; "
-                "this is needed for running scripts or writing files. "
-                "Files under /workspace persist across tasks in the same main "
-                "conversation; delegated tasks have separate workspaces. "
-                "Keep reusable scripts, dependencies and work files under "
-                "/workspace. Submit final files with present for download. "
-                "The task container and /tmp are discarded when the task ends."
-            ),
-            "parameters": {},
-        },
-        {
             "name": "discover_agents",
             "description": (
                 "Query the live catalog of published reusable agents. "
@@ -62,22 +56,14 @@ def definitions(
                 "catalog. Use this to refresh it during execution, or to obtain "
                 "it when no catalog is included in this task. "
                 "Returns agent IDs for start_agent_task. Drafts are excluded. "
-                "Existing assignments are shown by collaboration_status."
-            ),
-            "parameters": {},
-        },
-        {
-            "name": "collaboration_status",
-            "description": (
-                "Inspect ancestor and sibling task assignments before "
-                "delegating. Reuse existing work instead of repeating it."
+                "Existing assignments are shown by list_agent_tasks."
             ),
             "parameters": {},
         },
         {
             "name": "start_agent_task",
             "description": (
-                "Start a distinct published agent task through A2A and immediately "
+                "Start a distinct published agent task and immediately "
                 "return its task_id without waiting. Start independent tasks first, "
                 "continue your own work, then wait_for_tasks for status "
                 "and get_task_result for output. "
@@ -96,6 +82,19 @@ def definitions(
                         "Assignment, necessary inputs and expected deliverable."
                     ),
                 },
+                "input_ids": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Grant these file IDs to this subtask.",
+                },
+                "version_id": {
+                    "type": "string",
+                    "description": "Optional published version from discover_agents.",
+                },
+                "retry_of": {
+                    "type": "string",
+                    "description": "Failed task ID to redo with a new work key.",
+                },
                 "work_key": {
                     "type": "string",
                     "required": True,
@@ -111,7 +110,7 @@ def definitions(
             "description": (
                 "Wait for any or all specified task_ids and return statuses ONLY. "
                 "Read output explicitly with get_task_result. Start independent tasks "
-                "before waiting. Failed/stopped tasks return their status too. "
+                "before waiting. Failed/cancelled tasks return their status too. "
                 "Never wait on yourself or an ancestor."
             ),
             "parameters": {
@@ -171,7 +170,7 @@ def definitions(
                 },
             }
         )
-    if creator or agent_author:
+    if agent_author:
         tools.append(
             {
                 "name": "list_mcp_servers",
@@ -243,37 +242,6 @@ def definitions(
                 },
             }
         )
-        if creator and skill_admin:
-            tools.append(
-                {
-                    "name": "import_skill",
-                    "description": (
-                        "Import a user-requested Skill. Administrator only. "
-                        "Does not bind or publish an agent."
-                    ),
-                    "parameters": {
-                        "source": {"type": "string", "required": True},
-                        "name": {"type": "string", "required": True},
-                        "replace_id": {"type": "string"},
-                        "revision": {"type": "string"},
-                    },
-                }
-            )
-            tools.append(
-                {
-                    "name": "edit_skill_file",
-                    "description": (
-                        "Edit a public Skill text resource with revision check. "
-                        "Administrator only."
-                    ),
-                    "parameters": {
-                        "id": {"type": "string", "required": True},
-                        "revision": {"type": "string", "required": True},
-                        "path": {"type": "string", "required": True},
-                        "content": {"type": "string", "required": True},
-                    },
-                }
-            )
         tools.append(
             {
                 "name": "save_agent_draft",
@@ -333,229 +301,181 @@ def definitions(
     return tools
 
 
-async def invoke(engine, task: Task, name: str, args: dict, call_id: str):
+async def save_agent(session, task, args, key):
+    from ..storage import Conversation
+    from .authoring import agent_author
+
+    saved = await session.get(Task, task.id, with_for_update=True)
+    conversation = (
+        await session.get(Conversation, saved.conversation_id) if saved else None
+    )
     if (
-        name not in {tool["name"] for tool in definitions(True, True, True, True)}
-        and name != "list_skills"
+        not saved
+        or saved.owner_id != task.owner_id
+        or not agent_author(saved, conversation)
     ):
-        raise ValueError("Unknown platform tool")
-    key = f"{task.id}:{call_id}"
-    async with engine.db.sessions() as session:
-        receipt = await session.get(ToolReceipt, key)
-        if receipt:
-            return receipt.result
+        raise PlatformToolError(
+            "AUTHORING_UNAVAILABLE",
+            "Draft authoring unavailable; use your default OrchMesh conversation.",
+        )
+    identifier = args.get("id") or str(uuid.uuid5(uuid.NAMESPACE_URL, key))
+    agent = await session.get(
+        AgentDefinition,
+        identifier,
+        with_for_update=True,
+        populate_existing=True,
+    )
+    if args.get("id") and agent is None:
+        raise PlatformToolError(
+            "AGENT_DRAFT_NOT_FOUND",
+            "Draft not found; copy an id from list_agent_drafts. "
+            "Omit id only to create a new agent.",
+        )
+    if agent and (agent.owner_id != task.owner_id or agent.archived):
+        raise PlatformToolError(
+            "AGENT_DRAFT_UNAVAILABLE",
+            "Draft ownership mismatch or archived draft; "
+            "use an editable id from list_agent_drafts.",
+        )
+    from .catalog import Definition
+
+    definition = validate_tool_arguments(
+        Definition,
+        {
+            **(agent.draft if agent else {}),
+            **{k: v for k, v in args.items() if k != "id"},
+        },
+    ).model_dump()
+    from .skills import freeze_skills
+
+    try:
+        await freeze_skills(session, definition["skills"])
+    except ValueError:
+        raise PlatformToolError(
+            "SKILL_BINDING_UNAVAILABLE",
+            "Skill binding unavailable; use find_skill and "
+            "inspect_skill(scope=catalog) to check id and revision.",
+        ) from None
+    from .mcp import freeze_agent_mcps
+
+    try:
+        await freeze_agent_mcps(session, task.owner_id, definition["mcps"])
+    except HTTPException as error:
+        if error.status_code != 422:
+            raise
+        raise PlatformToolError(
+            "MCP_BINDING_UNAVAILABLE",
+            "MCP binding unavailable; copy owned connection IDs "
+            "from list_mcp_servers. The OrchMesh switch does not "
+            "control other agents' bindings.",
+        ) from None
+    from ..storage import Knowledge
+
+    for knowledge_id in definition["knowledge_ids"]:
+        knowledge = await session.get(Knowledge, knowledge_id)
+        if not knowledge or knowledge.owner_id != task.owner_id:
+            raise PlatformToolError(
+                "KNOWLEDGE_UNAVAILABLE",
+                "Knowledge must belong to the author; "
+                "check the selected knowledge_ids.",
+            )
+    if agent is None:
+        agent = AgentDefinition(
+            id=identifier, owner_id=task.owner_id, name=definition["name"]
+        )
+        session.add(agent)
+    agent.name, agent.description, agent.draft = (
+        definition["name"],
+        definition["description"],
+        definition,
+    )
+    return {
+        "kind": "orchmesh.agent-draft",
+        "draft_id": identifier,
+        "status": "draft",
+        "definition": definition,
+    }
+
+
+async def remember(session, task, args, key):
+    preference = await session.get(Preference, task.owner_id)
+    if preference and not preference.memory_enabled:
+        raise PlatformToolError(
+            "MEMORY_DISABLED",
+            "Memory is disabled by the user; continue without saving.",
+        )
+    content = args["content"].strip()
+    if not content or len(content) > 32000:
+        raise PlatformToolError(
+            "INVALID_MEMORY",
+            "content must be non-empty and at most 32000 characters.",
+        )
+    identifier = str(uuid.uuid5(uuid.NAMESPACE_URL, key))
+    session.add(
+        Memory(
+            id=identifier,
+            owner_id=task.owner_id,
+            agent_id=task.agent_id,
+            content=content,
+        )
+    )
+    return {
+        "memory_id": identifier,
+        "status": "saved",
+        "scope": "agent" if task.agent_id else "personal",
+    }
+
+
+async def invoke(service, token: Claim, name: str, args: dict, key: str):
+    if name == "start_agent_task":
+        return await delegate(service, token, key, **args)
+    if name == "get_task_result":
+        return await task_result(service, token, args["task_id"])
+    if name == "list_agent_tasks":
+        return {"tasks": await task_statuses(service, token)}
     if name == "save_skill_draft":
         from .skill_authoring import save_from_task
 
-        return await save_from_task(engine, task, args, key)
-    if name in (
-        "find_skill",
-        "list_skills",
-        "import_skill",
-        "edit_skill_file",
-        "inspect_skill",
-        "list_agent_drafts",
-        "list_mcp_servers",
-    ):
-        from .skill_tools import manage
+        return await save_from_task(service, token, args, key)
+    async with service.db.sessions.begin() as session:
+        task = await authorized(session, token, collaboration=name in COLLABORATION)
+        if name == "wait_for_tasks":
+            if not args["task_ids"] or len(args["task_ids"]) > 128:
+                raise PlatformToolError("INVALID_TARGETS", "Supply 1 to 128 task IDs.")
+            raise CallDeferred()
+        if name == "discover_agents":
+            from .catalog import published_agent_catalog
 
-        result = await manage(engine, task, name, args, key)
-    elif name in (
-        "start_agent_task",
-        "wait_for_tasks",
-        "get_task_result",
-        "list_agent_tasks",
-    ):
-        if engine.protocol is None:
-            raise RuntimeError("A2A service unavailable")
-        if name == "start_agent_task":
-            result = await engine.protocol.start(task, args)
-        elif name == "wait_for_tasks":
-            result = await engine.protocol.collect(
-                task, args["task_ids"], args.get("mode", "all")
-            )
-        elif name == "get_task_result":
-            result = await engine.protocol.read_result(task, args["task_id"])
-        elif name == "list_agent_tasks":
-            result = {"tasks": await engine.protocol.statuses(task)}
-    else:
-        async with engine.db.sessions.begin() as session:
-            if name == "search_knowledge":
-                from .knowledge import search
+            agents = await published_agent_catalog(session)
+            return {
+                "source": "published_agent_catalog",
+                "total": len(agents),
+                "agents": agents,
+            }
+        if name == "search_knowledge":
+            from .knowledge import search
 
-                result = await search(session, task, args["query"])
-            elif name == "remember_preference":
-                preference = await session.get(Preference, task.owner_id)
-                if preference and not preference.memory_enabled:
-                    raise PlatformToolError(
-                        "MEMORY_DISABLED",
-                        "Memory is disabled by the user; continue without saving.",
-                    )
-                content = args["content"].strip()
-                if not content or len(content) > 32000:
-                    raise PlatformToolError(
-                        "INVALID_MEMORY",
-                        "content must be non-empty and at most 32000 characters.",
-                    )
-                identifier = str(uuid.uuid5(uuid.NAMESPACE_URL, key))
-                session.add(
-                    Memory(
-                        id=identifier,
-                        owner_id=task.owner_id,
-                        agent_id=task.agent_id,
-                        content=content,
-                    )
-                )
-                result = {
-                    "memory_id": identifier,
-                    "status": "saved",
-                    "scope": "agent" if task.agent_id else "personal",
-                }
-            elif name == "request_execution":
-                saved = await session.get(Task, task.id)
-                status = "execution_ready" if saved.sandbox else "execution_requested"
-                saved.sandbox = True
-                result = {"status": status, "workspace": "/workspace"}
-            elif name == "discover_agents":
-                from .catalog import published_agent_catalog
+            return await search(session, task, args["query"])
+        if name in (
+            "find_skill",
+            "inspect_skill",
+            "list_agent_drafts",
+            "list_mcp_servers",
+        ):
+            from .skill_tools import manage
 
-                agents = await published_agent_catalog(session)
-                result = {
-                    "source": "published_agent_catalog",
-                    "total": len(agents),
-                    "notice": (
-                        "这是平台内已发布、未下架的智能体目录，"
-                        "不包含草稿，也不是当前已启动的子任务。"
-                        "用返回的 id 调用 start_agent_task；"
-                        "查询现有协作分工使用 collaboration_status。"
-                    ),
-                    "agents": agents,
-                }
-            elif name == "collaboration_status":
-                tasks = (
-                    await session.scalars(
-                        select(Task).where(
-                            Task.root_id == task.root_id, Task.owner_id == task.owner_id
-                        )
-                    )
-                ).all()
-                result = {
-                    "tasks": [
-                        {
-                            "id": row.id,
-                            "parent": row.parent_id,
-                            "agent": row.agent_id,
-                            "task": row.prompt,
-                            "status": row.status,
-                        }
-                        for row in tasks
-                    ]
-                }
-            elif name == "save_agent_draft":
-                from ..storage import Conversation
-                from .authoring import agent_author
+            return await manage(session, task, name, args)
 
-                saved = await session.get(Task, task.id, with_for_update=True)
-                conversation = (
-                    await session.get(Conversation, saved.conversation_id)
-                    if saved
-                    else None
-                )
-                if (
-                    not saved
-                    or saved.owner_id != task.owner_id
-                    or not agent_author(saved, conversation)
-                ):
-                    raise PlatformToolError(
-                        "AUTHORING_UNAVAILABLE",
-                        "Draft authoring unavailable; "
-                        "use your default OrchMesh conversation.",
-                    )
-                receipt = await session.get(ToolReceipt, key)
-                if receipt:
-                    return receipt.result
-                identifier = args.get("id") or str(uuid.uuid5(uuid.NAMESPACE_URL, key))
-                agent = await session.get(
-                    AgentDefinition,
-                    identifier,
-                    with_for_update=True,
-                    populate_existing=True,
-                )
-                if args.get("id") and agent is None:
-                    raise PlatformToolError(
-                        "AGENT_DRAFT_NOT_FOUND",
-                        "Draft not found; copy an id from list_agent_drafts. "
-                        "Omit id only to create a new agent.",
-                    )
-                if agent and (agent.owner_id != task.owner_id or agent.archived):
-                    raise PlatformToolError(
-                        "AGENT_DRAFT_UNAVAILABLE",
-                        "Draft ownership mismatch or archived draft; "
-                        "use an editable id from list_agent_drafts.",
-                    )
-                from .catalog import Definition
-
-                definition = validate_tool_arguments(
-                    Definition,
-                    {
-                        **(agent.draft if agent else {}),
-                        **{k: v for k, v in args.items() if k != "id"},
-                    },
-                ).model_dump()
-                from .skills import freeze_skills
-
-                try:
-                    await freeze_skills(session, definition["skills"])
-                except ValueError:
-                    raise PlatformToolError(
-                        "SKILL_BINDING_UNAVAILABLE",
-                        "Skill binding unavailable; use find_skill and "
-                        "inspect_skill(scope=catalog) to check id and revision.",
-                    ) from None
-                from .mcp import freeze_agent_mcps
-
-                try:
-                    await freeze_agent_mcps(session, task.owner_id, definition["mcps"])
-                except HTTPException as error:
-                    if error.status_code != 422:
-                        raise
-                    raise PlatformToolError(
-                        "MCP_BINDING_UNAVAILABLE",
-                        "MCP binding unavailable; copy owned connection IDs "
-                        "from list_mcp_servers. The OrchMesh switch does not "
-                        "control other agents' bindings.",
-                    ) from None
-                from ..storage import Knowledge
-
-                for knowledge_id in definition["knowledge_ids"]:
-                    knowledge = await session.get(Knowledge, knowledge_id)
-                    if not knowledge or knowledge.owner_id != task.owner_id:
-                        raise PlatformToolError(
-                            "KNOWLEDGE_UNAVAILABLE",
-                            "Knowledge must belong to the author; "
-                            "check the selected knowledge_ids.",
-                        )
-                if agent is None:
-                    agent = AgentDefinition(
-                        id=identifier, owner_id=task.owner_id, name=definition["name"]
-                    )
-                    session.add(agent)
-                agent.name, agent.description, agent.draft = (
-                    definition["name"],
-                    definition["description"],
-                    definition,
-                )
-                result = {
-                    "kind": "orchmesh.agent-draft",
-                    "draft_id": identifier,
-                    "status": "draft",
-                    "definition": definition,
-                }
-            else:
-                raise ValueError("Unknown platform tool")
-            session.add(ToolReceipt(id=key, task_id=task.id, result=result))
+        if existing := await session.get(Operation, (task.id, key)):
+            receipt = check_receipt(existing, name, args)
+            if not receipt:
+                raise ValueError("Missing receipt")
+            return receipt["result"]
+        if name == "remember_preference":
+            result = await remember(session, task, args, key)
+        elif name == "save_agent_draft":
+            result = await save_agent(session, task, args, key)
+        else:
+            raise PlatformToolError("UNAVAILABLE", "This tool is unavailable.")
+        session.add(local_receipt(task, key, name, args, result))
         return result
-    async with engine.db.sessions.begin() as session:
-        if await session.get(ToolReceipt, key) is None:
-            session.add(ToolReceipt(id=key, task_id=task.id, result=result))
-    return result

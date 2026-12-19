@@ -26,7 +26,18 @@ async def open_actions(session, tasks: list[Task]) -> dict[str, list[PendingActi
 
 
 def questions(actions: list[PendingAction]) -> list[dict]:
-    return [
+    reviews = [
+        {
+            "callId": a.call_id,
+            "pauseId": a.pause_id,
+            "review": True,
+            "tool": a.payload["tool"],
+            "questions": [],
+        }
+        for a in actions
+        if a.kind == "review"
+    ]
+    return reviews + [
         {
             "callId": action.call_id,
             "pauseId": action.pause_id,

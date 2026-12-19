@@ -1,0 +1,282 @@
+"""Project typed PA messages. Never expose raw provider requests or private metadata."""
+
+import json
+from copy import deepcopy
+from datetime import datetime
+from typing import Any
+
+from pydantic_ai.messages import (
+    ModelRequest,
+    ModelResponse,
+    PartDeltaEvent,
+    PartStartEvent,
+    RetryPromptPart,
+    TextPart,
+    ToolCallPart,
+    ToolReturnPart,
+    UserPromptPart,
+)
+from sqlalchemy import text
+
+from ..storage import Task, now_utc, utc
+from .history import store
+from .runtime import current
+
+
+def milliseconds(stamp: datetime) -> int:
+    return int(utc(stamp).timestamp() * 1000)
+
+
+def user_message(task: Task) -> dict:
+    return {
+        "role": "user",
+        "content": [{"type": "text", "text": task.prompt}],
+        "timestamp": milliseconds(task.created_at),
+    }
+
+
+def arguments(part: ToolCallPart) -> dict:
+    try:
+        data = part.args_as_dict()
+    except (TypeError, ValueError, AssertionError):
+        return {}
+    if part.tool_name == "ask_user_question" and isinstance(
+        data.get("questions"), list
+    ):
+        return {
+            **data,
+            "questions": [
+                {**q, "id": q.get("header")}
+                for q in data["questions"]
+                if isinstance(q, dict)
+            ],
+        }
+    return data
+
+
+def assistant_part(part) -> dict | None:
+    if isinstance(part, TextPart):
+        return {"type": "text", "text": part.content}
+    if isinstance(part, ToolCallPart):
+        return {
+            "type": "toolCall",
+            "id": part.tool_call_id,
+            "name": part.tool_name,
+            "arguments": arguments(part),
+        }
+    return None
+
+
+def result(part: ToolReturnPart | RetryPromptPart) -> dict:
+    invalid = isinstance(part, RetryPromptPart)
+    value: Any = "工具参数需要修正" if invalid else part.content
+    failed = invalid
+    if isinstance(value, dict):
+        failed = bool(
+            value.get("error") or value.get("unknown") or value.get("exit_code")
+        )
+        if part.tool_name == "ask_user_question":
+            value = {"answers": [{"id": k, "selected": v} for k, v in value.items()]}
+    rendered = (
+        value
+        if isinstance(value, str)
+        else json.dumps(value, default=str, ensure_ascii=False)
+    )
+    return {
+        "role": "toolResult",
+        "toolCallId": part.tool_call_id,
+        "isError": failed,
+        "content": [{"type": "text", "text": rendered}],
+        "timestamp": milliseconds(part.timestamp),
+    }
+
+
+def project(messages) -> list[dict]:
+    out = []
+    for m in messages:
+        if isinstance(m, ModelResponse):
+            blocks = [block for p in m.parts if (block := assistant_part(p))]
+            if blocks:
+                out.append(
+                    {
+                        "role": "assistant",
+                        "content": blocks,
+                        "timestamp": milliseconds(m.timestamp),
+                        "usage": {
+                            "inputTokens": m.usage.input_tokens,
+                            "outputTokens": m.usage.output_tokens,
+                        },
+                    }
+                )
+        if isinstance(m, ModelRequest):
+            for part in m.parts:
+                if isinstance(part, UserPromptPart) and isinstance(part.content, str):
+                    out.append(
+                        {
+                            "role": "user",
+                            "content": [{"type": "text", "text": part.content}],
+                            "timestamp": milliseconds(part.timestamp),
+                        }
+                    )
+                elif (
+                    isinstance(part, (ToolReturnPart, RetryPromptPart))
+                    and part.tool_call_id
+                ):
+                    out.append(result(part))
+    return out
+
+
+async def entries(session, task: Task):
+    if (
+        task.legacy
+        or not task.started_at
+        or session.get_bind().dialect.name != "postgresql"
+    ):
+        return []
+    rows = await (await store(session)).load_entries(
+        task.session_id, scope=str(task.owner_id)
+    )
+    if not rows:
+        return []
+    if start := task.inputs.start_after_entry:
+        offset = next((i for i, e in enumerate(rows) if e.id == start), None)
+        if offset is None:
+            raise ValueError("History has no validated path to the parent entry")
+        rows = rows[offset + 1 :]
+    return rows
+
+
+async def display(session, task: Task, live=None) -> list[dict]:
+    if task.legacy:
+        return (
+            await session.scalar(
+                text("""
+            SELECT messages FROM task_v1_archive
+            WHERE owner_id=:owner AND id=:tid AND conversation_id=:cid
+        """),
+                {"owner": task.owner_id, "tid": task.id, "cid": task.conversation_id},
+            )
+            or []
+        )
+    if live and task.status == "running" and live.get(task.id):
+        return deepcopy(live[task.id])
+    messages = project([e.message for e in await entries(session, task)])
+    if not messages:
+        messages = [user_message(task)]
+    if messages[0]["role"] == "user":
+        # Preserve the original request even when the model also received a quote.
+        messages[0] = user_message(task)
+    return messages
+
+
+async def stream(ctx, events):
+    """Optional live text, replaceable after disconnect or replay."""
+    app = current()
+    tid = ctx.deps.token.task_id
+    stamp = milliseconds(now_utc())
+    parts = {}
+    base = project(ctx.messages[ctx.deps.offset :])
+    async for event in events:
+        if tid not in app.live:
+            continue
+        if isinstance(event, PartStartEvent):
+            parts[event.index] = event.part
+        elif isinstance(event, PartDeltaEvent) and event.index in parts:
+            parts[event.index] = event.delta.apply(parts[event.index])
+        else:
+            continue
+        blocks = [block for p in parts.values() if (block := assistant_part(p))]
+        if blocks:
+            app.live[tid] = [
+                *base,
+                {"role": "assistant", "content": blocks, "timestamp": stamp},
+            ]
+
+
+async def effective_prompt(session, task):
+    if task.legacy or session.get_bind().dialect.name != "postgresql":
+        return None
+    root = await (await store(session)).load(task.session_id, scope=str(task.owner_id))
+    if not root:
+        return None
+    for i in reversed(range(len(root.messages))):
+        m = root.messages[i]
+        if isinstance(m, ModelRequest):
+            return {
+                "captured_at": utc(m.timestamp or task.created_at).isoformat(),
+                "task_id": task.id,
+                "session_id": task.session_id,
+                "model": task.model["id"],
+                "boundary": "pydantic-ai-request",
+                "input": {
+                    "system": m.instructions,
+                    "messages": project(root.messages[: i + 1]),
+                    "tools": (m.metadata or {}).get("orchmesh_tools", []),
+                },
+            }
+    return None
+
+
+def events(task: Task, messages: list[dict]) -> list[dict]:
+    """A stable public sequence for the saved prefix. No live deltas in the cursor."""
+    out = []
+
+    def add(kind, ts, **data):
+        out.append({"seq": len(out), "type": kind, "time": ts, "data": data})
+
+    start = milliseconds(task.created_at)
+    add("turn/start", start, turn=1)
+    step = 0
+    for message in messages:
+        ts = message.get("timestamp") or start
+        role = message.get("role")
+        blocks = message.get("content", [])
+        if role == "user":
+            add("user/message", ts, turn=1, content=blocks, source={"kind": "user"})
+        if role == "assistant":
+            if step:
+                add("step/end", ts, turn=1, step=step)
+            step += 1
+            add("step/start", ts, turn=1, step=step)
+            add(
+                "assistant/message",
+                ts,
+                turn=1,
+                step=step,
+                message=message,
+                usage=message.get("usage", {}),
+            )
+            for part in blocks if isinstance(blocks, list) else []:
+                if part.get("type") == "toolCall":
+                    add(
+                        "tool/call",
+                        ts,
+                        turn=1,
+                        step=step,
+                        callId=part["id"],
+                        name=part["name"],
+                        arguments=part["arguments"],
+                    )
+        if role == "toolResult":
+            add(
+                "tool/result",
+                ts,
+                turn=1,
+                step=step,
+                message={
+                    **message,
+                    "source": {"kind": "tool", "callId": message["toolCallId"]},
+                },
+            )
+    if task.finished_at:
+        end = milliseconds(task.finished_at)
+        if step:
+            add("step/end", end, turn=1, step=step)
+        reason = {
+            "succeeded": "completed",
+            "failed": "error",
+            "cancelled": "aborted",
+            "expired": "interrupted",
+        }
+        add("turn/end", end, turn=1, reason={"kind": reason[task.status]})
+    return out

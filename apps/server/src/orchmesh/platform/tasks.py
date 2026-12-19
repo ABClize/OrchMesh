@@ -2,6 +2,7 @@
 
 import asyncio
 import uuid
+from typing import Any
 
 from fastapi import HTTPException
 from sqlalchemy.exc import IntegrityError
@@ -15,6 +16,7 @@ from .dispatch import Dispatch
 class Tasks(Dispatch):
     def __init__(self, db: Database, settings: Settings):
         self.db, self.settings = db, settings
+        self.http: Any = None
         self.live: dict[str, list[dict]] = {}
         self.model_slots = asyncio.Semaphore(settings.max_active_runs)
 

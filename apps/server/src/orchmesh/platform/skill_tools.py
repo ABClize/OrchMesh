@@ -1,7 +1,4 @@
-"""Configuration reads for authoring; public writes require a legacy admin task."""
-
-import tempfile
-from pathlib import Path
+"""Read-only authoring tools for default assistant sessions."""
 
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import ColumnElement, case, func, or_, select
@@ -13,12 +10,9 @@ from ..storage import (
     SkillDraft,
     SkillInstallation,
     SkillRevision,
-    Task,
-    ToolReceipt,
-    User,
 )
-from .authoring import agent_author, legacy_builder
-from .skills import SourceImport, export, import_source, safe_path, store, unpack
+from .authoring import agent_author
+from .skills import export
 from .tool_errors import PlatformToolError, validate_tool_arguments
 
 
@@ -135,136 +129,95 @@ SKILL_QUERY_NOTICE = (
 )
 
 
-async def manage(engine, task, name, args, key):
-    async with engine.db.sessions.begin() as session:
-        saved = await session.get(Task, task.id)
-        conversation = (
-            await session.get(Conversation, saved.conversation_id) if saved else None
+async def manage(session, task, name, args):
+    saved = task
+    conversation = (
+        await session.get(Conversation, saved.conversation_id) if saved else None
+    )
+    if (
+        not saved
+        or saved.owner_id != task.owner_id
+        or not agent_author(saved, conversation)
+    ):
+        raise PlatformToolError(
+            "AUTHORING_UNAVAILABLE",
+            (
+                "Agent configuration authoring unavailable; use your default "
+                "OrchMesh conversation."
+            ),
         )
-        owner = await session.get(User, task.owner_id)
-        if (
-            not saved
-            or saved.owner_id != task.owner_id
-            or not agent_author(saved, conversation)
-        ):
+    if name == "find_skill":
+        return await find_skill(session, saved.owner_id, args)
+    if name == "inspect_skill":
+        scope = args.get("scope", "mine")
+        rows = await skill_choices(session, saved, scope)
+        current = await skill_choices(session, saved, "current")
+        current_versions = {
+            (item["kind"], item["id"], item["revision"]) for item in current
+        }
+        entries = [
+            {
+                **row,
+                "available_in_current_task": (
+                    row["kind"],
+                    row["id"],
+                    row["revision"],
+                )
+                in current_versions,
+            }
+            for row in rows
+        ]
+        result = {
+            "scope": scope,
+            "current_task_skills": current,
+            "notice": SKILL_QUERY_NOTICE,
+        }
+        identifier, skill_name = args.get("id"), args.get("name")
+        if not identifier and not skill_name:
             raise PlatformToolError(
-                "AUTHORING_UNAVAILABLE",
-                (
-                    "Agent configuration authoring unavailable; use your default "
-                    "OrchMesh conversation."
-                ),
+                "SKILL_SELECTOR_REQUIRED", "请提供技能 id 或准确的 name。"
             )
-        if name == "find_skill":
-            return await find_skill(session, saved.owner_id, args)
-        # Older admitted workers can finish calls using their original schema.
-        if name in ("list_skills", "inspect_skill"):
-            scope = args.get("scope", "mine")
-            rows = await skill_choices(session, saved, scope)
-            current = await skill_choices(session, saved, "current")
-            current_versions = {
-                (item["kind"], item["id"], item["revision"]) for item in current
-            }
-            entries = [
-                {
-                    **row,
-                    "available_in_current_task": (
-                        row["kind"],
-                        row["id"],
-                        row["revision"],
-                    )
-                    in current_versions,
-                }
-                for row in rows
-            ]
-            result = {
-                "scope": scope,
-                "current_task_skills": current,
-                "notice": SKILL_QUERY_NOTICE,
-            }
-            if name == "list_skills":
-                return {**result, "skills": entries}
-            identifier, skill_name = args.get("id"), args.get("name")
-            if not identifier and not skill_name:
-                raise PlatformToolError(
-                    "SKILL_SELECTOR_REQUIRED", "请提供技能 id 或准确的 name。"
+        matches = [
+            row
+            for row in entries
+            if (not identifier or row["id"] == identifier)
+            and (not skill_name or row["name"] == skill_name)
+        ]
+        if not matches:
+            raise PlatformToolError(
+                "SKILL_NOT_FOUND_IN_SCOPE",
+                f"在 {scope} 范围中找不到匹配技能（默认 mine 仅查我的技能）。"
+                "请核对并原样复制完整 ID，或用 name 指定准确名称。",
+            )
+        if len(matches) > 1:
+            raise PlatformToolError(
+                "AMBIGUOUS_SKILL_NAME", "所选范围存在同名技能，请用具体 id 选择。"
+            )
+        item = matches[0]
+        revision = await session.get(SkillRevision, item["revision"])
+        if not revision:
+            raise PlatformToolError(
+                "SKILL_SNAPSHOT_UNAVAILABLE", "技能版本快照缺失，请联系管理员检查。"
+            )
+        return {
+            **result,
+            **item,
+            "preview_only": True,
+            "definition": revision.definition,
+            "files": list(revision.files),
+        }
+    if name == "list_agent_drafts":
+        rows = (
+            await session.scalars(
+                select(AgentDefinition).where(
+                    AgentDefinition.owner_id == task.owner_id,
+                    AgentDefinition.archived.is_(False),
                 )
-            matches = [
-                row
-                for row in entries
-                if (not identifier or row["id"] == identifier)
-                and (not skill_name or row["name"] == skill_name)
-            ]
-            if not matches:
-                raise PlatformToolError(
-                    "SKILL_NOT_FOUND_IN_SCOPE",
-                    f"在 {scope} 范围中找不到匹配技能（默认 mine 仅查我的技能）。"
-                    "请核对并原样复制完整 ID，或用 name 指定准确名称。",
-                )
-            if len(matches) > 1:
-                raise PlatformToolError(
-                    "AMBIGUOUS_SKILL_NAME", "所选范围存在同名技能，请用具体 id 选择。"
-                )
-            item = matches[0]
-            revision = await session.get(SkillRevision, item["revision"])
-            if not revision:
-                raise PlatformToolError(
-                    "SKILL_SNAPSHOT_UNAVAILABLE", "技能版本快照缺失，请联系管理员检查。"
-                )
-            return {
-                **result,
-                **item,
-                "preview_only": True,
-                "definition": revision.definition,
-                "files": list(revision.files),
-            }
-        if name == "list_agent_drafts":
-            rows = (
-                await session.scalars(
-                    select(AgentDefinition).where(
-                        AgentDefinition.owner_id == task.owner_id,
-                        AgentDefinition.archived.is_(False),
-                    )
-                )
-            ).all()
-            return {"agents": [{"id": row.id, "draft": row.draft} for row in rows]}
-        if name == "list_mcp_servers":
-            from .mcp import agent_mcp_choices
+            )
+        ).all()
+        return {"agents": [{"id": row.id, "draft": row.draft} for row in rows]}
+    if name == "list_mcp_servers":
+        from .mcp import agent_mcp_choices
 
-            return {"mcps": await agent_mcp_choices(session, task.owner_id)}
-        if (
-            not owner
-            or not owner.is_superuser
-            or not legacy_builder(saved, conversation)
-        ):
-            raise PlatformToolError(
-                "ADMINISTRATOR_REQUIRED",
-                (
-                    "Administrator permission required; use save_skill_draft for "
-                    "a private draft."
-                ),
-            )
-        if name == "import_skill":
-            result = await import_source(
-                session, engine.settings, SourceImport.model_validate(args)
-            )
-            session.add(ToolReceipt(id=key, task_id=task.id, result=result))
-            return result
-        item = await session.get(Skill, args["id"])
-        if not item:
-            raise PlatformToolError(
-                "SKILL_NOT_FOUND",
-                "Skill not found; search again with find_skill and copy its id.",
-            )
-        revision = await session.get(SkillRevision, item.revision)
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            unpack(revision.files, root)
-            path = root / safe_path(args["path"])
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(args["content"])
-            result = await store(
-                session, engine.settings, root, item.source, item.id, args["revision"]
-            )
-
-            session.add(ToolReceipt(id=key, task_id=task.id, result=result))
-            return result
+        return {"mcps": await agent_mcp_choices(session, task.owner_id)}
+    raise ValueError("Unknown authoring tool")

@@ -1,7 +1,6 @@
-"""Owner-scoped read models over platform tasks and official DSH logs."""
+"""Owner-scoped read models over platform tasks and scoped Harness history."""
 
 import asyncio
-import copy
 import json
 import math
 import re
@@ -15,9 +14,18 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select, true
 
 from ..auth import bearer
-from ..storage import Artifact, Conversation, Task, PendingAction, User
-from . import sessions
-from ..storage import ACTIVE
+from ..storage import (
+    ACTIVE,
+    Artifact,
+    Conversation,
+    Delegation,
+    SandboxBinding,
+    Task,
+    User,
+    utc,
+)
+from . import transcript
+from .views import file_summary, open_actions, questions
 
 
 class TaskNode(BaseModel):
@@ -39,6 +47,9 @@ class TaskNode(BaseModel):
     error: str | None
     sandbox_requested: bool
     revision: int
+    waiting_for: list[str] = Field(default_factory=list)
+    reasons: list[str] = Field(default_factory=list)
+    reused_tasks: list[str] = Field(default_factory=list)
 
 
 class AgentNode(BaseModel):
@@ -94,7 +105,7 @@ def observe_mcps(task: Task, messages: list[dict], *, attached: bool) -> list[Mc
     """Reuse the task-local chat projection; never read credentials or full logs."""
     bindings = {
         binding["name"]: binding["id"]
-        for binding in task.definition.get("mcps", [])
+        for binding in task.inputs.execution_spec.get("mcps", [])
         if isinstance(binding.get("name"), str) and isinstance(binding.get("id"), str)
     }
     results = {
@@ -130,7 +141,7 @@ def observe_mcps(task: Task, messages: list[dict], *, attached: bool) -> list[Mc
                 else "executing"
                 if attached and task.status in ACTIVE
                 else "stopped"
-                if task.status == "stopped"
+                if task.status == "cancelled"
                 else "unknown"
             )
             calls[call_id] = McpCall(
@@ -192,7 +203,7 @@ class TaskDetail(TaskNode):
     messages: list[dict]
     questions: list[dict]
     artifacts: list[dict]
-    waiting_for: list[str]
+    result: str | None = None
 
 
 class ObservedEvent(BaseModel):
@@ -326,25 +337,34 @@ class Observation:
                 raise HTTPException(404, "Task not found")
             return task
 
-    def node(self, task: Task, waits: list[str]) -> TaskNode:
-        attached = task.id in self.manager.live
+    def node(self, task: Task, actions, boxes, reused, active) -> TaskNode:
+        attached = task.id in self.manager.live and not task.outcome
+        reasons = sorted({a.kind for a in actions})
+        waits = sorted(
+            {i for a in actions for i in (a.depends_on or []) if i in active}
+        )
         activity = task.status
-        if task.status in ACTIVE:
-            if task.questions and not (attached and task.status == "running"):
-                activity = "waiting_user"
-            elif waits:
-                activity = "waiting_dependency"
-            elif attached:
-                activity = "executing"
-            elif task.status != "queued":
-                activity = "resuming_or_transitioning"
+        if task.status == "waiting":
+            activity = (
+                "waiting_review"
+                if "review" in reasons
+                else "waiting_user"
+                if "question" in reasons
+                else "waiting_dependency"
+                if waits
+                else "resuming_or_transitioning"
+            )
+        elif task.status == "running":
+            activity = "executing" if attached else "resuming_or_transitioning"
         return TaskNode(
             id=task.id,
             root_id=task.root_id,
             parent_id=task.parent_id,
             conversation_id=task.conversation_id,
-            session_id=task.session_id if task.session_id is not None else task.id,
-            session_legacy=task.session_id is None,
+            session_id=task.session_id
+            if task.parent_id or task.legacy
+            else task.conversation_id,
+            session_legacy=task.legacy,
             agent_id=task.agent_id,
             version_id=task.version_id,
             name=task.definition.get("name", "Agent"),
@@ -352,10 +372,14 @@ class Observation:
             status=task.status,
             activity=activity,
             worker_attached=attached,
-            created_at=task.created_at,
-            finished_at=task.finished_at,
+            created_at=utc(task.created_at).isoformat(),
+            finished_at=utc(task.finished_at).isoformat() if task.finished_at else None,
             error=task.error,
-            sandbox_requested=task.sandbox,
+            sandbox_requested=task.id in boxes
+            or bool(task.inputs.execution_spec.get("sandbox")),
+            waiting_for=waits,
+            reasons=reasons,
+            reused_tasks=sorted(reused),
             revision=task.revision,
         )
 
@@ -385,223 +409,160 @@ class Observation:
             tasks = list(
                 (await session.scalars(query.order_by(Task.created_at, Task.id))).all()
             )
-            ids = {task.id for task in tasks}
-            active_ids = {task.id for task in tasks if task.status in ACTIVE}
-            waits = (
-                list(
-                    (
-                        await session.scalars(
-                            select(TaskWait).where(
-                                TaskWait.waiter_id.in_(ids),
-                                TaskWait.dependency_id.in_(active_ids),
-                            )
+            nodes, _ = await self.nodes(session, tasks)
+            graph = aggregate_graph(tasks, nodes)
+            for task in tasks:
+                if task.inputs.execution_spec.get("mcps") or task.legacy:
+                    graph.mcp_calls.extend(
+                        observe_mcps(
+                            task,
+                            await transcript.display(session, task, self.manager.live),
+                            attached=task.id in self.manager.live,
                         )
-                    ).all()
-                )
-                if ids
-                else []
+                    )
+            return graph
+
+    async def nodes(self, session, tasks):
+        ids = {t.id for t in tasks}
+        active = {t.id for t in tasks if not t.outcome}
+        pending = await open_actions(session, tasks)
+        boxes = set(
+            await session.scalars(
+                select(SandboxBinding.task_id).where(SandboxBinding.task_id.in_(ids))
             )
-        graph = aggregate_graph(
-            tasks,
-            [
-                self.node(t, [w.dependency_id for w in waits if w.waiter_id == t.id])
-                for t in tasks
-            ],
         )
-        graph.mcp_calls = [
-            call
-            for task in tasks
-            for call in observe_mcps(
-                task,
-                self.manager.live[task.id].messages
-                if task.id in self.manager.live
-                else task.messages,
-                attached=task.id in self.manager.live,
+        shared = {i: set() for i in ids}
+        for src, dst in await session.execute(
+            select(Delegation.caller_id, Delegation.target_id).where(
+                Delegation.caller_id.in_(ids),
+                Delegation.target_id.in_(ids),
+                Delegation.reused.is_(True),
             )
-        ]
-        return graph
+        ):
+            shared[src].add(dst)
+        return [
+            self.node(t, pending[t.id], boxes, shared[t.id], active) for t in tasks
+        ], pending
 
     async def detail(self, task_id: str, user: User) -> TaskDetail:
         task = await self.owned_task(task_id, user)
         async with self.manager.db.sessions() as session:
-            waits = list(
-                (
-                    await session.scalars(
-                        select(Task.id)
-                        .join(TaskWait, TaskWait.dependency_id == Task.id)
-                        .where(
-                            TaskWait.waiter_id == task.id,
-                            Task.owner_id == task.owner_id,
-                            Task.status.in_(ACTIVE),
-                        )
+            tree = list(
+                await session.scalars(
+                    select(Task).where(
+                        Task.owner_id == task.owner_id,
+                        Task.root_id == task.root_id,
+                        Task.conversation_id == task.conversation_id,
                     )
-                ).all()
+                )
             )
-            files = list(
-                (
-                    await session.scalars(
-                        select(Artifact).where(
-                            Artifact.task_id == task.id,
-                            Artifact.owner_id == task.owner_id,
-                        )
-                    )
-                ).all()
+            nodes, pending = await self.nodes(session, tree)
+            task = next(t for t in tree if t.id == task_id)
+            node = next(n for n in nodes if n.id == task_id)
+            files = await session.scalars(
+                select(Artifact).where(
+                    Artifact.task_id == task_id,
+                    Artifact.owner_id == task.owner_id,
+                    Artifact.conversation_id == task.conversation_id,
+                )
             )
-        live = self.manager.live.get(task.id)
-        return TaskDetail(
-            **self.node(task, waits).model_dump(),
-            messages=copy.deepcopy(live.messages if live else task.messages),
-            questions=task.questions,
-            waiting_for=waits,
-            artifacts=[
-                {
-                    "id": f.id,
-                    "name": f.name,
-                    "size": f.size,
-                    "path": f"@artifacts/{f.id}/{f.name}",
-                }
-                for f in files
-            ],
-        )
+            return TaskDetail(
+                **node.model_dump(),
+                messages=await transcript.display(session, task, self.manager.live),
+                questions=questions(pending[task_id]),
+                artifacts=[file_summary(f) for f in files],
+                result=(task.resolution or {}).get("summary"),
+            )
 
     async def page(self, task_id: str, after: int, limit: int) -> EventPage:
         async with self.manager.db.sessions() as session:
             task = await session.get(Task, task_id)
-        if task is None:
-            raise HTTPException(404, "Task not found")
-        start, end = 0, None
-        if task.session_id is not None:
-            start, end = task.session_start_seq, task.session_end_seq
-        # A shared Session cannot be read until this Task owns a fixed range.
-        # Terminal ranges are sealed only after their writer has actually exited.
-        if start is None or (
-            task.session_id is not None and end is None and task.status not in ACTIVE
-        ):
+            if task is None:
+                raise HTTPException(404, "Task not found")
+            full = transcript.events(task, await transcript.display(session, task))
+            raw = full[after + 1 : after + 1 + limit]
             return EventPage(
-                events=[], next_after=after, has_more=False, log_available=False
+                events=[e for item in raw if (e := public_event(task.id, item))],
+                next_after=raw[-1]["seq"] if raw else after,
+                has_more=after + 1 + limit < len(full),
+                log_available=True,
             )
-        if start < 0 or end is not None and end < start:
-            raise HTTPException(503, "Session log range temporarily unavailable")
-        root, session_id = sessions.binding(self.manager.settings, task)
-        offset = max(after + 1, start)
-        length = limit + 1
-        if end is not None:
-            length = max(0, min(length, end - offset))
-        async with self.read_slots:
-            try:
-                result = await sessions.read(
-                    self.manager.settings, root, session_id, offset, length
-                )
-            except RuntimeError as exc:
-                raise HTTPException(503, str(exc)) from exc
-        raw = result.events[:limit]
-        return EventPage(
-            events=[p for e in raw if (p := public_event(task_id, e)) is not None],
-            next_after=raw[-1]["seq"] if raw else after,
-            has_more=len(result.events) > limit,
-            log_available=result.available,
-        )
 
     async def session_trace(
         self, task_id: str, user: User, after: int, limit: int
     ) -> SessionTrace:
         anchor = await self.owned_task(task_id, user)
-        legacy = anchor.session_id is None
-        root, session_id = sessions.binding(self.manager.settings, anchor)
-        async with self.read_slots:
-            try:
-                log = await sessions.read(
-                    self.manager.settings, root, session_id, after + 1, limit + 1
-                )
-            except RuntimeError as exc:
-                raise HTTPException(503, str(exc)) from exc
-        # Read ownership after the physical cut. A preceding writer may seal and
-        # a followup may start during the read; its input requires a committed
-        # Task boundary, so this order cannot attribute it to a stale open range.
         async with self.manager.db.sessions() as session:
-            statement = select(Task).where(
-                Task.owner_id == anchor.owner_id,
-                Task.conversation_id == anchor.conversation_id,
-                Task.id == anchor.id
-                if legacy
-                else Task.session_id == anchor.session_id,
+            group = (
+                anchor.session_id
+                if anchor.legacy or anchor.parent_id
+                else anchor.conversation_id
             )
-            tasks = list(
-                await session.scalars(
-                    statement.order_by(
-                        Task.created_at,
-                        Task.session_start_seq.asc().nulls_last(),
-                        Task.id,
+            query = (
+                select(Task)
+                .where(
+                    Task.owner_id == anchor.owner_id,
+                    Task.conversation_id == anchor.conversation_id,
+                    Task.id == anchor.id
+                    if anchor.parent_id
+                    else Task.parent_id.is_(None),
+                )
+                .order_by(Task.created_at, Task.id)
+            )
+            rows = [
+                t
+                for t in await session.scalars(query)
+                if t.legacy == anchor.legacy and (not t.legacy or t.session_id == group)
+            ]
+            events = []
+            tasks = []
+            count = 0
+            for i, t in enumerate(rows, 1):
+                start = count
+                raw = transcript.events(t, await transcript.display(session, t))
+                for item in raw:
+                    if (
+                        after < count <= after + limit
+                        and (data := public_data(item)) is not None
+                    ):
+                        events.append(
+                            SessionTraceEvent(
+                                seq=count,
+                                type=item["type"],
+                                time=item["time"],
+                                data=data,
+                                task_id=t.id,
+                                ownership="task",
+                            )
+                        )
+                    count += 1
+                tasks.append(
+                    SessionTraceTask(
+                        id=t.id,
+                        ordinal=i,
+                        prompt=t.prompt if not t.admin_hidden_at else "",
+                        management_hidden=t.admin_hidden_at is not None,
+                        status=t.status,
+                        start_seq=start,
+                        end_seq=count if t.outcome else None,
+                        parent_id=t.parent_id,
+                        root_id=t.root_id,
+                        created_at=utc(t.created_at).isoformat(),
+                        finished_at=utc(t.finished_at).isoformat()
+                        if t.finished_at
+                        else None,
                     )
                 )
+            return SessionTrace(
+                session_id=group,
+                legacy=anchor.legacy,
+                conversation_id=anchor.conversation_id,
+                tasks=tasks,
+                events=events,
+                next_after=events[-1].seq if events else after,
+                available=True,
+                has_more=count > after + 1 + limit,
             )
-        raw = log.events[:limit]
-        events = []
-        for event in raw:
-            payload = public_data(event)
-            if payload is None:
-                continue
-            owner, ownership = event_owner(
-                event["seq"], tasks, legacy, log.inherited_event_count
-            )
-            events.append(
-                SessionTraceEvent(
-                    seq=event["seq"],
-                    type=event["type"],
-                    time=event["time"],
-                    data=payload,
-                    task_id=owner,
-                    ownership=ownership,
-                )
-            )
-        return SessionTrace(
-            session_id=session_id,
-            legacy=legacy,
-            conversation_id=anchor.conversation_id,
-            events=events,
-            tasks=[
-                SessionTraceTask(
-                    id=task.id,
-                    ordinal=index,
-                    prompt=task.prompt if task.admin_deleted_at is None else "",
-                    management_hidden=task.admin_deleted_at is not None,
-                    status=task.status,
-                    start_seq=task.session_start_seq,
-                    end_seq=task.session_end_seq,
-                    parent_id=task.parent_id,
-                    root_id=task.root_id,
-                    created_at=task.created_at,
-                    finished_at=task.finished_at,
-                )
-                for index, task in enumerate(tasks, 1)
-            ],
-            next_after=raw[-1]["seq"] if raw else after,
-            has_more=len(log.events) > limit,
-            available=log.available,
-        )
-
-
-def event_owner(
-    seq: int, tasks: list[Task], legacy: bool, inherited_count: int
-) -> tuple[str | None, Literal["task", "inherited", "maintenance", "unmapped"]]:
-    if seq < inherited_count:
-        return None, "inherited"
-    if not tasks:
-        return None, "unmapped"
-    if legacy:
-        return tasks[0].id, "task"
-    owners = [
-        task
-        for task in tasks
-        if task.session_start_seq is not None
-        and task.session_start_seq <= seq
-        and (task.session_end_seq is None or seq < task.session_end_seq)
-    ]
-    if len(owners) == 1:
-        return owners[0].id, "task"
-    if owners or not any(task.session_start_seq is not None for task in tasks):
-        return None, "unmapped"
-    return None, "maintenance"
 
 
 def router(auth, manager) -> APIRouter:
@@ -656,17 +617,10 @@ def router(auth, manager) -> APIRouter:
     async def effective_prompt(
         task_id: str, user: Annotated[User, Depends(auth.current_user)]
     ) -> dict:
-        await observation.owned_task(task_id, user)
-        path = observation.manager.sandboxes.root(task_id) / "effective-prompt.json"
-        if not path.exists():
-            return {"available": False, "snapshot": None}
-        if path.stat().st_size > 16 * 1024 * 1024:
-            raise HTTPException(413, "提示词记录过大，暂不支持在线查看。")
-        try:
-            snapshot = json.loads(await asyncio.to_thread(path.read_text))
-        except (OSError, ValueError):
-            raise HTTPException(503, "提示词记录暂时无法读取，请重试。") from None
-        return {"available": True, "snapshot": snapshot}
+        task = await observation.owned_task(task_id, user)
+        async with manager.db.sessions() as session:
+            snapshot = await transcript.effective_prompt(session, task)
+            return {"available": snapshot is not None, "snapshot": snapshot}
 
     @api.get("/tasks/{task_id}/history")
     async def history(
