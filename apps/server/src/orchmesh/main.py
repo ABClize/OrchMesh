@@ -605,8 +605,6 @@ def create_app(settings: Settings | None = None, containers=None) -> FastAPI:
         body: QuestionAnswer,
         user: Annotated[User, Depends(auth.current_user)],
     ) -> dict:
-        from dbos import DBOS
-
         from .storage import Answer
 
         async with db.sessions.begin() as session:
@@ -653,9 +651,19 @@ def create_app(settings: Settings | None = None, containers=None) -> FastAPI:
                         answer=body.answer,
                     )
                 )
-        await DBOS.send_async(
-            task_id, body.model_dump(), topic="answer", idempotency_key=key
-        )
+                client = manager.client
+                if client is None:
+                    raise HTTPException(503, "任务服务暂未就绪")
+                connection = await session.connection()
+                await connection.run_sync(
+                    lambda conn: client.send_in_transaction(
+                        conn,
+                        task_id,
+                        body.model_dump(),
+                        topic="answer",
+                        idempotency_key=key,
+                    )
+                )
         return {"status": "accepted"}
 
     async def event_owner(
