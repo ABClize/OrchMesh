@@ -42,6 +42,37 @@ class Scenario:
                 return call("skill", "read", path="/skills/skill-creator/SKILL.md")
             assert "skill-creator" in seen["skill"], seen["skill"][:150]
             return {"content": "no guest"}
+        if "skill-save" in user:
+            if "missing" not in seen:
+                return call("missing", "write", path="demo/SKILL.md", content="invalid")
+            assert "Wrote" in seen["missing"], seen
+            if "invalid" not in seen:
+                return call("invalid", "save_skill_draft", path="/workspace/demo")
+            assert "SKILL_FRONTMATTER_REQUIRED" in seen["invalid"], seen
+            if "fix" not in seen:
+                return call(
+                    "fix",
+                    "write",
+                    path="demo/SKILL.md",
+                    content=(
+                        "---\nname: demo\ndescription: Demo Skill\n---\nUse this demo."
+                    ),
+                )
+            assert "Wrote" in seen["fix"], seen
+            if "script" not in seen:
+                return call(
+                    "script",
+                    "run_command",
+                    command=(
+                        "python3 /skills/skill-creator/scripts/quick_validate.py "
+                        "/workspace/demo && echo CHECKED"
+                    ),
+                )
+            assert "CHECKED" in seen["script"], seen
+            if "saved" not in seen:
+                return call("saved", "save_skill_draft", path="/workspace/demo")
+            assert "orchmesh.skill-draft" in seen["saved"], seen
+            return {"content": "draft saved"}
         if "recover-disk" in user:
             if "commit" not in seen:
                 return call("commit", "run_command", command="echo once >> count")
@@ -245,6 +276,13 @@ def main(data, pg, image):
                 "PASS no VM held during question, workspace resumes after answer",
                 flush=True,
             )
+            cid, tid = app.start("skill-save", "new-skill")
+            assert app.wait(cid, tid)["result"] == "draft saved"
+            drafts = app.get("skill-authoring/drafts")
+            assert len(drafts) == 1 and drafts[0]["name"] == "demo"
+            assert app.get("skill-authoring/drafts/" + drafts[0]["id"])["files"]
+            guest(db, tid)
+            print("PASS Skill script validation, error repair and private draft")
             cid, tid = app.start("recover-disk", "worker")
             assert scenario.committed.wait(30)
             prev = db.execute(

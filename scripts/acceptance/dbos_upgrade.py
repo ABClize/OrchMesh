@@ -1,4 +1,4 @@
-"""Cross a DBOS package upgrade at a pending workflow, keeping application code fixed."""
+"""Upgrade DBOS during a pending workflow with fixed application code."""
 
 import asyncio
 import os

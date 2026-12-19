@@ -23,7 +23,7 @@ from ..storage import (
     TaskInput,
     User,
 )
-from .capabilities import request_identity, select_capabilities
+from .capabilities import authorize_invocation, request_identity, select_capabilities
 from .catalog import freeze_definition
 from .dispatch import Dispatch
 from .mcp import bound_servers
@@ -235,6 +235,9 @@ async def create_task(
             model = profile.snapshot(conversation.reasoning)
         else:
             model = parent.model
+        await authorize_invocation(
+            session, effective, request.prompt if not parent else None
+        )
     except ValueError as error:
         raise HTTPException(422, str(error)) from None
 

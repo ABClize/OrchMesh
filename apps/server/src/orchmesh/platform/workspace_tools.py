@@ -216,11 +216,11 @@ async def file_tool(ws: Workspace, name: str, args: dict):
         "glob": helper.find_files,
         "grep": helper.search_files,
     }[name]
+    relative = workfiles.workspace_path(path, directory=name in ("glob", "grep"))
+    if name == "write" and "/" in relative:
+        await helper.create_directory(relative.rsplit("/", 1)[0], workspace=ws.backend)
     result = await method(
-        **{
-            **args,
-            "path": workfiles.workspace_path(path, directory=name in ("glob", "grep")),
-        },
+        **{**args, "path": relative},
         workspace=ws.backend,
     )
     if isinstance(result, list):

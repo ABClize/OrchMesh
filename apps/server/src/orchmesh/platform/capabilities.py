@@ -109,7 +109,7 @@ async def select_capabilities(
         ):
             raise HTTPException(409, "不能替换智能体或试用对话已绑定的技能版本")
         selected[frozen["name"]] = frozen
-    # Hand-typed native DSH slash gestures work too. Explicit picker references
+    # Hand-typed slash gestures work too. Explicit picker references
     # win ambiguous names, while immutable agent bindings keep their version.
     for name in sorted(skill_names - selected.keys() - bound.keys()):
         public = await session.scalar(
@@ -166,10 +166,46 @@ async def select_capabilities(
                     else "请先将此技能添加到我的技能。"
                 )
                 raise HTTPException(422, message)
+    for name in (skill_names & bound.keys()) - selected.keys():
+        revision = await session.get(SkillRevision, bound[name]["revision"])
+        if not user_invocable(revision):
+            raise HTTPException(422, "此技能不允许用户显式调用")
     bound.update(selected)
     definition["skills"] = list(bound.values())
     if skills:
         definition["input_capabilities"] = request_identity(skills)
+
+
+async def authorize_invocation(session, definition, user_text: str | None):
+    """Manual-only skills cannot be triggered by a child or mounted by accident."""
+    from sqlalchemy.orm import load_only
+
+    manual = set(SKILLS.findall(user_text or ""))
+    bindings = definition.get("skills", [])
+    if not bindings:
+        return
+    revisions = {
+        r.id: r
+        for r in await session.scalars(
+            select(SkillRevision)
+            .options(load_only(SkillRevision.definition))
+            .where(SkillRevision.id.in_([b["revision"] for b in bindings]))
+        )
+    }
+    allowed = []
+    for binding in bindings:
+        rev = revisions.get(binding["revision"])
+        if not rev or rev.definition["name"] != binding["name"]:
+            raise HTTPException(422, "技能版本不可用")
+        invocation = rev.definition.get("invocation", {})
+        if (
+            invocation.get("modelInvocable", True)
+            or user_invocable(rev)
+            and binding["name"] in manual
+            or (user_text is not None and definition.get("skill_trial"))
+        ):
+            allowed.append(binding)
+    definition["skills"] = allowed
 
 
 def router(auth, db):

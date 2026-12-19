@@ -9,8 +9,8 @@ from pathlib import Path
 
 from sqlalchemy import select
 
-from .config import Settings
-from .dsh.events import history
+from .config import ROOT, Settings
+from .legacy.events import history
 from .storage import Conversation, Database, Project, Run, User
 
 
@@ -42,7 +42,7 @@ async def migrate(settings: Settings) -> dict[str, int]:
         root = settings.data_dir / "users" / owner / "dsh"
         proc = await asyncio.create_subprocess_exec(
             "node",
-            str(settings.runtime_dir / "export-history.mjs"),
+            str(ROOT / "tools/legacy-import/export-history.mjs"),
             str(root / "sessions"),
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,

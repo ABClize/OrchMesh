@@ -116,7 +116,7 @@ class Settings(BaseSettings):
     sandbox_dependency_hosts: list[str] = Field(default_factory=list)
     sandbox_memory_mib: int = Field(default=1024, ge=512, le=16384)
     sandbox_checkpoint_mib: int = Field(default=64, ge=1, le=512)
-    runtime_dir: Path = ROOT / "apps/runtime"
+    skills_cli: Path = ROOT / "tools/skill-import/node_modules/skills/bin/cli.mjs"
     max_active_runs: int = Field(default=4, ge=1)
     question_timeout: int = Field(default=86400, ge=1)
     run_timeout: int = Field(default=1800, ge=1)

@@ -151,9 +151,7 @@ def scenario(data, model, container, secret):
             assert not db.execute(
                 "select 1 from pending_action where resolved_at is null"
             ).fetchall()
-            print(
-                "PASS two PostgreSQL and DBOS takeovers, 2 tasks, 7 model calls, 1 answer"
-            )
+            print("PASS two PG and DBOS takeovers, 2 tasks, 7 model calls, 1 answer")
 
 
 if __name__ == "__main__":

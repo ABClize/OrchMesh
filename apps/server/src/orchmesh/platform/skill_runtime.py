@@ -30,12 +30,12 @@ async def skill_runtime_guidance(
                     "加载技能后，按需读取它的 references/ 和 agents/ 附属说明。"
                     "原包位于只读 /skills/skill-creator；"
                     "新技能、评测输入和输出写入 /workspace。"
-                    "只读不妨碍解释器读取脚本，执行工具就绪后可从原路径直接运行，"
+                    "有执行权限时用 run_command 直接运行只读脚本，"
                     "无需复制整包或试写探测权限。"
                     "Python 命令使用 python3；模块脚本从技能根目录运行，"
                     "打包时明确指定 /workspace 下的输出目录，避免写入只读技能目录。"
                     "网页评审用 --static 生成 HTML，再用 present 交付，"
-                    "不要启动只能在容器内访问的评审服务器。"
+                    "不启动后台评审服务器。"
                 ),
                 "script_examples": {
                     "validate": (

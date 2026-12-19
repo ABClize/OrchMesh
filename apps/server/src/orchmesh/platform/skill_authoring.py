@@ -19,12 +19,16 @@ from ..storage import (
     SkillDraft,
     SkillRevision,
     SkillSubmission,
-    Task,
     User,
 )
+from . import workfiles
+from .authoring import agent_author
+from .coordination import authorized
+from .operations import check_receipt, local_receipt
 from .skills import (
     MAX_BYTES,
     extract_upload,
+    prepare_bundle,
     publish_revision,
     safe_path,
     snapshot,
@@ -174,118 +178,91 @@ async def save_directory(
     return item
 
 
-async def save_from_task(engine, task, args, key):
-    async with engine.db.sessions.begin() as session:
-        # Receipt + draft commit atomically; a lost tool response never re-reads
-        # mutable task files or creates a second draft on retry.
-        saved = await session.get(Task, task.id, with_for_update=True)
-        receipt = await session.get(Operation, (task.id, key))
-        if receipt:
-            return receipt.receipt
-        conversation = (
-            await session.get(Conversation, saved.conversation_id) if saved else None
+async def draft_author(session, token, key, args):
+    saved = await authorized(session, token)
+    conversation = await session.get(Conversation, saved.conversation_id)
+    if (
+        not agent_author(saved, conversation)
+        or not saved.definition.get("skill_authoring")
+        or "execution" not in saved.definition.get("tools", [])
+    ):
+        raise PlatformToolError(
+            "SKILL_AUTHORING_UNAVAILABLE",
+            "仅本人默认 OrchMesh 任务可以保存技能草稿。",
         )
-        if (
-            not saved
-            or saved.owner_id != task.owner_id
-            or not conversation
-            or conversation.user_id != saved.owner_id
-            or not saved.definition.get("skill_authoring")
-            or saved.version_id != "assistant-v1"
-            or saved.parent_id
-            or saved.agent_id
-            or conversation.skill_trial
-        ):
-            raise PlatformToolError(
-                "SKILL_AUTHORING_UNAVAILABLE",
-                "仅本人默认 OrchMesh 任务可以保存技能草稿。",
-            )
-        if not saved.sandbox:
-            raise PlatformToolError(
-                "EXECUTION_REQUIRED",
-                (
-                    "请先调用 request_execution，再在 /workspace/ "
-                    "创建完整技能包，然后保存草稿。"
-                ),
-            )
-        path = args["path"]
-        if not isinstance(path, str) or not path.startswith("/workspace/"):
-            raise PlatformToolError(
-                "INVALID_SKILL_PATH", "只能保存当前任务 /workspace/ 下的技能目录。"
-            )
-        if bool(args.get("id")) != (args.get("version") is not None):
-            raise PlatformToolError(
-                "SKILL_DRAFT_VERSION_REQUIRED",
-                (
-                    "更新时须同时提供 id 和整数 version；用 "
-                    "inspect_skill(scope=mine) 读取。新建时两项都省略。"
-                ),
-            )
-        relative = path[len("/workspace/") :]
-        try:
-            safe_path(relative)
-            with tempfile.TemporaryDirectory() as temporary:
-                root = Path(temporary)
-                archive = await engine.sandboxes.read_directory(
-                    saved.id, relative, MAX_BYTES
-                )
-                root = extract_upload(archive, "bundle.zip", root)
-                item = await save_directory(
-                    session,
-                    engine.settings,
-                    saved.owner_id,
-                    root,
-                    identifier=args.get("id"),
-                    version=args.get("version"),
-                    source_task_id=saved.id,
-                )
-                result = {
-                    "kind": "orchmesh.skill-draft",
-                    "draft_id": item.id,
-                    "version": item.version,
-                    "revision": item.revision,
-                    "status": "draft",
-                    "name": (
-                        await session.get(SkillRevision, item.revision)
-                    ).definition["name"],
-                }
-                from .operations import local_receipt
+    receipt = await session.get(Operation, (saved.id, key))
+    if receipt:
+        return saved, check_receipt(receipt, "save_skill_draft", args)
+    return saved, None
 
-                session.add(local_receipt(saved, key, "save_skill_draft", args, result))
-                return result
-        except HTTPException as error:
-            if error.status_code == 404:
-                raise PlatformToolError(
-                    "SKILL_DRAFT_NOT_FOUND",
-                    "本人技能草稿不存在或已删除，请重新核对 id。",
-                ) from None
-            if error.status_code == 409:
-                raise PlatformToolError(
-                    "SKILL_DRAFT_CONFLICT",
-                    (
-                        "草稿版本或发布状态已改变；用 inspect_skill(scope=mine) "
-                        "重新读取版本后再更新，原草稿未被覆盖。"
-                    ),
-                ) from None
-            raise
-        except OSError:
+
+async def save_from_task(engine, token, args, key):
+    """Prepare a bounded package outside SQL, then atomically commit draft + receipt."""
+    async with engine.db.sessions.begin() as session:
+        _, prior = await draft_author(session, token, key, args)
+        if prior:
+            return prior["result"]
+    if bool(args.get("id")) != (args.get("version") is not None):
+        raise PlatformToolError(
+            "SKILL_DRAFT_VERSION_REQUIRED",
+            "更新时须同时提供 id 和整数 version。新建时两项都省略。",
+        )
+    try:
+        relative = workfiles.workspace_path(args["path"])
+    except ValueError:
+        raise PlatformToolError(
+            "INVALID_SKILL_PATH", "只能保存当前任务 /workspace/ 下的技能目录。"
+        ) from None
+    try:
+        async with engine.sandboxes.workspace(token) as workspace:
+            archive, skipped = await workfiles.pack(workspace, relative, MAX_BYTES)
+        if skipped:
+            raise ValueError("No special files")
+        workfiles.validate_archive(archive, MAX_BYTES)
+        with tempfile.TemporaryDirectory() as temporary:
+            root = extract_upload(archive, "bundle.zip", Path(temporary))
+            bundle = await prepare_bundle(root)
+        async with engine.db.sessions.begin() as session:
+            saved, prior = await draft_author(session, token, key, args)
+            if prior:
+                return prior["result"]
+            item = await save_directory(
+                session,
+                engine.settings,
+                saved.owner_id,
+                bundle,
+                identifier=args.get("id"),
+                version=args.get("version"),
+                source_task_id=saved.id,
+            )
+            result = {
+                "kind": "orchmesh.skill-draft",
+                "draft_id": item.id,
+                "version": item.version,
+                "revision": item.revision,
+                "status": "draft",
+                "name": bundle.definition["name"],
+            }
+            session.add(local_receipt(saved, key, "save_skill_draft", args, result))
+            return result
+    except HTTPException as error:
+        if error.status_code == 404:
             raise PlatformToolError(
-                "SKILL_DIRECTORY_UNAVAILABLE",
-                (
-                    "技能目录不可访问；请确认完整技能包已写入当前任务的 "
-                    "/workspace/ 子目录，文件应为普通文件。"
-                ),
+                "SKILL_DRAFT_NOT_FOUND", "本人技能草稿不存在或已删除，请重新核对 id。"
             ) from None
-        except PlatformToolError:
-            raise
-        except ValueError:
+        if error.status_code == 409:
             raise PlatformToolError(
-                "INVALID_SKILL_BUNDLE",
-                (
-                    "技能包检查未通过；确认 SKILL.md "
-                    "格式有效、文件已写完，且不超过 25 MiB 和 1000 个文件或目录。"
-                ),
+                "SKILL_DRAFT_CONFLICT",
+                "草稿已改变，请用 inspect_skill(scope=mine) 读取后再更新。",
             ) from None
+        raise
+    except PlatformToolError:
+        raise
+    except (OSError, ValueError, zipfile.BadZipFile):
+        raise PlatformToolError(
+            "INVALID_SKILL_BUNDLE",
+            "请确认 SKILL.md 格式、目录和文件类型。技能包限 25 MiB 和 1000 个条目。",
+        ) from None
 
 
 def router(settings, auth, db):

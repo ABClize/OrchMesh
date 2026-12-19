@@ -111,7 +111,8 @@ with zipfile.ZipFile(sys.argv[2],"x",strict_timestamps=False) as out:
         for name in sorted([*dirs,*files]):
             item=pathlib.Path(directory)/name
             info=item.lstat()
-            if not (stat.S_ISREG(info.st_mode) or stat.S_ISDIR(info.st_mode)):
+            if not ((stat.S_ISREG(info.st_mode) and info.st_nlink==1)
+                    or stat.S_ISDIR(info.st_mode)):
                 skipped+=1
                 continue
             count+=1
@@ -138,7 +139,7 @@ path=sys.argv[1]
 assert os.path.realpath(path)==path
 with open(path,'rb') as f:
     info=os.fstat(f.fileno())
-    assert stat.S_ISREG(info.st_mode)
+    assert stat.S_ISREG(info.st_mode) and info.st_nlink==1
     start=int(sys.argv[2])
     f.seek(start)
     print(info.st_size)

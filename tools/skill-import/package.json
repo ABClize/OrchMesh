@@ -1,0 +1,8 @@
+{
+  "name": "@orchmesh/skill-import",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "skills": "1.7.4"
+  }
+}

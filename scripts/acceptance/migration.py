@@ -53,8 +53,10 @@ def run():
         with conn:
             conn.execute(
                 """INSERT INTO conversation
-                (id, user_id, title, pinned, archived, legacy, legacy_messages, creator, created_at)
-                VALUES ('one', %s, 'price', false, false, false, '[]', false, now()::text)""",
+                (id, user_id, title, pinned, archived, legacy,
+                 legacy_messages, creator, created_at)
+                VALUES ('one', %s, 'price', false, false, false, '[]', false,
+                  now()::text)""",
                 (owner,),
             )
             conn.execute(

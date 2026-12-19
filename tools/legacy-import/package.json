@@ -1,0 +1,11 @@
+{
+  "name": "@orchmesh/legacy-import",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@deepseek-ai/cordis": "4.2.1",
+    "@deepseek-ai/dsh-session-persistence-jsonl": "0.3.0-rc.3",
+    "@deepseek-ai/dsh-session-query": "0.3.0-rc.3",
+    "@deepseek-ai/dsh-session-title": "0.3.0-rc.3"
+  }
+}

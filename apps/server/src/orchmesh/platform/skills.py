@@ -6,7 +6,7 @@ import hashlib
 import io
 import json
 import os
-import shutil
+import re
 import signal
 import tempfile
 import uuid
@@ -14,6 +14,7 @@ import zipfile
 from pathlib import Path, PurePosixPath
 from typing import Annotated
 
+import yaml
 from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile
 from pydantic import BaseModel, Field
 from sqlalchemy import select
@@ -89,47 +90,137 @@ def safe_path(value: str) -> str:
     return str(p)
 
 
-async def subprocess_json(settings, script: str, *args: str, cwd=None):
+async def download_skill(settings, source: str, name: str, root: Path):
+    """Administrator-only import. No API credentials or user dotfiles reach the CLI."""
+    cli = settings.skills_cli
+    if not cli.is_file():
+        raise ValueError("技能导入工具尚未安装，请管理员运行 make setup。")
+    env = {
+        "PATH": os.environ["PATH"],
+        "HOME": str(root),
+        "GIT_TERMINAL_PROMPT": "0",
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_ALLOW_PROTOCOL": "https",
+        "DISABLE_TELEMETRY": "1",
+        "DO_NOT_TRACK": "1",
+    }
+    if proxy := settings.http_proxy.get_secret_value():
+        env["HTTPS_PROXY"] = proxy
     process = await asyncio.create_subprocess_exec(
         "node",
-        str(settings.runtime_dir / script),
-        *args,
-        cwd=cwd,
-        env={**os.environ, "DISABLE_TELEMETRY": "1", "DO_NOT_TRACK": "1"},
+        str(cli.resolve()),
+        "add",
+        source,
+        "--skill",
+        name,
+        "--agent",
+        "universal",
+        "--copy",
+        "--yes",
+        "--json",
+        cwd=root,
+        env=env,
         start_new_session=True,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
+        stdin=asyncio.subprocess.DEVNULL,
+        stdout=asyncio.subprocess.DEVNULL,
+        stderr=asyncio.subprocess.DEVNULL,
     )
     try:
-        output, _ = await asyncio.wait_for(process.communicate(), 120)
-    except BaseException:
-        os.killpg(process.pid, signal.SIGKILL)
-        await process.wait()
+        await asyncio.wait_for(process.wait(), 120)
+    except BaseException as exc:
+        if process.returncode is None:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            await process.wait()
+        if isinstance(exc, TimeoutError):
+            raise ValueError("下载技能超时，请检查来源地址。") from None
         raise
     if process.returncode:
-        if script == "skill-probe.mjs" and process.returncode == 2:
-            try:
-                diagnostic = json.loads(output)
-            except (ValueError, UnicodeError):
-                diagnostic = None
-            if isinstance(diagnostic, dict):
-                code = diagnostic.get("code")
-                if (
-                    diagnostic.get("kind") == "orchmesh.skill-validation-error"
-                    and isinstance(code, str)
-                    and code in VALIDATION_MESSAGES
-                ):
-                    raise PlatformToolError(code, VALIDATION_MESSAGES[code])
-        raise ValueError("Skill 导入或解析失败，请检查来源、名称和 SKILL.md 格式。")
-    return json.loads(output)
+        raise ValueError("技能导入失败，请检查来源和名称。")
 
 
-async def parse_bundle(settings, directory: Path) -> dict:
-    # Official DSH filesystem parser owns frontmatter and invocation semantics.
+def invalid(code: str):
+    return PlatformToolError(code, VALIDATION_MESSAGES[code])
+
+
+def metadata(text: str) -> dict:
+    # Require a name before handing the document to Harness. It otherwise infers
+    # one from a temporary directory, which is not a stable public Skill identity.
+    header = re.match(r"^---[ \t]*\n(.*?)^---[ \t]*(?:\n|$)", text, re.M | re.S)
+    if not header:
+        raise invalid("SKILL_FRONTMATTER_REQUIRED")
+    front = header[1]
+    if len(front.encode()) > 64 * 1024:
+        raise invalid("SKILL_YAML_INVALID")
+    try:
+        if any(
+            isinstance(t, (yaml.tokens.AliasToken, yaml.tokens.AnchorToken))
+            for t in yaml.scan(front)
+        ):
+            raise invalid("SKILL_YAML_INVALID")
+        node = yaml.compose(front, Loader=yaml.BaseLoader)
+        if not isinstance(node, yaml.MappingNode):
+            raise invalid("SKILL_METADATA_REQUIRED")
+        keys = [k.value for k, v in node.value if isinstance(k, yaml.ScalarNode)]
+        if len(keys) != len(node.value) or len(set(keys)) != len(keys):
+            raise invalid("SKILL_YAML_INVALID")
+        meta = yaml.load(front, Loader=yaml.BaseLoader)
+    except (yaml.YAMLError, RecursionError):
+        raise invalid("SKILL_YAML_INVALID") from None
+    if not all(
+        isinstance(meta.get(k), str) and meta[k].strip()
+        for k in ("name", "description")
+    ):
+        raise invalid("SKILL_METADATA_REQUIRED")
+    if len(meta["name"]) > 64 or not re.fullmatch(
+        r"[a-z0-9]+(?:-[a-z0-9]+)*", meta["name"]
+    ):
+        raise invalid("SKILL_NAME_INVALID")
+    for flag in ("user-invocable", "disable-model-invocation"):
+        if (
+            flag.replace("-", "_") in meta
+            or flag in meta
+            and str(meta[flag]).lower() not in ("true", "false")
+        ):
+            raise invalid("SKILL_INVOCATION_INVALID")
+    return meta
+
+
+async def parse_bundle(document: bytes) -> dict:
+    from pydantic_ai.workspaces import LocalWorkspaceBackend
+    from pydantic_ai_harness.skills import Skills
+
+    try:
+        text = document.decode("utf-8-sig").replace("\r\n", "\n")
+    except UnicodeError:
+        raise invalid("SKILL_YAML_INVALID") from None
+    meta = metadata(text)
+    # Only the one Markdown file enters the official loader. This management
+    # backend is never available to the Agent, its tools or any package code.
     with tempfile.TemporaryDirectory(prefix="orchmesh-parse-") as temporary:
-        isolated = Path(temporary) / "bundle"
-        shutil.copytree(directory, isolated, symlinks=True)
-        return await subprocess_json(settings, "skill-probe.mjs", str(isolated))
+        folder = Path(temporary) / meta["name"]
+        folder.mkdir(mode=0o700)
+        (folder / "SKILL.md").write_text(text, encoding="utf-8")
+        catalog = await Skills(".").load(LocalWorkspaceBackend(temporary))
+    if len(catalog.skills) != 1:
+        raise invalid("SKILL_YAML_INVALID")
+    skill = catalog.skills[0]
+    ignored = set(skill.ignored_behavioral_fields) | (
+        set(meta) & {"hooks", "context", "agent", "allowed-tools"}
+    )
+    return {
+        "name": skill.name,
+        "description": skill.description,
+        "content": skill.body,
+        "invocation": {
+            "userInvocable": skill.user_invocable,
+            "modelInvocable": skill.model_invocable,
+        },
+        "metadata": meta.get("metadata", {}),
+        "warnings": [f"未映射的专属配置：{k}" for k in sorted(ignored)],
+    }
 
 
 def pack(directory: Path) -> dict[str, str]:
@@ -159,10 +250,20 @@ def unpack(files: dict[str, str], directory: Path):
         target.write_bytes(base64.b64decode(data, validate=True))
 
 
-async def snapshot(session, settings, directory: Path) -> SkillRevision:
-    files = pack(directory)
-    definition = await parse_bundle(settings, directory)
+async def prepare_bundle(directory: Path) -> SkillRevision:
+    files = await asyncio.to_thread(pack, directory)
+    definition = await parse_bundle(base64.b64decode(files["SKILL.md"]))
     digest = hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest()
+    return SkillRevision(id=digest, files=files, definition=definition)
+
+
+async def snapshot(session, settings, directory: Path | SkillRevision) -> SkillRevision:
+    bundle = (
+        directory
+        if isinstance(directory, SkillRevision)
+        else await prepare_bundle(directory)
+    )
+    digest = bundle.id
     # Concurrent uploads of identical bytes share one immutable bundle.
     from sqlalchemy.dialects.postgresql import insert as pg_insert
     from sqlalchemy.dialects.sqlite import insert as sqlite_insert
@@ -172,8 +273,8 @@ async def snapshot(session, settings, directory: Path) -> SkillRevision:
         insert(SkillRevision)
         .values(
             id=digest,
-            files=files,
-            definition=definition,
+            files=bundle.files,
+            definition=bundle.definition,
         )
         .on_conflict_do_nothing(index_elements=["id"])
     )
@@ -282,9 +383,10 @@ async def draft_users(session: AsyncSession, identifier: str) -> list[AgentDefin
     ]
 
 
-async def import_source(session, settings, body: SourceImport):
+async def import_source(db, settings, body: SourceImport):
     if body.replace_id:
-        target = await session.get(Skill, body.replace_id)
+        async with db.sessions() as session:
+            target = await session.get(Skill, body.replace_id)
         if target and target.builtin:
             from .builtin_skills import PROTECTED
 
@@ -303,24 +405,33 @@ async def import_source(session, settings, body: SourceImport):
         )
     ):
         raise ValueError("来源需为 HTTPS 地址或 owner/repository")
-    if body.name.startswith("-"):
+    if "://" in body.source:
+        from urllib.parse import urlsplit
+
+        value = urlsplit(body.source)
+        if (
+            not value.hostname
+            or value.username
+            or value.password
+            or value.query
+            or value.fragment
+        ):
+            raise ValueError("请使用不含凭据和查询参数的 HTTPS 仓库地址。")
+    if not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", body.name):
         raise ValueError("无效 Skill 名称")
     with tempfile.TemporaryDirectory(prefix="orchmesh-skills-") as temporary:
         root = Path(temporary)
-        await subprocess_json(
-            settings, "skill-import.mjs", body.source, body.name, str(root)
-        )
+        await download_skill(settings, body.source, body.name, root)
         candidates = list((root / ".agents" / "skills").glob("*/SKILL.md"))
         if len(candidates) != 1:
             raise ValueError("请选择来源中的一个明确 Skill")
-        return await store(
-            session,
-            settings,
-            candidates[0].parent,
-            body.source,
-            body.replace_id,
-            body.revision,
-        )
+        if not candidates[0].resolve().is_relative_to(root):
+            raise ValueError("技能路径非法")
+        prepared = await prepare_bundle(candidates[0].parent)
+        async with db.sessions.begin() as session:
+            return await store(
+                session, settings, prepared, body.source, body.replace_id, body.revision
+            )
 
 
 async def freeze_skills(session, bindings: list[dict]) -> list[dict]:
@@ -457,8 +568,7 @@ def router(settings, auth, db):
     async def online(body: SourceImport, user=Depends(auth.current_user)) -> dict:
         admin(user)
         try:
-            async with db.sessions.begin() as session:
-                return await import_source(session, settings, body)
+            return await import_source(db, settings, body)
         except ValueError as e:
             raise HTTPException(422, str(e)) from None
 

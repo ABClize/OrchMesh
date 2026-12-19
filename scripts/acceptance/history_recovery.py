@@ -65,9 +65,7 @@ def scenario(app):
     assert app.get(f"tasks/{two}/history")["log_available"]
     assert len(app.get(f"{path}/graph")["calls"]) == 4
     assert app.get(f"tasks/{one}/effective-prompt")["available"]
-    print(
-        "PASS scoped history, middle fork, interruption, stop, session and task projections"
-    )
+    print("PASS scoped history, middle fork, stop and session projections")
 
 
 if __name__ == "__main__":
