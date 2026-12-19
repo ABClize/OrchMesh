@@ -132,7 +132,7 @@ export function RequestProcess({
                   <EmptyTitle>
                     {session?.available === false
                       ? "暂时无法读取执行记录"
-                      : call.status === "queued"
+                      : call.status === "accepted"
                         ? "请求正在排队"
                         : history.hasMore
                           ? "暂无可显示的记录"

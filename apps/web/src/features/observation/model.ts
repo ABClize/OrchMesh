@@ -7,22 +7,26 @@ export type EventPage = components["schemas"]["EventPage"];
 export type ObservedEvent = components["schemas"]["ObservedEvent"];
 export const emptyGraph: AgentGraph = { nodes: [], edges: [], calls: [] };
 export const isActive = (status: string) =>
-  ["queued", "running", "waiting"].includes(status);
+  ["accepted", "running", "waiting", "cancelling"].includes(status);
 export function activityLabel(activity: string) {
   return (
     (
       {
-        queued: "排队中",
+        accepted: "排队中",
+        cancelling: "正在停止",
         running: "执行中",
         executing: "执行中",
         waiting: "等待中",
         waiting_user: "等待你的回答",
-        waiting_message: "等待你的消息",
+        waiting_review: "等待核实操作",
         waiting_dependency: "等待其他智能体",
         resuming_or_transitioning: "准备继续执行",
-        completed: "已完成",
+        succeeded: "已完成",
+        completed: "已完成", // MCP call
         failed: "失败",
-        stopped: "已停止",
+        cancelled: "已停止",
+        stopped: "已停止", // MCP call
+        expired: "已超时",
       } as Record<string, string>
     )[activity] ?? "状态待更新"
   );
@@ -114,15 +118,14 @@ export function record(value: unknown): Record<string, unknown> {
     : {};
 }
 
-// waiting_for includes recorded dependencies, including calls already completed.
-// The detail activity owns whether the UI should present an active wait.
+// Show only outstanding dependencies in a live wait.
 export function pendingDependencies(
   task: Pick<TaskDetail, "activity" | "waiting_for">,
   calls: Call[],
 ) {
   if (task.activity !== "waiting_dependency") return [];
   const byId = new Map(calls.map((call) => [call.id, call]));
-  return task.waiting_for.filter((id) => {
+  return (task.waiting_for ?? []).filter((id) => {
     const call = byId.get(id);
     return !call || isActive(call.status);
   });

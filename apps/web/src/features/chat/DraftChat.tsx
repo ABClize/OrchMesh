@@ -99,7 +99,6 @@ export function DraftChat({
         const id = await draft.send(text, () =>
           sender.current(
             text,
-            false,
             reasoning,
             modelId,
             selectedCapabilities(text, {

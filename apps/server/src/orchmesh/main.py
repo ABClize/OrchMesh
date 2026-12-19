@@ -81,7 +81,6 @@ class Prompt(BaseModel):
     request_id: str = Field(default_factory=lambda: str(uuid.uuid4()), max_length=128)
     text: str = Field(min_length=1, max_length=32000)
     quote: str | None = Field(default=None, min_length=1, max_length=32000)
-    review_tools: bool = False
     skills: list[ExplicitSkill] = Field(default_factory=list, max_length=30)
 
 

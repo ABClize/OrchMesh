@@ -14,12 +14,14 @@ import {
   QuestionBatch,
 } from "@/features/observation/TaskQuestions";
 import type { Snapshot, toThreadMessages } from "./store";
-import type { QuestionAnswers } from "./ActivityCards";
+import type { QuestionAnswers } from "./QuestionCard";
 import { record } from "@/features/observation/model";
 type Batch = ReturnType<typeof parseQuestions>[number];
 type PendingQuestion = { taskId: string; name: string; batch: Batch };
-const keyFor = (taskId: string, callId: string) =>
+const callKey = (taskId: string, callId: string) =>
   JSON.stringify([taskId, callId]);
+const keyFor = ({ taskId, batch }: PendingQuestion) =>
+  JSON.stringify([taskId, batch.pauseId, batch.callId]);
 const ChatQuestionsContext = createContext<{
   pending: PendingQuestion[];
   readOnly: boolean;
@@ -40,11 +42,13 @@ export function ChatQuestionsProvider({
   const [answered, setAnswered] = useState<Set<string>>(() => new Set());
   const [drafts, setDrafts] = useState<Record<string, QuestionAnswers>>({});
   const pending = (pendingQuestions ?? []).flatMap((task): PendingQuestion[] =>
-    parseQuestions(task.questions).map((batch) => ({
-      taskId: task.task_id,
-      name: task.name,
-      batch,
-    })),
+    parseQuestions(task.questions)
+      .filter((batch) => batch.pauseId)
+      .map((batch) => ({
+        taskId: task.task_id,
+        name: task.name,
+        batch,
+      })),
   );
   return (
     <ChatQuestionsContext.Provider
@@ -67,9 +71,10 @@ export function ChatQuestionsProvider({
 
 function PendingQuestionCard({ item }: { item: PendingQuestion }) {
   const context = useContext(ChatQuestionsContext)!;
-  const key = keyFor(item.taskId, item.batch.callId);
+  const key = keyFor(item);
   return (
     <QuestionBatch
+      key={key}
       taskId={item.taskId}
       name={item.name}
       batch={item.batch}
@@ -89,9 +94,13 @@ export const ChatQuestionTool: ToolCallMessagePartComponent = (props) => {
     (state) => state.optional.message?.metadata.custom.orchmeshTaskId,
   );
   const pending = context?.pending.find(
-    (item) => item.taskId === taskId && item.batch.callId === props.toolCallId,
+    (item) =>
+      !item.batch.review &&
+      item.taskId === taskId &&
+      item.batch.callId === props.toolCallId,
   );
-  if (pending) return <PendingQuestionCard item={pending} />;
+  if (pending)
+    return <PendingQuestionCard key={keyFor(pending)} item={pending} />;
   const questions = parseQuestions([
     { callId: props.toolCallId, questions: props.args.questions },
   ]);
@@ -113,30 +122,19 @@ export const ChatQuestionTool: ToolCallMessagePartComponent = (props) => {
   const answers = Array.isArray(result.answers)
     ? result.answers.map(record)
     : [];
-  const submitted =
-    typeof taskId === "string" &&
-    context?.answered.has(keyFor(taskId, props.toolCallId));
   return (
     <div className="rounded-xl border p-3 text-sm">
       <p className="flex items-center gap-2 font-medium">
         <MessageCircleQuestion className="size-4" />
         {props.isError
           ? "提问未能完成"
-          : result.pending === true
-            ? "等待你的消息"
-            : answers.length
-              ? "已回答"
-              : submitted
-                ? "回答已提交"
-                : props.status.type === "running"
-                  ? "正在读取问题…"
-                  : "提问已结束"}
+          : answers.length
+            ? "已回答"
+            : props.status.type === "running"
+              ? "正在读取问题…"
+              : "提问已结束"}
       </p>
-      {result.pending === true && (
-        <p className="mt-2 text-muted-foreground">
-          本次提问等待已结束，可以直接发送消息继续。
-        </p>
-      )}
+
       {questions
         .flatMap((batch) => batch.questions)
         .map((question) => (
@@ -185,7 +183,7 @@ export function PendingChatQuestions({
             part.toolName === "ask_user_question" &&
             typeof part.toolCallId === "string"
               ? [
-                  keyFor(
+                  callKey(
                     String(message.metadata?.custom?.orchmeshTaskId),
                     part.toolCallId,
                   ),
@@ -198,12 +196,13 @@ export function PendingChatQuestions({
   return (
     <div className="flex flex-col gap-3 empty:hidden">
       {context.pending
-        .filter((item) => !rendered.has(keyFor(item.taskId, item.batch.callId)))
+        .filter(
+          (item) =>
+            item.batch.review ||
+            !rendered.has(callKey(item.taskId, item.batch.callId)),
+        )
         .map((item) => (
-          <PendingQuestionCard
-            key={keyFor(item.taskId, item.batch.callId)}
-            item={item}
-          />
+          <PendingQuestionCard key={keyFor(item)} item={item} />
         ))}
     </div>
   );
@@ -211,11 +210,7 @@ export function PendingChatQuestions({
 
 export function ChatRunIndicator() {
   const context = useContext(ChatQuestionsContext);
-  if (
-    context?.pending.some(
-      (item) => !context.answered.has(keyFor(item.taskId, item.batch.callId)),
-    )
-  )
+  if (context?.pending.some((item) => !context.answered.has(keyFor(item))))
     return null;
   return (
     <span

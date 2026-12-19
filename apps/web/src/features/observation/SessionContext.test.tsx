@@ -28,7 +28,7 @@ const tasks = ["previous", "current"].map((id, index) => ({
   ordinal: index + 1,
   prompt: id,
   management_hidden: false,
-  status: "completed",
+  status: "succeeded",
   start_seq: index * 2,
   end_seq: index * 2 + 1,
   parent_id: null,

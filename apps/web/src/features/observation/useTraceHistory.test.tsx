@@ -9,7 +9,7 @@ afterEach(() => {
   cleanup();
   vi.resetAllMocks();
 });
-const call = { id: "a", status: "completed", revision: 1 } as Call;
+const call = { id: "a", status: "succeeded", revision: 1 } as Call;
 test("lazy history drains pagination and aborts on collapse", async () => {
   vi.mocked(platformRequest)
     .mockResolvedValueOnce({
@@ -90,7 +90,7 @@ test("a resumed Task finishing before its active read returns still drains final
   const hook = renderHook(
     ({ status }) => useTraceHistory([{ ...call, status }], new Set([call.id])),
     {
-      initialProps: { status: "completed" },
+      initialProps: { status: "succeeded" },
     },
   );
   await waitFor(() =>
@@ -99,7 +99,7 @@ test("a resumed Task finishing before its active read returns still drains final
   hook.rerender({ status: "running" });
   await waitFor(() => expect(platformRequest).toHaveBeenCalledTimes(2));
   const signal = vi.mocked(platformRequest).mock.calls[1][3];
-  hook.rerender({ status: "completed" });
+  hook.rerender({ status: "succeeded" });
   expect(signal?.aborted).toBe(true);
   await waitFor(() => expect(hook.result.current.histories.a?.after).toBe(14));
   await act(async () =>
@@ -134,7 +134,7 @@ test("resumed Tasks queued behind the three-reader limit also receive a final re
         new Set(ids),
       ),
     {
-      initialProps: { status: "completed" },
+      initialProps: { status: "succeeded" },
     },
   );
   await waitFor(() =>
@@ -146,7 +146,7 @@ test("resumed Tasks queued behind the three-reader limit also receive a final re
   hook.rerender({ status: "running" });
   await waitFor(() => expect(platformRequest).toHaveBeenCalledTimes(7));
   phase = "final";
-  hook.rerender({ status: "completed" });
+  hook.rerender({ status: "succeeded" });
   await waitFor(() =>
     expect(ids.map((id) => hook.result.current.histories[id]?.after)).toEqual([
       14, 14, 14, 14,

@@ -24,7 +24,7 @@ function task(
   ordinal: number,
   start: number | null,
   end: number | null,
-  status = "completed",
+  status = "succeeded",
 ): SessionTask {
   return {
     id,
@@ -38,7 +38,7 @@ function task(
     root_id: id,
     created_at: `2026-01-01T00:00:0${ordinal}+00:00`,
     finished_at:
-      status === "running" || status === "queued"
+      status === "running" || status === "accepted"
         ? null
         : "2026-01-01T00:01:00+00:00",
   };
@@ -228,7 +228,7 @@ test("a queued request that receives its range fetches that window during live p
   vi.useFakeTimers();
   const pending = [
     task("prior", 1, 0, 100),
-    task("selected", 2, null, null, "queued"),
+    task("selected", 2, null, null, "accepted"),
   ];
   const running = [pending[0], task("selected", 2, 100, null, "running")];
   vi.mocked(platformRequest)
@@ -322,7 +322,7 @@ test("earlier context cursor is reconsidered when a queued Task acquires a later
   vi.useFakeTimers();
   const pending = [
     task("prior", 1, 0, 100),
-    task("selected", 2, null, null, "queued"),
+    task("selected", 2, null, null, "accepted"),
   ];
   const running = [pending[0], task("selected", 2, 200, null, "running")];
   const prefix = [
@@ -486,7 +486,7 @@ test("cached queued context remains loadable when a lifecycle refresh reveals it
   vi.useFakeTimers();
   const pending = [
     task("prior", 1, 0, 100),
-    task("selected", 2, null, null, "queued"),
+    task("selected", 2, null, null, "accepted"),
   ];
   const finished = [pending[0], task("selected", 2, 150, 200)];
   const metadata = [event(0, "prior"), event(99, "prior")];

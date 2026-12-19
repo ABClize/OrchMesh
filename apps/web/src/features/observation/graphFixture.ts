@@ -26,7 +26,7 @@ export const call = (
 });
 export const fixture: AgentGraph = {
   calls: [
-    call("r1", "r1", "completed", "v1"),
+    call("r1", "r1", "succeeded", "v1"),
     call("child", "r1", "failed", "v2"),
     call("r2", "r2", "running", "draft:agent"),
   ],
@@ -39,8 +39,8 @@ export const fixture: AgentGraph = {
       task_ids: ["r1", "child", "r2"],
       call_count: 3,
       active_count: 1,
-      status_counts: { completed: 1, failed: 1, running: 1 },
-      activity_counts: { completed: 1, failed: 1, running: 1 },
+      status_counts: { succeeded: 1, failed: 1, running: 1 },
+      activity_counts: { succeeded: 1, failed: 1, running: 1 },
     },
   ],
   edges: [

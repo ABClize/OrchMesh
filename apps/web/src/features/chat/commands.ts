@@ -27,7 +27,6 @@ export async function createConversation(
 export async function sendPrompt(
   id: string,
   text: string,
-  reviewTools = false,
   capabilities: CapabilitySelection = { skills: [] },
   quote?: string,
 ) {
@@ -47,7 +46,7 @@ export async function sendPrompt(
       ? previous.id
       : crypto.randomUUID();
   pending.set(id, { text, identity, id: requestId });
-  const { error, response } = await api.POST(
+  const { data, error, response } = await api.POST(
     "/api/conversations/{conversation_id}/runs",
     {
       params: { path: { conversation_id: id } },
@@ -55,7 +54,6 @@ export async function sendPrompt(
         text: nativeSkillText(text),
         ...(quote ? { quote } : {}),
         ...(selected.skills.length ? selected : {}),
-        review_tools: reviewTools,
         request_id: requestId,
       },
     },
@@ -71,6 +69,7 @@ export async function sendPrompt(
           : "发送失败，请检查连接后重试。",
     );
   }
+  return data.id;
 }
 
 // Keep creation separate from submission so a failed first send can retry in
@@ -83,7 +82,6 @@ export function createDraftSender(
   const session = getToken();
   return async (
     text: string,
-    reviewTools = false,
     reasoning = "default",
     modelId?: string,
     capabilities?: CapabilitySelection,
@@ -100,7 +98,7 @@ export function createDraftSender(
     );
     if (preference.error) throw new Error("保存思考设置失败，请重试。");
     if (getToken() !== session) throw new Error("登录状态已改变，请重新登录。");
-    await sendPrompt(conversation, text, reviewTools, capabilities);
+    await sendPrompt(conversation, text, capabilities);
     return conversation;
   };
 }

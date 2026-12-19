@@ -12,9 +12,9 @@ import { activityLabel } from "./model";
 
 export function activityTone(activity: string) {
   if (["executing", "running"].includes(activity)) return "running";
-  if (activity === "failed") return "failed";
+  if (activity === "failed" || activity === "expired") return "failed";
   if (activity.startsWith("waiting")) return "waiting";
-  if (activity === "completed") return "completed";
+  if (activity === "completed" || activity === "succeeded") return "completed";
   return "idle";
 }
 // Mixed aggregates retain their counts; this only chooses the leading visual cue.
@@ -22,14 +22,18 @@ export function leadingActivity(counts: Record<string, number>) {
   return (
     [
       "failed",
+      "waiting_review",
       "waiting_user",
-      "waiting_message",
+      "expired",
+      "cancelling",
       "executing",
       "running",
       "waiting_dependency",
       "waiting",
       "resuming_or_transitioning",
-      "queued",
+      "accepted",
+      "cancelled",
+      "succeeded",
       "stopped",
       "unknown",
       "completed",

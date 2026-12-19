@@ -6,7 +6,13 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 from conftest import authenticated
-from pydantic_ai.messages import ModelRequest, ModelResponse, TextPart, ThinkingPart
+from pydantic_ai.messages import (
+    ModelRequest,
+    ModelResponse,
+    TextPart,
+    ThinkingPart,
+    ToolReturnPart,
+)
 from scenarios import configure, start, task_row
 
 from orchmesh.platform import transcript
@@ -96,3 +102,24 @@ async def test_prompt_has_scoped_enabled_preferences_and_never_reveals_model_sec
         refreshed = await read()
         assert "my-style" not in refreshed.instructions
         assert not any(t["name"] == "remember_preference" for t in refreshed.catalog)
+
+
+async def test_only_successful_publication_reveals_downloads(monkeypatch):
+    task = task_row(uuid.uuid4(), "chat")
+    data = {"kind": "orchmesh.files.v1", "files": [{"path": "@artifacts/id/report"}]}
+    request = ModelRequest(parts=[ToolReturnPart("present", data, "effect")])
+    monkeypatch.setattr(
+        transcript,
+        "entries",
+        AsyncMock(return_value=[SimpleNamespace(message=request)]),
+    )
+    task.outcome = None
+    pending = await transcript.display(None, task)
+    assert "orchmesh.pending.v1" in str(pending)
+    assert "@artifacts" not in str(pending)
+    task.outcome = "failed"
+    failed = await transcript.display(None, task)
+    assert failed[0]["isError"] and "@artifacts" not in str(failed)
+    task.outcome = "succeeded"
+    assert "@artifacts/id/report" in str(await transcript.display(None, task))
+    assert data["files"][0]["path"] == "@artifacts/id/report"

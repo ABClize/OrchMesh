@@ -80,7 +80,7 @@ test("active graph feeds release their stream when all calls finish", async () =
   );
   await waitFor(() => expect(observeStream).toHaveBeenCalledOnce());
   const options = vi.mocked(observeStream).mock.calls[0][1];
-  const completed = { ...graph, calls: [{ status: "completed" }] };
+  const completed = { ...graph, calls: [{ status: "succeeded" }] };
   act(() => options.message(message("graph", completed)));
   expect(options.signal.aborted).toBe(true);
   expect(hook.result.current.connection).toBe("done");

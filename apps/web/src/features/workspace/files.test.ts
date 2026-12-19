@@ -98,48 +98,38 @@ test("official deliveries stay scoped to the authorized workspace", () => {
   ).toEqual([{ path: "reports/a.md", name: "a.md", description: "Report" }]);
 });
 
-test("native delivery event updates the existing live tool card", async () => {
+test("publication replaces the pending tool card without exposing a premature download", async () => {
   const { useChat } = await import("../chat/store");
-  const result = JSON.stringify({
-    kind: "dsh.deliverables",
-    files: [{ path: "/workspace/proof.md" }],
-  });
-  useChat.getState().reset();
-  useChat.getState().snapshot({
-    status: "running",
-    run_id: "run",
-    cursor: 1,
-    messages: [
-      {
-        role: "assistant",
-        content: [
-          {
-            type: "toolCall",
-            id: "native-present",
-            name: "present",
-            arguments: { files: [{ path: "proof.md" }] },
-          },
-        ],
-      },
-      {
-        role: "toolResult",
-        toolCallId: "native-present",
-        content: [{ type: "text", text: "Presented /workspace/proof.md" }],
-      },
-    ],
-  });
-  useChat.getState().event({
-    type: "tool_execution_end",
-    toolCallId: "native-present",
-    result: { content: [{ type: "text", text: result }] },
-    isError: false,
-  });
-  const messages = toThreadMessages(useChat.getState().messages, "completed");
-  const content = messages[0].content;
-  if (typeof content === "string") throw new Error("Expected tool parts");
+  const file = { name: "proof.md", path: "@artifacts/proof/proof.md", size: 8 };
+  const update = (status: string, value: object) => {
+    useChat.getState().snapshot({
+      status,
+      run_id: "run",
+      cursor: 2,
+      messages: [
+        {
+          role: "assistant",
+          content: [
+            { type: "toolCall", id: "publish", name: "present", arguments: {} },
+          ],
+        },
+        {
+          role: "toolResult",
+          toolCallId: "publish",
+          content: [{ type: "text", text: JSON.stringify(value) }],
+        },
+      ],
+    });
+    const messages = toThreadMessages(useChat.getState().messages, status);
+    expect(messages).toHaveLength(1);
+    const content = messages[0].content;
+    if (typeof content === "string") throw new Error("Expected tool parts");
+    return deliveredFiles(content.find((p) => p.type === "tool-call")?.result);
+  };
+  expect(update("running", { kind: "orchmesh.pending.v1" })).toEqual([]);
   expect(
-    deliveredFiles(content.find((p) => p.type === "tool-call")?.result),
-  ).toEqual([{ path: "proof.md", name: "proof.md" }]);
+    update("succeeded", { kind: "orchmesh.files.v1", files: [file] }),
+  ).toEqual([file]);
   useChat.getState().reset();
 });
 

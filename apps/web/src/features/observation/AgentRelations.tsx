@@ -88,7 +88,7 @@ function MapNode({
           {name}
         </span>
         <span className="relation-map-role">{caption}</span>
-        {activity !== "completed" && (
+        {activity !== "succeeded" && activity !== "completed" && (
           <span className="relation-map-node-status" data-tone={tone}>
             {Object.values(counts).filter((count) => count > 0).length > 1
               ? countsLabel(counts)

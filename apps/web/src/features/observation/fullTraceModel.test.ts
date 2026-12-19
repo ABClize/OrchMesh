@@ -91,8 +91,8 @@ test("task creation combines preparation through the first input without changin
     [
       {
         ...root,
-        status: "completed",
-        activity: "completed",
+        status: "succeeded",
+        activity: "succeeded",
         finished_at: new Date(start + 4925).toISOString(),
       },
     ],
@@ -209,7 +209,7 @@ test.each([NaN, -1, 3000])(
       [
         {
           ...root,
-          status: "completed",
+          status: "succeeded",
           finished_at: new Date(start + 2000).toISOString(),
         },
       ],
@@ -289,8 +289,8 @@ test.each([
       [
         {
           ...root,
-          status: "completed",
-          activity: "completed",
+          status: "succeeded",
+          activity: "succeeded",
           finished_at: missing ? null : new Date(start + 2000).toISOString(),
         },
       ],
@@ -371,7 +371,7 @@ test("expanded records retain task identity and wait semantics without fabricati
   expect(spans[1].label).toBe("等待中");
   expect(spans[1].record?.name).toBe("wait_for_tasks");
   const old = collaborationSpans(
-    [{ ...root, status: "completed", activity: "completed" }],
+    [{ ...root, status: "succeeded", activity: "succeeded" }],
     {},
     new Set(),
   );

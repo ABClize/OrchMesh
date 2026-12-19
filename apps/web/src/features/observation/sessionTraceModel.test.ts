@@ -38,7 +38,7 @@ function task(
     ordinal,
     prompt: `Request ${id}`,
     management_hidden: false,
-    status: "completed",
+    status: "succeeded",
     start_seq: start,
     end_seq: end,
     parent_id: null,
@@ -333,8 +333,8 @@ describe("platform Task boundaries", () => {
       prompt: "",
     });
     const last = task("last", 9, 80, 90);
-    const queued = task("queued", 10, null, null, {
-      status: "queued",
+    const queued = task("accepted", 10, null, null, {
+      status: "accepted",
       finished_at: null,
     });
     const tasks = [queued, last, first, hidden];
@@ -350,7 +350,7 @@ describe("platform Task boundaries", () => {
 
   it("gives an undispatched first Task an empty current range without inventing a Turn", () => {
     const queued = task("first", 1, null, 0, {
-      status: "stopped",
+      status: "cancelled",
       finished_at: null,
     });
     expect(previousBoundary([queued], queued)).toBe(0);

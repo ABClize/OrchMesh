@@ -25,10 +25,26 @@ function turnOutcome(
       return { state: "incomplete", label: "结束原因未记录" };
   }
 }
-/** DSH shell replay retains the official trailing exit-status marker, not ShellRunResult. */
+/** Trust the projected result. Older recordings keep a shell exit marker. */
 export function toolResultFailed(name: string, data: Record<string, unknown>) {
   const message = record(data.message);
   if (message.isError === true) return true;
+  if (name === "run_command" && Array.isArray(message.content)) {
+    return message.content.some((part) => {
+      const item = record(part);
+      if (item.type !== "text" || typeof item.text !== "string") return false;
+      try {
+        const result = record(JSON.parse(item.text));
+        return (
+          result.unknown === true ||
+          !!result.error ||
+          (typeof result.exit_code === "number" && result.exit_code !== 0)
+        );
+      } catch {
+        return false;
+      }
+    });
+  }
   if (!["bash", "pwsh"].includes(name) || !Array.isArray(message.content))
     return false;
   return message.content.some((part) => {

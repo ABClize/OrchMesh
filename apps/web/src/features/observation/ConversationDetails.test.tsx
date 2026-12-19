@@ -50,8 +50,8 @@ const first: Call = {
   version_id: "v1",
   name: "规划者",
   prompt: "第一项请求",
-  status: "completed",
-  activity: "completed",
+  status: "succeeded",
+  activity: "succeeded",
   worker_attached: false,
   created_at: "2026-11-03T01:00:00Z",
   finished_at: "2026-11-03T01:00:10Z",
@@ -270,7 +270,7 @@ beforeEach(() => {
           task_id: path.split("/")[2],
           session_id: "session",
           model: "model",
-          boundary: "dsh-llm-stream",
+          boundary: "pydantic-ai-request",
           input: {
             system: null,
             messages: [
@@ -360,8 +360,8 @@ function addGraphIdentities() {
         version_ids: ["v1"],
         call_count: 2,
         active_count: 0,
-        status_counts: { completed: 2 },
-        activity_counts: { completed: 2 },
+        status_counts: { succeeded: 2 },
+        activity_counts: { succeeded: 2 },
       },
       {
         id: "child-agent",
@@ -371,8 +371,8 @@ function addGraphIdentities() {
         version_ids: ["v1"],
         call_count: 1,
         active_count: 0,
-        status_counts: { completed: 1 },
-        activity_counts: { completed: 1 },
+        status_counts: { succeeded: 1 },
+        activity_counts: { succeeded: 1 },
       },
     ],
     edges: [
@@ -384,7 +384,7 @@ function addGraphIdentities() {
         task_ids: [child.id],
         call_count: 1,
         active_count: 0,
-        status_counts: { completed: 1 },
+        status_counts: { succeeded: 1 },
       },
     ],
   };
@@ -943,7 +943,7 @@ test("the open prompt view automatically reads final input when the graph report
         task_id: first.id,
         session_id: "session",
         model: "model",
-        boundary: "dsh-llm-stream",
+        boundary: "pydantic-ai-request",
         input: {
           system: null,
           messages: [{ role: "user", content }],
@@ -962,8 +962,8 @@ test("the open prompt view automatically reads final input when the graph report
     ...graph,
     calls: graph.calls.map((call) => ({
       ...call,
-      status: "completed",
-      activity: "completed",
+      status: "succeeded",
+      activity: "succeeded",
     })),
   };
   view.refresh();
@@ -1025,6 +1025,7 @@ test("header actions control only the details pane and content has keyboard scro
 });
 
 const question = {
+  pauseId: "batch-a",
   callId: "question-call",
   questions: [
     {
@@ -1049,6 +1050,7 @@ test("the owner can answer the selected child Task question through its authorit
     `/tasks/${child.id}/answers`,
     "POST",
     {
+      pause_id: "batch-a",
       call_id: "question-call",
       answer: {
         answers: [{ id: "language", selected: ["中文"], custom: undefined }],
@@ -1364,4 +1366,17 @@ test("timeline expands older milestones without mixing in inherited or unrelated
   expect(list.getAllByText("模型回复")).toHaveLength(8);
   expect(list.queryByText(/inherited-tool|other-tool/)).toBeNull();
   expect(more).not.toHaveBeenCalled();
+});
+
+test("a reused delegation keeps its original owner and links to the existing task", async () => {
+  onlyFirstRoot();
+  taskOverrides[first.id] = { reused_tasks: [child.id] };
+  mount({ conversationId: "conversation", taskId: first.id });
+  const link = await screen.findByRole("button", {
+    name: "查看复用任务 审阅者",
+  });
+  fireEvent.click(link);
+  expect(
+    await screen.findByRole("button", { name: "查看记录：read" }),
+  ).toBeTruthy();
 });

@@ -22,11 +22,6 @@ import type { components } from "@/lib/api-schema";
 type Catalog = components["schemas"]["PromptCatalog"];
 const fields = [
   {
-    key: "continuation",
-    name: "任务恢复提示词",
-    description: "任务中断后继续执行时，提醒智能体检查已有进度、接着完成工作。",
-  },
-  {
     key: "assistant",
     name: "默认助手（OrchMesh）",
     description: "普通对话的默认助手：定义职责、回答风格和协作方式。",

@@ -42,8 +42,8 @@ const graph: AgentGraph = {
     version_ids: [],
     call_count: 2,
     active_count: 0,
-    status_counts: { completed: 2 },
-    activity_counts: { completed: 2 },
+    status_counts: { succeeded: 2 },
+    activity_counts: { succeeded: 2 },
   })),
   edges: [
     ["A", "B"],
@@ -57,7 +57,7 @@ const graph: AgentGraph = {
     task_ids: ["task"],
     call_count: 2,
     active_count: 0,
-    status_counts: { completed: 2 },
+    status_counts: { succeeded: 2 },
   })),
   calls: [],
 };
@@ -303,7 +303,7 @@ test("status markers retain actual running, waiting, failed and completed counts
     ["executing", "running"],
     ["waiting_user", "waiting"],
     ["failed", "failed"],
-    ["completed", "completed"],
+    ["succeeded", "completed"],
   ];
   const nodes = statuses.map(([activity], index) => ({
     ...graph.nodes[0],

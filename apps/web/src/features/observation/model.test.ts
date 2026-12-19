@@ -15,7 +15,7 @@ test("root scoping retains opaque identities, self edges and mixed status counts
     call_count: 2,
     active_count: 0,
     version_ids: ["v1", "v2"],
-    status_counts: { completed: 1, failed: 1 },
+    status_counts: { succeeded: 1, failed: 1 },
   });
   expect(graph.edges[0].task_ids).toEqual(["child"]);
   expect(scopeGraph(fixture, "r2").edges).toEqual([]);
@@ -48,7 +48,7 @@ test("replayed history deduplicates, sorts and rejects events from another task"
 
 test("recorded completed dependencies are not shown as active waits", () => {
   const calls = [
-    call("done", "r", "completed", "v"),
+    call("done", "r", "succeeded", "v"),
     call("active", "r", "running", "v"),
     call("failed", "r", "failed", "v"),
   ];
@@ -57,7 +57,7 @@ test("recorded completed dependencies are not shown as active waits", () => {
     pendingDependencies({ activity: "waiting_user", waiting_for }, calls),
   ).toEqual([]);
   expect(
-    pendingDependencies({ activity: "completed", waiting_for }, calls),
+    pendingDependencies({ activity: "succeeded", waiting_for }, calls),
   ).toEqual([]);
   expect(
     pendingDependencies({ activity: "waiting_dependency", waiting_for }, calls),

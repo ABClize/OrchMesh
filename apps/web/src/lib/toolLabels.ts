@@ -1,4 +1,6 @@
 const labels: Readonly<Record<string, string>> = {
+  run_command: "运行命令",
+  search_tools: "查找可用工具",
   bash: "运行命令",
   pwsh: "运行命令",
   read: "读取文件",
@@ -14,7 +16,6 @@ const labels: Readonly<Record<string, string>> = {
   ask_user_question: "询问用户",
   list_mcp_servers: "查看 MCP 连接",
   present: "展示文件",
-  request_execution: "准备运行环境",
   collaboration_status: "查看协作进度",
   list_agent_tasks: "查看任务进度",
   start_agent_task: "分派任务",

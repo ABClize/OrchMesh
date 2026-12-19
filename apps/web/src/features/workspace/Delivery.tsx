@@ -1,19 +1,24 @@
 import { useState } from "react";
 import type { ToolCallMessagePartComponent } from "@assistant-ui/react";
 import { Button } from "@/components/ui/button-clean";
-import { deliveredFiles, downloadFile } from "./files";
+import { deliveredFiles, deliveryEnvelope, downloadFile } from "./files";
 
 export const Delivery: ToolCallMessagePartComponent = ({
   result,
   status,
   isError,
-}) => (
-  <DeliveryFiles
-    files={deliveredFiles(result)}
-    running={status.type === "running"}
-    isError={isError}
-  />
-);
+}) =>
+  !isError && deliveryEnvelope(result)?.kind === "orchmesh.pending.v1" ? (
+    <p role="status" className="rounded-xl border p-4 text-sm">
+      文件已准备好，等待任务完成后发布。
+    </p>
+  ) : (
+    <DeliveryFiles
+      files={deliveredFiles(result)}
+      running={status.type === "running"}
+      isError={isError}
+    />
+  );
 
 export function DeliveryFiles({
   files,
@@ -68,9 +73,11 @@ export function DeliveryFiles({
           </Button>
         </div>
       ))}
-      <p className="text-xs text-muted-foreground">
-        已交付的文件可下载到本地。
-      </p>
+      {!!files.length && (
+        <p className="text-xs text-muted-foreground">
+          已交付的文件可下载到本地。
+        </p>
+      )}
       {(error || (isError && !files.length)) && (
         <p role="alert">
           {error || "文件未交付，请让助手检查路径与文件大小。"}

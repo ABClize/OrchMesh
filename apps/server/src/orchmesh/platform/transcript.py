@@ -67,7 +67,7 @@ def assistant_part(part) -> dict | None:
     return None
 
 
-def result(part: ToolReturnPart | RetryPromptPart) -> dict:
+def result(part: ToolReturnPart | RetryPromptPart, publication: str | None) -> dict:
     invalid = isinstance(part, RetryPromptPart)
     value: Any = "工具参数需要修正" if invalid else part.content
     failed = invalid
@@ -75,6 +75,17 @@ def result(part: ToolReturnPart | RetryPromptPart) -> dict:
         failed = bool(
             value.get("error") or value.get("unknown") or value.get("exit_code")
         )
+        if (
+            part.tool_name == "present"
+            and value.get("kind") == "orchmesh.files.v1"
+            and publication != "succeeded"
+        ):
+            failed = publication is not None
+            value = (
+                {"error": "任务未成功，文件没有发布。"}
+                if failed
+                else {"kind": "orchmesh.pending.v1"}
+            )
         if part.tool_name == "ask_user_question":
             value = {"answers": [{"id": k, "selected": v} for k, v in value.items()]}
     rendered = (
@@ -111,7 +122,7 @@ def timing(response: ModelResponse) -> dict:
     }
 
 
-def project(messages) -> list[dict]:
+def project(messages, *, publication: str | None = None) -> list[dict]:
     out = []
     for m in messages:
         if isinstance(m, ModelResponse):
@@ -142,7 +153,7 @@ def project(messages) -> list[dict]:
                     isinstance(part, (ToolReturnPart, RetryPromptPart))
                     and part.tool_call_id
                 ):
-                    out.append(result(part))
+                    out.append(result(part, publication))
     return out
 
 
@@ -181,7 +192,9 @@ async def display(session, task: Task, live=None) -> list[dict]:
     if live and task.status == "running" and live.get(task.id):
         messages = deepcopy(live[task.id])
     else:
-        messages = project([e.message for e in await entries(session, task)])
+        messages = project(
+            [e.message for e in await entries(session, task)], publication=task.outcome
+        )
     if not messages:
         messages = [user_message(task)]
     if messages[0]["role"] == "user":
@@ -244,7 +257,9 @@ async def effective_prompt(session, task):
                 "boundary": "pydantic-ai-request",
                 "input": {
                     "system": m.instructions,
-                    "messages": project(root.messages[: i + 1]),
+                    "messages": project(
+                        root.messages[: i + 1], publication="succeeded"
+                    ),
                     "tools": (m.metadata or {}).get("orchmesh_tools", []),
                 },
             }

@@ -106,7 +106,7 @@ test("the typed run submission is never replayed after a network failure", async
     api.POST("/api/conversations/{conversation_id}/runs", {
       baseUrl: "http://orchmesh.test",
       params: { path: { conversation_id: "conversation" } },
-      body: { text: "once", request_id: "request", review_tools: false },
+      body: { text: "once", request_id: "request" },
     }),
   ).rejects.toThrow("Failed to fetch");
   await vi.runAllTimersAsync();

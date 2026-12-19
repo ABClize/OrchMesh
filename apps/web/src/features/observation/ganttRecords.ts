@@ -16,7 +16,7 @@ export type ModelRecord = Pick<ExecutionSpan, "start" | "end"> & {
 const finite = (value: unknown): number | null =>
   typeof value === "number" && Number.isFinite(value) ? value : null;
 
-/** DSH TTFT begins at step/start and includes earlier attempts in that request. */
+/** Only report a first visible token when it falls inside the recorded request. */
 export function modelMetrics(span: ModelRecord): ModelMetrics {
   const firsts = span.events.flatMap((event) => {
     const value = finite(record(event.data.timing).firstTokenTime);
@@ -127,7 +127,7 @@ export function ganttRecords(events: ObservedEvent[]): ExecutionSpan[] {
     .map((span) => {
       if (span.kind === "model") {
         span.description =
-          "从 DSH 步骤开始，到回复记录完成，包含输入整理与重试等待；并非模型网络请求的精确耗时，后续工具执行单独计时。";
+          "从模型请求开始到回复完成。首字时间只统计实际观测到的可见文字，工具执行单独计时。";
         span.firstTokenTime = modelMetrics(span).firstTokenTime;
         span.label =
           span.state === "error"

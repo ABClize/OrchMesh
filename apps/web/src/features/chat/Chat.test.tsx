@@ -152,7 +152,7 @@ beforeEach(() => {
     response: new Response(null, { status: 200 }),
   }));
   post.mockResolvedValue({});
-  send.mockResolvedValue(undefined);
+  send.mockResolvedValue("task-new");
   connect.mockImplementation(
     (_url: string, callbacks: Parameters<typeof connectEvents>[1]) => {
       subscription = callbacks;
@@ -246,14 +246,17 @@ test("opening and closing header details preserves the live chat, draft and stop
   await waitFor(() =>
     expect(post).toHaveBeenCalledWith(
       "/api/conversations/{conversation_id}/stop",
-      { params: { path: { conversation_id: "conversation" } } },
+      {
+        params: { path: { conversation_id: "conversation" } },
+        body: { task_id: "task-current" },
+      },
     ),
   );
   expect(send).not.toHaveBeenCalled();
 });
 
 test("sending another request keeps details open and the chat mounted", async () => {
-  snapshot = { ...snapshot, status: "completed", run_id: null };
+  snapshot = { ...snapshot, status: "succeeded", run_id: null };
   page();
   await screen.findByText("历史回复");
   fireEvent.click(screen.getByRole("button", { name: "详情" }));
@@ -265,7 +268,6 @@ test("sending another request keeps details open and the chat mounted", async ()
     expect(send).toHaveBeenCalledWith(
       "conversation",
       "接着处理",
-      false,
       { skills: [] },
       undefined,
     ),
@@ -277,7 +279,7 @@ test("sending another request keeps details open and the chat mounted", async ()
 });
 
 test("the native composer quote is included when asking a follow-up", async () => {
-  snapshot = { ...snapshot, status: "completed" };
+  snapshot = { ...snapshot, status: "succeeded" };
   page();
   await screen.findByText("历史回复");
   fireEvent.click(screen.getByRole("button", { name: "引用历史回复" }));
@@ -290,7 +292,6 @@ test("the native composer quote is included when asking a follow-up", async () =
     expect(send).toHaveBeenCalledWith(
       "conversation",
       "解释一下",
-      false,
       { skills: [] },
       "引用原文",
     ),
@@ -298,7 +299,7 @@ test("the native composer quote is included when asking a follow-up", async () =
 });
 
 test("dismissing a quote sends the question without the discarded context", async () => {
-  snapshot = { ...snapshot, status: "completed" };
+  snapshot = { ...snapshot, status: "succeeded" };
   page();
   await screen.findByText("历史回复");
   fireEvent.click(screen.getByRole("button", { name: "引用历史回复" }));
@@ -312,7 +313,6 @@ test("dismissing a quote sends the question without the discarded context", asyn
     expect(send).toHaveBeenCalledWith(
       "conversation",
       "继续",
-      false,
       { skills: [] },
       undefined,
     ),
@@ -328,4 +328,33 @@ test("archived chat can inspect provenanced replies while its composer remains a
   expect(screen.queryByRole("textbox")).toBeNull();
   expect(send).not.toHaveBeenCalled();
   expect(post).not.toHaveBeenCalled();
+});
+
+test("stopping during admission waits for this submission's own task id", async () => {
+  snapshot = { ...snapshot, status: "succeeded", run_id: "task-previous" };
+  let admit!: (value: string) => void;
+  send.mockReturnValueOnce(
+    new Promise<string>((resolve) => {
+      admit = resolve;
+    }),
+  );
+  page();
+  await screen.findByText("历史回复");
+  fireEvent.change(screen.getByRole("textbox", { name: "草稿" }), {
+    target: { value: "新请求" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "发送测试" }));
+  await waitFor(() => expect(send).toHaveBeenCalledOnce());
+  fireEvent.click(await screen.findByRole("button", { name: "停止测试" }));
+  expect(post).not.toHaveBeenCalled();
+  await act(async () => admit("task-new"));
+  await waitFor(() =>
+    expect(post).toHaveBeenCalledWith(
+      "/api/conversations/{conversation_id}/stop",
+      {
+        params: { path: { conversation_id: "conversation" } },
+        body: { task_id: "task-new" },
+      },
+    ),
+  );
 });

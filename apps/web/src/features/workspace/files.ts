@@ -81,15 +81,23 @@ export async function downloadFile(path: string) {
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+export function deliveryEnvelope(result: unknown) {
+  try {
+    const text = Array.isArray(result)
+      ? result.map((part) => (part?.type === "text" ? part.text : "")).join("")
+      : result;
+    return typeof text === "string" ? JSON.parse(text) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export function deliveredFiles(
   result: unknown,
 ): { path: string; name: string; size?: number; description?: string }[] {
   try {
-    const content = Array.isArray(result) ? result : [];
-    const text = content
-      .map((part) => (part?.type === "text" ? part.text : ""))
-      .join("");
-    const value = JSON.parse(typeof result === "string" ? result : text);
+    const value = deliveryEnvelope(result);
+    if (!value) return [];
     if (value.kind === "dsh.deliverables" && Array.isArray(value.files)) {
       return value.files.flatMap(
         (file: { path?: unknown; description?: unknown }) => {

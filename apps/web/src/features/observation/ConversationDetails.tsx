@@ -18,7 +18,7 @@ import { EffectivePrompt } from "./EffectivePrompt";
 import { AgentViewControl } from "./AgentViewControl";
 import { ObservationStatus } from "./ObservationStatus";
 import { FeedNotice, LoadingObservation } from "./Feedback";
-import { formatTime, scopeGraph } from "./model";
+import { isActive, formatTime, scopeGraph } from "./model";
 import "./observation.css";
 
 export function ConversationDetails({
@@ -167,7 +167,7 @@ export function ConversationDetails({
                         {!history.data ||
                         history.loading ||
                         history.hasMore ||
-                        ["queued", "running", "waiting"].includes(call.status)
+                        isActive(call.status)
                           ? "正在查找所选工具记录…"
                           : "暂时找不到这次工具调用的执行记录。"}
                       </p>

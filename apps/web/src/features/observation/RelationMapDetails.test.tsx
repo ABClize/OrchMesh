@@ -26,12 +26,12 @@ const graph: AgentGraph = {
   ],
   edges: [],
   calls: [
-    call("root", "root", "completed", "v1"),
+    call("root", "root", "succeeded", "v1"),
     {
       ...call("child", "root", "failed", "v2"),
       finished_at: "2026-10-27T00:00:10Z",
     },
-    call("other", "other", "completed", "v1"),
+    call("other", "other", "succeeded", "v1"),
   ],
   mcp_calls: [
     {

@@ -80,6 +80,7 @@ export function Chat({
     useIsMutating({ mutationKey: ["model-preference", id] }) > 0;
   const readOnly = !!state.read_only || archived;
   const mounted = useRef(true);
+  const admission = useRef<Promise<string> | null>(null);
   const query = useQueryClient();
   const source = useRef<AbortController | null>(null);
   const [loading, setLoading] = useState(true);
@@ -104,8 +105,7 @@ export function Chat({
             void query.invalidateQueries({ queryKey: ["capabilities"] });
             return true;
           }
-        } else if (value.type === "agent")
-          useChat.getState().event(value.event);
+        }
         return false;
       },
       disconnected: () => setConnectionError(true),
@@ -172,36 +172,62 @@ export function Chat({
         .filter((p) => p.type === "text")
         .map((p) => p.text)
         .join("\n");
-      useChat.setState({ status: "running", error: null });
+      useChat.setState({
+        status: "running",
+        error: null,
+        run_id: null,
+        pending_questions: [],
+      });
       try {
-        await draft.send(text, () =>
+        admission.current = draft.send(text, () =>
           sendPrompt(
             id,
             text,
-            false,
             selectedCapabilities(text, {
               skills: skillSelection,
             }),
             messageQuote(message.metadata),
           ),
         );
+        const taskId = await admission.current;
+        if (!mounted.current) return;
+        useChat.setState({ run_id: taskId });
         setSkillSelection([]);
         void query.invalidateQueries({ queryKey: ["conversations", ownerId] });
-        if (!mounted.current) return;
         subscribe();
       } catch (error) {
         if (!mounted.current) return;
         useChat.setState({ status: "failed", error: (error as Error).message });
         throw error;
+      } finally {
+        admission.current = null;
       }
     },
     onCancel: async () => {
-      const { error } = await api.POST(
-        "/api/conversations/{conversation_id}/stop",
-        { params: { path: { conversation_id: id } } },
-      );
-      if (error && mounted.current)
-        useChat.setState({ error: "停止请求失败，请重试。" });
+      // Capture this submission before awaiting. A later snapshot may point to
+      // a different task, even if the user stays in the same conversation.
+      const taskId = admission.current
+        ? await admission.current.catch(() => null)
+        : useChat.getState().run_id;
+      if (!taskId) return;
+      try {
+        const { error } = await api.POST(
+          "/api/conversations/{conversation_id}/stop",
+          {
+            params: { path: { conversation_id: id } },
+            body: { task_id: taskId },
+          },
+        );
+        if (error) throw error;
+      } catch {
+        const latest = useChat.getState();
+        if (
+          mounted.current &&
+          latest.run_id === taskId &&
+          latest.status === "running"
+        )
+          useChat.setState({ error: "停止请求失败，请重试。" });
+      }
     },
   });
   const composer = runtime.thread.composer;
@@ -248,23 +274,18 @@ export function Chat({
                   <AlertDescription>{state.history_notice}</AlertDescription>
                 </Alert>
               )}
-              {state.status === "waiting_message" && (
-                <p
-                  role="status"
-                  className="mx-auto mt-3 max-w-3xl px-4 text-sm text-muted-foreground"
-                >
-                  5 分钟未收到回答，已暂停。直接发送消息即可继续。
-                </p>
-              )}
               {(state.error ||
                 connectionError ||
-                state.status === "stopped") && (
+                state.status === "cancelled" ||
+                state.status === "expired") && (
                 <Alert className="mx-auto mt-3 max-w-3xl">
                   <AlertDescription>
                     {state.error ||
                       (connectionError
-                        ? "连接中断，正在重连；任务仍在后台运行。"
-                        : "已停止。已经完成的文件操作不会回滚。")}
+                        ? "连接中断，正在重新获取任务进度。"
+                        : state.status === "expired"
+                          ? "等待已超时。可发送新消息继续。"
+                          : "已停止。已经发生的外部操作无法撤销。")}
                   </AlertDescription>
                 </Alert>
               )}

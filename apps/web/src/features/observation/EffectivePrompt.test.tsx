@@ -30,7 +30,7 @@ function snapshot(
     task_id: "selected-task",
     session_id: "session",
     model: "Chosen model",
-    boundary: "dsh-llm-stream",
+    boundary: "pydantic-ai-request",
     input: {
       system: null,
       messages: [
@@ -54,7 +54,7 @@ function snapshot(
     ...fields,
   };
 }
-function page(status = "completed") {
+function page(status = "succeeded") {
   const query = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
@@ -232,7 +232,7 @@ test("the JSON tree refreshes and switches Task without retaining previous input
   await screen.findByRole("button", { name: "已复制" });
   view.rerender(
     <QueryClientProvider client={clients[0]}>
-      <EffectivePrompt taskId="next-task" status="completed" revision={1} />
+      <EffectivePrompt taskId="next-task" status="succeeded" revision={1} />
     </QueryClientProvider>,
   );
   await jsonTree();
@@ -297,7 +297,7 @@ test("active model inputs refresh automatically and stop fetching when the reade
   expect(platformRequest).toHaveBeenCalledTimes(requests);
 });
 
-test.each(["completed", "failed", "stopped"])(
+test.each(["succeeded", "failed", "cancelled"])(
   "%s reads the final input even with a poll in flight, keeps the tree visible and stops polling",
   async (status) => {
     vi.useFakeTimers();
@@ -365,7 +365,7 @@ test("finishing before the first input read returns starts an independent final 
   const view = page("running");
   await tick(10);
   expect(screen.queryByRole("tree")).toBeNull();
-  view.update("selected-task", "completed");
+  view.update("selected-task", "succeeded");
   await tick(10);
   fireEvent.click(screen.getByRole("button", { name: "全部展开" }));
   expect(screen.getByRole("tree")).toHaveTextContent("FINAL_ONLY");
@@ -418,7 +418,7 @@ test("a new Task revision rereads input even if the sampled terminal status is u
   await tick(10);
   fireEvent.click(screen.getByRole("button", { name: "全部展开" }));
   const tree = screen.getByRole("tree");
-  view.update("selected-task", "completed", 2);
+  view.update("selected-task", "succeeded", 2);
   await tick(10);
   expect(screen.getByRole("tree")).toBe(tree);
   expect(tree).toHaveTextContent("RECOVERED_INPUT");

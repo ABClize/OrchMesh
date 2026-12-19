@@ -84,7 +84,7 @@ beforeEach(() => {
         task_id: "task-current",
         parent_id: null,
         name: "OrchMesh",
-        questions: [{ callId: "question-call", questions }],
+        questions: [{ pauseId: "batch-a", callId: "question-call", questions }],
       },
     ],
     status: "running",
@@ -187,6 +187,7 @@ test("a pending question is answerable inside the real chat without opening deta
       "/tasks/task-current/answers",
       "POST",
       {
+        pause_id: "batch-a",
         call_id: "question-call",
         answer: {
           answers: [{ id: "language", selected: ["中文"], custom: undefined }],
@@ -226,6 +227,7 @@ test("child questions with reused call IDs are separately answerable in chat", a
     name: "协作者",
     questions: [
       {
+        pauseId: "batch-a",
         callId: "question-call",
         questions: [{ id: "scope", question: "协作者需要什么范围？" }],
       },
@@ -247,6 +249,7 @@ test("child questions with reused call IDs are separately answerable in chat", a
       "/tasks/child-task/answers",
       "POST",
       {
+        pause_id: "batch-a",
         call_id: "question-call",
         answer: { answers: [{ id: "scope", selected: [], custom: "全部" }] },
       },
@@ -268,7 +271,7 @@ test("live questions appear in chat before the tool message arrives and move the
         task_id: "task-current",
         parent_id: null,
         name: "OrchMesh",
-        questions: [{ callId: "question-call", questions }],
+        questions: [{ pauseId: "batch-a", callId: "question-call", questions }],
       },
     ],
   };
@@ -305,7 +308,7 @@ test("model arguments alone never enable answers, and stopped questions disappea
   act(() =>
     useChat
       .getState()
-      .snapshot({ ...source.snapshot, status: "stopped", run_id: null }),
+      .snapshot({ ...source.snapshot, status: "cancelled", run_id: null }),
   );
   expect(screen.getByText("提问已结束")).toBeInTheDocument();
   expect(screen.queryByText("已回答")).not.toBeInTheDocument();
@@ -327,29 +330,11 @@ test.each(["archived", "legacy"])(
 test("an expired question is not an answer and normal chat input is available", async () => {
   source.snapshot = {
     ...source.snapshot,
-    status: "waiting_message",
+    status: "expired",
     pending_questions: [],
-    messages: [
-      ...source.snapshot.messages,
-      {
-        role: "toolResult",
-        task_id: "task-current",
-        toolCallId: "question-call",
-        content: [
-          {
-            type: "text",
-            text: JSON.stringify({
-              pending: true,
-              callId: "question-call",
-              message: "Timeout",
-            }),
-          },
-        ],
-      },
-    ],
   };
   page();
-  await screen.findByText("等待你的消息");
+  await screen.findByText(/等待已超时/);
   expect(
     screen.queryByRole("button", { name: "提交回答" }),
   ).not.toBeInTheDocument();
@@ -359,4 +344,51 @@ test("an expired question is not an answer and normal chat input is available", 
   ).not.toBeInTheDocument();
   act(() => source.writeComposer("现在回复：中文"));
   expect(screen.getByRole("button", { name: "发送消息" })).toBeEnabled();
+});
+
+test("a new pause with the same provider call id never inherits an old draft or submission", async () => {
+  page();
+  const input = await screen.findByRole("textbox", { name: /补充回答/ });
+  fireEvent.change(input, { target: { value: "只回答第一批" } });
+  fireEvent.click(screen.getByRole("button", { name: "提交回答" }));
+  await screen.findByText("回答已提交，等待任务更新。");
+  const next = structuredClone(source.snapshot);
+  next.pending_questions![0].questions[0].pauseId = "batch-b";
+  act(() => useChat.getState().snapshot(next));
+  expect(screen.getByRole("textbox", { name: /补充回答/ })).toHaveValue("");
+  fireEvent.click(screen.getByRole("radio", { name: "英文" }));
+  fireEvent.click(screen.getByRole("button", { name: "提交回答" }));
+  await waitFor(() =>
+    expect(platformRequest).toHaveBeenCalledWith(
+      "/tasks/task-current/answers",
+      "POST",
+      expect.objectContaining({ pause_id: "batch-b" }),
+    ),
+  );
+});
+
+test("unconfirmed external effects are acknowledged separately without requesting another execution", async () => {
+  source.snapshot.pending_questions![0].questions = [
+    {
+      callId: "effect",
+      pauseId: "check",
+      review: true,
+      tool: "run_command",
+      questions: [],
+    },
+  ];
+  page();
+  const button = await screen.findByRole("button", {
+    name: "我已知晓，继续任务",
+  });
+  expect(screen.getByText(/无法确认/)).toHaveTextContent(/运行命令/);
+  fireEvent.click(button);
+  await waitFor(() =>
+    expect(platformRequest).toHaveBeenCalledWith(
+      "/tasks/task-current/answers",
+      "POST",
+      { call_id: "effect", pause_id: "check", answer: { acknowledge: true } },
+    ),
+  );
+  await waitFor(() => expect(button).toBeDisabled());
 });

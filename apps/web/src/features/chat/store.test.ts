@@ -3,7 +3,7 @@ import { toThreadMessages, useChat, type PiMessage } from "./store";
 
 beforeEach(() => useChat.getState().reset());
 
-test("reconnect snapshot plus deltas preserves content blocks and replaces final message", () => {
+test("reconnect snapshot preserves content blocks and replaces final message", () => {
   useChat.getState().snapshot({
     messages: [
       {
@@ -16,24 +16,17 @@ test("reconnect snapshot plus deltas preserves content blocks and replaces final
     run_id: "run",
     cursor: 10,
   });
-  useChat.getState().event({
-    type: "message_update",
-    assistantMessageEvent: {
-      type: "text_delta",
-      contentIndex: 0,
-      delta: " world",
-    },
-  });
-  expect(useChat.getState().messages[0].content).toEqual([
-    { type: "text", text: "hello world" },
-  ]);
-  useChat.getState().event({
-    type: "message_end",
-    message: {
-      role: "assistant",
-      timestamp: 1,
-      content: [{ type: "text", text: "authoritative" }],
-    },
+  useChat.getState().snapshot({
+    messages: [
+      {
+        role: "assistant",
+        timestamp: 1,
+        content: [{ type: "text", text: "authoritative" }],
+      },
+    ],
+    status: "succeeded",
+    run_id: "run",
+    cursor: 1,
   });
   expect(useChat.getState().messages).toHaveLength(1);
   expect(useChat.getState().messages[0].content).toEqual([
@@ -70,16 +63,20 @@ test("Pi tool results attach to original call without becoming duplicate bubbles
   ]);
 });
 
-test("changing conversation clears its private activity snapshot", () => {
+test("changing conversation clears private actions, history and task id", () => {
   useChat.setState({
-    activity: {
-      requests: [{ id: "pending", kind: "approval", sessionId: "private" }],
-      inbox: { "next-step": [], "next-turn": [] },
-      children: [],
-    },
+    run_id: "private",
+    pending_questions: [
+      { task_id: "private", parent_id: null, name: "Private", questions: [] },
+    ],
+    messages: [{ role: "user", content: "private" }],
   });
   useChat.getState().reset();
-  expect(useChat.getState().activity).toBeNull();
+  expect(useChat.getState()).toMatchObject({
+    run_id: null,
+    pending_questions: [],
+    messages: [],
+  });
 });
 
 test("identical replies retain their actual Task origin and official message IDs", () => {
@@ -150,13 +147,17 @@ test("merged assistant steps preserve Task navigation, Pi metadata and raw tool 
 });
 
 test("streamed message updates and reconnect snapshots preserve the same Task and bubble", () => {
-  useChat.getState().event({
-    type: "message_start",
-    message: { role: "assistant", task_id: "stream-task", content: [] },
-  });
-  useChat.getState().event({
-    type: "message_update",
-    assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "hi" },
+  useChat.getState().snapshot({
+    run_id: "stream-task",
+    status: "running",
+    cursor: 1,
+    messages: [
+      {
+        role: "assistant",
+        task_id: "stream-task",
+        content: [{ type: "text", text: "hi" }],
+      },
+    ],
   });
   const live = toThreadMessages(useChat.getState().messages, "running")[0];
   const final: PiMessage = {
@@ -165,11 +166,16 @@ test("streamed message updates and reconnect snapshots preserve the same Task an
     content: [{ type: "text", text: "hi there" }],
     stopReason: "stop",
   };
-  useChat.getState().event({ type: "message_end", message: final });
+  useChat.getState().snapshot({
+    messages: [final],
+    status: "succeeded",
+    run_id: "stream-task",
+    cursor: 1,
+  });
   const ended = toThreadMessages(useChat.getState().messages)[0];
   useChat.getState().snapshot({
     messages: [structuredClone(final)],
-    status: "completed",
+    status: "succeeded",
     run_id: "stream-task",
     cursor: 1,
   });
@@ -183,7 +189,7 @@ test("streamed message updates and reconnect snapshots preserve the same Task an
 test("legacy history and assistant groups with mixed origins get no misleading Task", () => {
   useChat.getState().snapshot({
     messages: [{ role: "assistant", content: [{ type: "text", text: "old" }] }],
-    status: "completed",
+    status: "succeeded",
     run_id: "latest-task",
     cursor: 1,
   });

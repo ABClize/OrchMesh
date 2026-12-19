@@ -20,12 +20,19 @@ export function TaskFeedback({
 }: Props & { feed: ReturnType<typeof useTaskObservation> }) {
   const task = feed.data;
   const waiting = task ? pendingDependencies(task, calls) : [];
+  const reused = (task?.reused_tasks ?? call.reused_tasks ?? []).flatMap(
+    (id) => {
+      const target = calls.find((item) => item.id === id);
+      return target ? [target] : [];
+    },
+  );
   const error = task?.error || call.error;
   const questions = !!task?.questions.length;
   if (
     !error &&
     !questions &&
     !waiting.length &&
+    !reused.length &&
     !["error", "reconnecting"].includes(feed.connection)
   )
     return null;
@@ -48,6 +55,22 @@ export function TaskFeedback({
               onClick={() => onSelectTask(id)}
             >
               {calls.find((item) => item.id === id)?.name ?? "关联任务"}
+            </Button>
+          ))}
+        </div>
+      )}
+      {!!reused.length && (
+        <div className="flex flex-wrap items-center gap-2 text-sm">
+          <span>复用已有任务</span>
+          {reused.map((target) => (
+            <Button
+              key={target.id}
+              variant="outline"
+              size="sm"
+              aria-label={`查看复用任务 ${target.name}`}
+              onClick={() => onSelectTask(target.id)}
+            >
+              {target.name}
             </Button>
           ))}
         </div>

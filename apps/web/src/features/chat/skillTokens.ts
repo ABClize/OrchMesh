@@ -39,8 +39,7 @@ export function referencedSkill(segment: DirectiveSegment): SkillChoice | null {
 export function skillSegments(text: string) {
   return defaultDirectiveFormatter.parse(text);
 }
-// The editor keeps identity-bearing directives. DSH receives its native slash
-// gesture, alongside the separately authorized immutable Skill references.
+// Send the slash command together with the authorized immutable Skill references.
 export function nativeSkillText(text: string) {
   const segments = skillSegments(text);
   return segments

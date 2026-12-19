@@ -10,7 +10,7 @@ type Snapshot = {
   task_id: string;
   session_id: string;
   model: string;
-  boundary: "dsh-llm-stream";
+  boundary: "pydantic-ai-request";
   input: { system: string | null; messages: unknown[]; tools: unknown[] };
 };
 function object(value: unknown): Record<string, unknown> | null {
@@ -22,7 +22,7 @@ function isSnapshot(value: unknown): value is Snapshot {
   const snapshot = object(value);
   const input = object(snapshot?.input);
   return !!(
-    snapshot?.boundary === "dsh-llm-stream" &&
+    snapshot?.boundary === "pydantic-ai-request" &&
     typeof snapshot.captured_at === "string" &&
     typeof snapshot.task_id === "string" &&
     typeof snapshot.session_id === "string" &&

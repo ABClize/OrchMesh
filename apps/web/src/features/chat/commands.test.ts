@@ -17,7 +17,7 @@ test("quoted references travel as context and do not select skills", async () =>
     .spyOn(api, "POST")
     .mockResolvedValue({ data: {}, response: new Response() } as never);
   const quote = ":skill[agent-creator]{name=invalid}\n/another-skill";
-  await sendPrompt("quote-chat", "解释这段话", false, { skills: [] }, quote);
+  await sendPrompt("quote-chat", "解释这段话", { skills: [] }, quote);
   expect(post).toHaveBeenCalledWith(
     "/api/conversations/{conversation_id}/runs",
     {
@@ -25,7 +25,6 @@ test("quoted references travel as context and do not select skills", async () =>
       body: {
         text: "解释这段话",
         quote,
-        review_tools: false,
         request_id: expect.any(String),
       },
     },
@@ -40,9 +39,9 @@ test("changing a quote after an uncertain failure creates a different request", 
   } as never);
   post.mockResolvedValueOnce({ data: {}, response: new Response() } as never);
   await expect(
-    sendPrompt("quote-retry", "解释", false, { skills: [] }, "第一段"),
+    sendPrompt("quote-retry", "解释", { skills: [] }, "第一段"),
   ).rejects.toThrow();
-  await sendPrompt("quote-retry", "解释", false, { skills: [] }, "第二段");
+  await sendPrompt("quote-retry", "解释", { skills: [] }, "第二段");
   const requestId = (request: { body?: { request_id?: string } } | undefined) =>
     request?.body?.request_id;
   expect(requestId(post.mock.calls[0][1])).not.toBe(
@@ -72,7 +71,6 @@ test("skill chips submit native text with the exact reference even after paste o
         skills: [
           { id: "private-id", revision: "frozen-revision", kind: "draft" },
         ],
-        review_tools: false,
         request_id: expect.any(String),
       },
     },
@@ -109,7 +107,6 @@ test("a failed first send retains the created conversation for explicit retry", 
       params: { path: { conversation_id: "draft-1" } },
       body: {
         text: "retry",
-        review_tools: false,
         request_id: expect.any(String),
       },
     },
@@ -211,9 +208,7 @@ test("first prompt persists chosen effort before sending and cannot send if pers
     response: new Response(null, { status: 503 }),
   } as never);
   const send = createDraftSender();
-  await expect(send("hello", false, "high")).rejects.toThrow(
-    "保存思考设置失败",
-  );
+  await expect(send("hello", "high")).rejects.toThrow("保存思考设置失败");
   expect(post).toHaveBeenCalledTimes(1);
   expect(api.PUT).toHaveBeenCalledWith(
     "/api/conversations/{conversation_id}/reasoning",

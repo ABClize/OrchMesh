@@ -21,6 +21,7 @@ const task = {
   name: "研究",
   questions: [
     {
+      pauseId: "batch-a",
       callId: "question-1",
       questions: [
         {
@@ -30,7 +31,11 @@ const task = {
         },
       ],
     },
-    { callId: "question-2", questions: [{ id: "scope", question: "范围" }] },
+    {
+      pauseId: "batch-a",
+      callId: "question-2",
+      questions: [{ id: "scope", question: "范围" }],
+    },
   ],
 } as unknown as TaskDetail;
 test("answers bind to child task and batch; failure preserves input and independent forms", async () => {
@@ -46,6 +51,7 @@ test("answers bind to child task and batch; failure preserves input and independ
     "/tasks/child-task/answers",
     "POST",
     {
+      pause_id: "batch-a",
       call_id: "question-1",
       answer: {
         answers: [{ id: "language", selected: ["中文"], custom: undefined }],
