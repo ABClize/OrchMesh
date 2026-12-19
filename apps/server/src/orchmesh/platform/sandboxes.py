@@ -8,7 +8,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from weakref import WeakValueDictionary
 
-from sqlalchemy import select
+from sqlalchemy import func, select, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -20,6 +20,8 @@ from .coordination import Claim, NoLongerActive, authorized, locked_task
 from .operations import outstanding
 from .skills import bound_packages, safe_path, unpack
 from .tool_errors import PlatformToolError
+
+CAPACITY_WAIT_SECONDS = 15
 
 
 def check_execution(task: Task) -> None:
@@ -73,12 +75,31 @@ class Sandboxes:
         self.data = service.settings.data_dir.resolve()
         self.limit = service.settings.sandbox_checkpoint_mib * 1024**2
         self.boxes = boxes.Boxes(service.settings)
+        self.capacity = asyncio.Condition()
+        self.waiting: set[str] = set()
         self.gates: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
 
     def gate(self, tid: str) -> asyncio.Lock:
         return self.gates.setdefault(tid, asyncio.Lock())
 
     async def reserve(self, token: Claim) -> SandboxBinding:
+        """The condition is only a wakeup. Active database bindings own capacity."""
+        deadline = asyncio.get_running_loop().time() + CAPACITY_WAIT_SECONDS
+        async with self.capacity:
+            while not (binding := await self.try_reserve(token)):
+                self.waiting.add(token.task_id)
+                try:
+                    async with asyncio.timeout_at(deadline):
+                        await self.capacity.wait()
+                except TimeoutError:
+                    raise PlatformToolError(
+                        "SANDBOX_BUSY", "沙盒名额已满，本次操作未执行。请稍后再试。"
+                    ) from None
+                finally:
+                    self.waiting.discard(token.task_id)
+            return binding
+
+    async def try_reserve(self, token: Claim) -> SandboxBinding | None:
         async with self.db.sessions.begin() as session:
             task = await authorized(session, token)
             check_execution(task)
@@ -91,6 +112,22 @@ class Sandboxes:
                 return last
             if last and not last.released_at:
                 raise ValueError("Previous writer still owns a VM")
+            # Also serialize new admissions across PostgreSQL connections.
+            # An unconfirmed shutdown, even after a crash, still consumes a slot.
+            if session.get_bind().dialect.name == "postgresql":
+                await session.execute(
+                    text(
+                        "SELECT pg_advisory_xact_lock("
+                        "hashtextextended('orchmesh.vm.slots', 0))"
+                    )
+                )
+            used = await session.scalar(
+                select(func.count(SandboxBinding.task_id)).where(
+                    SandboxBinding.released_at.is_(None)
+                )
+            )
+            if used is None or used >= self.settings.max_active_sandboxes:
+                return None
             item = SandboxBinding(
                 task_id=task.id,
                 generation=token.epoch,
@@ -151,8 +188,7 @@ class Sandboxes:
             await asyncio.to_thread(stage, root, skills, inputs, seed, self.limit)
         return sorted(installed)
 
-    async def open(self, token: Claim):
-        binding = await self.reserve(token)
+    async def open(self, token: Claim, binding: SandboxBinding):
         name = binding.creation_key
         root = self.data / "grants" / name
         config = binding.evidence["policy"]
@@ -180,7 +216,9 @@ class Sandboxes:
     @asynccontextmanager
     async def workspace(self, token: Claim):
         async with self.gate(token.task_id):
-            opening = asyncio.create_task(self.open(token))
+            # Cancellation while waiting for capacity does not own a guest.
+            binding = await self.reserve(token)
+            opening = asyncio.create_task(self.open(token, binding))
             try:
                 workspace = await asyncio.shield(opening)
             except asyncio.CancelledError:
@@ -278,4 +316,8 @@ class Sandboxes:
                     row.checkpoint_ref = row.evidence.get(
                         "candidate", row.checkpoint_ref
                     )
-                return self.result(row)
+                state = self.result(row)
+            # Only wake waiters once the release is visible in PostgreSQL.
+            async with self.capacity:
+                self.capacity.notify_all()
+            return state

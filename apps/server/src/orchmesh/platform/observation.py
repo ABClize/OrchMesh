@@ -354,7 +354,9 @@ class Observation:
                 else "resuming_or_transitioning"
             )
         elif task.status == "running":
-            if attached:
+            if task.id in self.manager.sandboxes.waiting:
+                activity = "waiting_sandbox"
+            elif attached:
                 activity = "executing"
             elif task.id in self.manager.live:
                 activity = (

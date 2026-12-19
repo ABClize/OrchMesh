@@ -22,6 +22,7 @@ export function activityLabel(activity: string) {
         waiting_user: "等待你的回答",
         waiting_review: "等待核实操作",
         waiting_dependency: "等待其他智能体",
+        waiting_sandbox: "等待沙盒名额",
         resuming_or_transitioning: "准备继续执行",
         succeeded: "已完成",
         completed: "已完成", // MCP call

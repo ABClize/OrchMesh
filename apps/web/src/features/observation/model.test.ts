@@ -42,6 +42,7 @@ test("replayed history deduplicates, sorts and rejects events from another task"
       "a",
     ).map((e) => e.seq),
   ).toEqual([1, 2]);
+  expect(activityLabel("waiting_sandbox")).toBe("等待沙盒名额");
   expect(activityLabel("saving")).toBe("保存结果中");
   expect(activityLabel("awaiting_capacity")).toBe("等待执行名额");
   expect(activityLabel("resuming_or_transitioning")).toBe("准备继续执行");

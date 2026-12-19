@@ -30,6 +30,7 @@ export function leadingActivity(counts: Record<string, number>) {
       "saving",
       "awaiting_capacity",
       "running",
+      "waiting_sandbox",
       "waiting_dependency",
       "waiting",
       "resuming_or_transitioning",

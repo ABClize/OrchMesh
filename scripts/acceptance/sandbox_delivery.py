@@ -4,10 +4,11 @@ import json
 import secrets
 import shlex
 import tempfile
+import threading
 from pathlib import Path
 
 from harness import api, call, model_server
-from postgres import connect, database
+from postgres import connect, database, until
 from sandbox_recovery import guest
 
 from orchmesh.config import Settings
@@ -18,7 +19,21 @@ class Delivery:
     agent = None
     path = None
 
+    def __init__(self):
+        self.occupied = threading.Event()
+        self.release = threading.Event()
+
     def __call__(self, user, seen, body):
+        if user in ("occupy", "blocked", "next-slot"):
+            if "capacity" not in seen:
+                return call("capacity", "run_command", command="echo slot-ready")
+            assert "slot-ready" in seen["capacity"]
+            if user == "occupy":
+                self.occupied.set()
+                assert self.release.wait(50)
+            return {"content": "executed"}
+        if user == "chat":
+            return {"content": "independent"}
         if "TRIAL" in user:
             return {"content": "READY"}
         if "FOLLOW" in user:
@@ -117,6 +132,40 @@ def check(app, db, model):
     print("PASS only collected files follow the parent into the next task and fork")
 
 
+def one_slot(app, db, scenario):
+    first, a = app.start("occupy", "occupy")
+    assert scenario.occupied.wait(35)
+
+    def waiting(cid):
+        return (
+            app.get(f"conversations/{cid}/graph")["calls"][0]["activity"]
+            == "waiting_sandbox"
+        )
+
+    try:
+        other, b = app.start("blocked", "blocked")
+        until(lambda: waiting(other), "waiting to cancel", seconds=12)
+        app(f"conversations/{other}/stop", task_id=b)
+        app.wait(other, b, "cancelled", seconds=10)
+        assert not db.execute(
+            "SELECT 1 FROM sandbox_binding WHERE task_id=%s", (b,)
+        ).fetchone()
+        last, c = app.start("next-slot", "occupy-next")
+        until(lambda: waiting(last), "next waiting guest", seconds=12)
+        assert app.wait(*app.start("chat", "chat"))["result"] == "independent"
+        active = db.execute(
+            "SELECT task_id FROM sandbox_binding WHERE released_at IS NULL"
+        ).fetchall()
+        assert active == [{"task_id": a}], active
+    finally:
+        scenario.release.set()
+    assert app.wait(first, a)["result"] == app.wait(last, c)["result"] == "executed"
+    assert guest(db, a)["instance_id"] != guest(db, c)["instance_id"]
+    print(
+        "PASS one guest slot, cancelled waiter, independent chat, released slot reused"
+    )
+
+
 if __name__ == "__main__":
     image = image_path(Settings())
     with (
@@ -127,6 +176,7 @@ if __name__ == "__main__":
         dsn, db = connect(*pg)
         env = {
             "ORCHMESH_SANDBOX_IMAGE_DIR": str(image),
+            "ORCHMESH_MAX_ACTIVE_SANDBOXES": "1",
             "ORCHMESH_SANDBOX_DEPENDENCY_HOSTS": "[]",
         }
         with (
@@ -136,3 +186,4 @@ if __name__ == "__main__":
             ) as app,
         ):
             check(app, db, model)
+            one_slot(app, db, model.scenario)

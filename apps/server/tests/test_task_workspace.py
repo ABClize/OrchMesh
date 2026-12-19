@@ -165,3 +165,47 @@ async def test_checkpoint_candidate_is_recorded_before_removal_and_only_once(
         async with manager.db.sessions() as session:
             row = await session.get(SandboxBinding, pk)
             assert row.released_at and row.evidence["stop"] == {"status": "gone"}
+
+
+async def test_capacity_survives_worker_replacement_and_requires_confirmed_exit(
+    app, monkeypatch
+):
+    import asyncio
+
+    from orchmesh.platform import sandboxes as sandbox_api
+    from orchmesh.platform.sandboxes import Sandboxes
+    from orchmesh.platform.tool_errors import PlatformToolError
+
+    manager = configure(app)
+    monkeypatch.setattr(boxes, "policy", lambda _: {})
+    manager.settings.max_active_sandboxes = 1
+    async with aclosing(await authenticated(app)) as client:
+        _, _, one = await admit(manager, client, request_id="sandbox-one")
+        _, _, two = await admit(manager, client, request_id="sandbox-two")
+        a, b = await start(manager, one), await start(manager, two)
+        active = await manager.sandboxes.reserve(a)
+        new = Sandboxes(manager)
+        assert (await new.reserve(a)).creation_key == active.creation_key
+        monkeypatch.setattr(
+            new.boxes, "stop", AsyncMock(side_effect=[None, {"removed": True}])
+        )
+        assert await new.release(one, a) is None
+        with monkeypatch.context() as patch:
+            patch.setattr(sandbox_api, "CAPACITY_WAIT_SECONDS", 0.02)
+            with pytest.raises(PlatformToolError, match="SANDBOX_BUSY"):
+                await new.reserve(b)
+        async with manager.db.sessions() as session:
+            assert not await session.get(SandboxBinding, (two, b.epoch))
+        blocked = asyncio.Event()
+        wait = new.capacity.wait
+
+        async def track_wait():
+            blocked.set()
+            return await wait()
+
+        monkeypatch.setattr(new.capacity, "wait", track_wait)
+        waiting = asyncio.create_task(new.reserve(b))
+        await asyncio.wait_for(blocked.wait(), timeout=2)
+        assert not waiting.done()
+        assert await new.release(one, a) == {}
+        assert (await asyncio.wait_for(waiting, timeout=1)).task_id == two
