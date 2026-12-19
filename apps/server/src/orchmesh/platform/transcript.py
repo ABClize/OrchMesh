@@ -124,14 +124,23 @@ def timing(response: ModelResponse) -> dict:
 
 def project(messages, *, publication: str | None = None) -> list[dict]:
     out = []
+    # Harness supplies a run ID for each call of Agent.run. Keep it private.
+    # A deferred tool's return still belongs to the step that requested it.
+    previous_run = None
+    turn = 1
     for m in messages:
         if isinstance(m, ModelResponse):
+            if m.run_id:
+                if previous_run and m.run_id != previous_run:
+                    turn += 1
+                previous_run = m.run_id
             blocks = [block for p in m.parts if (block := assistant_part(p))]
             if blocks:
                 out.append(
                     {
                         "role": "assistant",
                         "content": blocks,
+                        "turn": turn,
                         **timing(m),
                         "usage": {
                             "inputTokens": m.usage.input_tokens,
@@ -284,24 +293,32 @@ def events(task: Task, messages: list[dict]) -> list[dict]:
         out.append({"seq": len(out), "type": kind, "time": ts, "data": data})
 
     start = milliseconds(task.created_at)
-    add("turn/start", start, turn=1)
+    turn = 1
+    add("turn/start", start, turn=turn)
     step = 0
     for message in messages:
         ts = message.get("timestamp") or start
         role = message.get("role")
         blocks = message.get("content", [])
         if role == "user":
-            add("user/message", ts, turn=1, content=blocks, source={"kind": "user"})
+            add("user/message", ts, turn=turn, content=blocks, source={"kind": "user"})
         if role == "assistant":
             request = message.get("requestAt") or ts
             if step:
-                add("step/end", request, turn=1, step=step)
+                add("step/end", request, turn=turn, step=step)
+                if message.get("turn", turn) != turn and not getattr(
+                    task, "legacy", False
+                ):
+                    add("turn/end", request, turn=turn, reason={"kind": "deferred"})
+                    turn += 1
+                    step = 0
+                    add("turn/start", request, turn=turn)
             step += 1
-            add("step/start", request, turn=1, step=step)
+            add("step/start", request, turn=turn, step=step)
             add(
                 "assistant/message",
                 ts,
-                turn=1,
+                turn=turn,
                 step=step,
                 message=message,
                 usage=message.get("usage", {}),
@@ -315,7 +332,7 @@ def events(task: Task, messages: list[dict]) -> list[dict]:
                     add(
                         "tool/call",
                         ts,
-                        turn=1,
+                        turn=turn,
                         step=step,
                         callId=part["id"],
                         name=part["name"],
@@ -325,7 +342,7 @@ def events(task: Task, messages: list[dict]) -> list[dict]:
             add(
                 "tool/result",
                 ts,
-                turn=1,
+                turn=turn,
                 step=step,
                 message={
                     **message,
@@ -335,12 +352,12 @@ def events(task: Task, messages: list[dict]) -> list[dict]:
     if task.finished_at:
         end = milliseconds(task.finished_at)
         if step:
-            add("step/end", end, turn=1, step=step)
+            add("step/end", end, turn=turn, step=step)
         reason = {
             "succeeded": "completed",
             "failed": "error",
             "cancelled": "aborted",
             "expired": "interrupted",
         }
-        add("turn/end", end, turn=1, reason={"kind": reason[task.status]})
+        add("turn/end", end, turn=turn, reason={"kind": reason[task.status]})
     return out

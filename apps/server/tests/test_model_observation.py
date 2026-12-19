@@ -118,3 +118,57 @@ def test_timing_projection_rejects_diagnostic_and_nonfinite_fields():
     assert projected.data == {
         "timing": {"firstTokenTime": None, "finishReason": "aborted"}
     }
+
+
+def test_deferred_answers_start_a_new_turn_without_changing_the_saved_prefix():
+    start = datetime(2026, 12, 20, tzinfo=UTC)
+    task = SimpleNamespace(
+        id="paused", created_at=start, finished_at=None, status="waiting"
+    )
+    question = ModelResponse(
+        [ToolCallPart("ask_user_question", {"questions": []}, "ask")],
+        request_timestamp=start,
+        duration=timedelta(milliseconds=30),
+        run_id="private-1",
+    )
+    head = [ModelRequest.user_text_prompt("go"), question]
+    before = events(task, project(head))
+    answer = ModelRequest(
+        [
+            ToolReturnPart(
+                "ask_user_question",
+                {"region": ["A"]},
+                "ask",
+                timestamp=start + timedelta(seconds=5),
+            )
+        ],
+        run_id="private-2",
+    )
+    task.status = "succeeded"
+    task.finished_at = start + timedelta(seconds=8)
+    raw = events(
+        task,
+        project(
+            [
+                *head,
+                answer,
+                ModelResponse(
+                    [TextPart("OK")],
+                    request_timestamp=start + timedelta(seconds=5),
+                    duration=timedelta(seconds=1),
+                    run_id="private-2",
+                ),
+            ]
+        ),
+    )
+    assert raw[: len(before)] == before
+    assert "private-" not in str(raw)
+    assert [e["data"]["turn"] for e in raw if e["type"] == "turn/start"] == [1, 2]
+    assert [
+        (e["data"]["turn"], e["data"]["step"]) for e in raw if e["type"] == "step/start"
+    ] == [(1, 1), (2, 1)]
+    assert [e["data"]["reason"]["kind"] for e in raw if e["type"] == "turn/end"] == [
+        "deferred",
+        "completed",
+    ]
+    assert next(e["data"]["turn"] for e in raw if e["type"] == "tool/result") == 1

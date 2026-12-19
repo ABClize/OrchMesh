@@ -21,6 +21,7 @@ const e = (
 describe("executionSpans", () => {
   it.each([
     ["completed", "complete", "已完成"],
+    ["deferred", "complete", "已收到等待结果"],
     ["error", "error", "执行错误"],
     ["max-tokens", "error", "达到输出上限"],
     ["aborted", "incomplete", "已停止"],

@@ -7,6 +7,8 @@ function turnOutcome(
   data: Record<string, unknown>,
 ): Pick<ExecutionSpan, "state" | "label"> {
   switch (record(data.reason).kind) {
+    case "deferred":
+      return { state: "complete", label: "已收到等待结果" };
     case "completed":
       return { state: "complete", label: "已完成" };
     case "error":

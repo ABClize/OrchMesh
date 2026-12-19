@@ -94,6 +94,9 @@ def scenario(data, model, container, secret):
         before = identities(db, root)
         assert before[0]["session_key"] != before[1]["session_key"]
         assert all(r["status"] == "PENDING" for r in before)
+        prefix = {
+            tid: app.get(f"tasks/{tid}/history")["events"] for tid in (child, root)
+        }
         saved = {tid: checkpoints(db, tid) for tid in (child, root)}
         assert all(saved.values())
         print(
@@ -137,6 +140,20 @@ def scenario(data, model, container, secret):
                 "DBOS completion",
             )
             assert len(app.tasks(cid)) == 2
+            for task_id in (child, root):
+                history = app.get(f"tasks/{task_id}/history")["events"]
+                assert history[: len(prefix[task_id])] == prefix[task_id]
+                turns = [
+                    e["data"]["turn"] for e in history if e["type"] == "turn/start"
+                ]
+                assert turns == [1, 2], turns
+                endings = [
+                    e["data"]["reason"]["kind"]
+                    for e in history
+                    if e["type"] == "turn/end"
+                ]
+                assert endings == ["deferred", "completed"]
+            print("PASS resumed timeline retains its prefix and separates both turns")
             assert sorted(model.actions) == sorted(
                 [
                     "READY",
