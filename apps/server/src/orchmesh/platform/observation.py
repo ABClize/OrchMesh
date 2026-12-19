@@ -337,7 +337,7 @@ class Observation:
             return task
 
     def node(self, task: Task, actions, boxes, reused, active) -> TaskNode:
-        attached = task.id in self.manager.live and not task.outcome
+        attached = task.id in self.manager.active_runs and not task.outcome
         reasons = sorted({a.kind for a in actions})
         waits = sorted(
             {i for a in actions for i in (a.depends_on or []) if i in active}
@@ -354,7 +354,14 @@ class Observation:
                 else "resuming_or_transitioning"
             )
         elif task.status == "running":
-            activity = "executing" if attached else "resuming_or_transitioning"
+            if attached:
+                activity = "executing"
+            elif task.id in self.manager.live:
+                activity = (
+                    "saving" if self.manager.live[task.id] else "awaiting_capacity"
+                )
+            else:
+                activity = "resuming_or_transitioning"
         return TaskNode(
             id=task.id,
             root_id=task.root_id,
@@ -416,7 +423,7 @@ class Observation:
                         observe_mcps(
                             task,
                             await transcript.display(session, task, self.manager.live),
-                            attached=task.id in self.manager.live,
+                            attached=task.id in self.manager.active_runs,
                         )
                     )
             return graph

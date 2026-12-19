@@ -55,6 +55,9 @@ def scenario(data, pg):
                     IF NEW.request_key='block' AND NEW.outcome='succeeded' THEN
                         RAISE EXCEPTION 'Synthetic publish denial';
                     END IF;
+                    IF NEW.request_key='publish-wait' AND NEW.outcome='succeeded' THEN
+                        PERFORM pg_advisory_xact_lock(707141);
+                    END IF;
                     RETURN NEW;
                 END;
                 $$ LANGUAGE plpgsql
@@ -63,6 +66,31 @@ def scenario(data, pg):
                 CREATE TRIGGER publication BEFORE UPDATE ON task
                 FOR EACH ROW EXECUTE FUNCTION abort_publish()
             """)
+            db.execute("SELECT pg_advisory_lock(707141)")
+            try:
+                chat, publishing = app.start("PUBLISH_DELAY", "publish-wait")
+                until(
+                    lambda: db.execute("""
+                        SELECT 1 FROM pg_locks WHERE locktype='advisory'
+                            AND objid=707141 AND NOT granted
+                    """).fetchone(),
+                    "publish blocked before commit",
+                    seconds=15,
+                )
+                snapshot = app.get(f"conversations/{chat}")
+                assert snapshot["status"] == "running"
+                assert not app.tasks(chat)[0]["result"]
+                node = app.get(f"conversations/{chat}/graph")["calls"][0]
+                assert node["activity"] == "saving" and not node["worker_attached"]
+                assert app.get("admin/overview")["attached_workers"] == 0
+                assert snapshot["messages"][-1]["role"] == "assistant"
+                assert snapshot["messages"][-1]["content"][0]["text"] == "complete"
+            finally:
+                db.execute("SELECT pg_advisory_unlock(707141)")
+            assert app.wait(chat, publishing)["result"] == "complete"
+            assert len(app.get(f"conversations/{chat}")["messages"]) == 2
+            print("PASS preview remains visible until the result commits", flush=True)
+
             cid, tid = app.start("PUBLISH_DENIED", "block")
             failed = app.wait(cid, tid, "failed", seconds=15)
             assert failed["error"] and not failed["result"]

@@ -139,9 +139,12 @@ async def test_filters_do_not_renumber_turns_or_unhide_records(app):
         assert tasks["items"][0]["session_order"] == 3
         assert (await get(admin, "task-sessions", search="_"))["total"] == 0
         app.state.manager.live["busy"] = []
+        assert (await get(admin, "task-sessions", worker="attached"))["task_total"] == 0
+        app.state.manager.active_runs.add("busy")
         try:
             attached = await get(admin, "task-sessions", worker="attached")
             assert attached["task_total"] == 1
             assert attached["items"][0]["anchor_task_id"] == "busy"
         finally:
             app.state.manager.live.clear()
+            app.state.manager.active_runs.clear()

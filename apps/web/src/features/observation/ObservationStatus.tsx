@@ -11,7 +11,7 @@ import { ThinkingLoader } from "@/components/ui/thinking-loader";
 import { activityLabel } from "./model";
 
 export function activityTone(activity: string) {
-  if (["executing", "running"].includes(activity)) return "running";
+  if (["executing", "running", "saving"].includes(activity)) return "running";
   if (activity === "failed" || activity === "expired") return "failed";
   if (activity.startsWith("waiting")) return "waiting";
   if (activity === "completed" || activity === "succeeded") return "completed";
@@ -27,6 +27,8 @@ export function leadingActivity(counts: Record<string, number>) {
       "expired",
       "cancelling",
       "executing",
+      "saving",
+      "awaiting_capacity",
       "running",
       "waiting_dependency",
       "waiting",

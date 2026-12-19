@@ -121,6 +121,7 @@ class RunResult:
     conversation: Conversation | None = None
     output: str | DeferredToolRequests | None = None
     error: str | None = None
+    offset: int = 0
 
 
 @DBOS.workflow()
@@ -134,11 +135,11 @@ async def run_agent_turn(token: Claim, answers: dict | None) -> RunResult:
     app = current()
     tid = token.task_id
     async with app.model_slots:
-        app.live[tid] = []
+        app.active_runs.add(tid)
         try:
             turn, conversation = await read_turn(token, answers is not None)
             result = await agent.run(runtime, turn, conversation, answers)
-            return RunResult(result.conversation, result.output)
+            return RunResult(result.conversation, result.output, offset=turn.offset)
         except NoLongerActive:
             return RunResult()
         except InputTooLarge:
@@ -157,10 +158,23 @@ async def run_agent_turn(token: Claim, answers: dict | None) -> RunResult:
                 else "智能体执行失败，请检查模型和工具状态。"
             )
         finally:
-            app.live.pop(tid, None)
+            app.active_runs.discard(tid)
 
 
 async def one_turn(token: Claim, answers: dict | None, state: dict) -> str | None:
+    # A preview lives through disk sealing and SQL commit. It must never
+    # determine whether an agent or a tool is still executing.
+    app = current()
+    app.live[token.task_id] = []
+    try:
+        return await run_and_publish(token, answers, state)
+    finally:
+        app.live.pop(token.task_id, None)
+
+
+async def run_and_publish(
+    token: Claim, answers: dict | None, state: dict
+) -> str | None:
     tid = token.task_id
     try:
         result = await run_agent_turn(token, answers)
@@ -172,6 +186,15 @@ async def one_turn(token: Claim, answers: dict | None, state: dict) -> str | Non
         return await mark_failure(tid, result.error, token)
     if result.conversation is None or result.output is None:
         raise NoLongerActive
+
+    # Replay can return a completed child with no stream events. Rebuild only
+    # this task's suffix. Uncommitted present receipts stay pending.
+    try:
+        current().live[tid] = transcript.project(
+            result.conversation.messages[result.offset :]
+        )
+    except Exception as exc:
+        failure("task.preview", exc, task_id=tid)
 
     # Limit capacity for model runs. A provider that is slow to confirm
     # VM exit must not monopolize a slot needed by unrelated agents.
@@ -235,7 +258,7 @@ async def cancel_workers(tids: list[str]):
 
 @DBOS.step()
 async def drained(tid: str) -> bool:
-    return tid not in current().live
+    return tid not in current().active_runs
 
 
 @DBOS.workflow()

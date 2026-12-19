@@ -92,7 +92,7 @@ def router(auth, db, manager):
         return {
             "counts": counts,
             "statuses": statuses,
-            "attached_workers": len(manager.live),
+            "attached_workers": len(manager.active_runs),
         }
 
     @api.get("/users")
@@ -144,7 +144,7 @@ def router(auth, db, manager):
         order: Literal["newest", "oldest"] = "newest",
     ) -> dict:
         statement = scoped_task_query(
-            task_query(filters, list(manager.live)),
+            task_query(filters, list(manager.active_runs)),
             session_id=session_id,
             legacy_session=legacy_session,
             conversation_id=conversation_id,
@@ -177,7 +177,7 @@ def router(auth, db, manager):
                         Task.root_id.in_([row[0].root_id for row in rows]),
                         or_(
                             Task.status.not_in(FINISHED),
-                            Task.id.in_(list(manager.live)),
+                            Task.id.in_(list(manager.active_runs)),
                         ),
                     )
                 )
@@ -218,7 +218,7 @@ def router(auth, db, manager):
     ) -> TaskSessionPage:
         async with db.sessions() as session:
             return await task_session_page(
-                session, task_query(filters, list(manager.live)), offset
+                session, task_query(filters, list(manager.active_runs)), offset
             )
 
     async def remove_tasks(identifiers: list[str]) -> DeletedTasks:
@@ -245,7 +245,9 @@ def router(auth, db, manager):
             tree = list(
                 await session.scalars(select(Task).where(Task.root_id.in_(identifiers)))
             )
-            if any(t.status not in FINISHED or t.id in manager.live for t in tree):
+            if any(
+                t.status not in FINISHED or t.id in manager.active_runs for t in tree
+            ):
                 raise HTTPException(409, deletion_block(roots[0], set(identifiers)))
             owners = {t.id: t.owner_id for t in roots}
             if any(t.owner_id != owners[t.root_id] for t in tree):

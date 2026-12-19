@@ -15,6 +15,8 @@ export function activityLabel(activity: string) {
         accepted: "排队中",
         cancelling: "正在停止",
         running: "执行中",
+        saving: "保存结果中",
+        awaiting_capacity: "等待执行名额",
         executing: "执行中",
         waiting: "等待中",
         waiting_user: "等待你的回答",

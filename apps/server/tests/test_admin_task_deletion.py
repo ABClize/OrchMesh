@@ -87,13 +87,13 @@ async def test_terminal_task_with_attached_worker_cannot_be_removed(app):
     async with aclosing(admin):
         await promote(app, admin)
         _, root, child = await seed(app, admin)
-        app.state.manager.live[child] = object()
+        app.state.manager.active_runs.add(child)
         try:
             assert (await admin.delete(f"/api/admin/tasks/{root}")).status_code == 409
             rows = (await admin.get("/api/admin/tasks")).json()["items"]
             assert not any(row["can_delete"] for row in rows)
         finally:
-            app.state.manager.live.clear()
+            app.state.manager.active_runs.clear()
 
 
 async def test_remove_tree_preserves_history_files_and_request_identity(
