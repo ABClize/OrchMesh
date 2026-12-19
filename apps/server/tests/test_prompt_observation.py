@@ -14,17 +14,29 @@ from pydantic_ai.messages import (
     ThinkingPart,
     ToolReturnPart,
 )
+from pydantic_ai.models import ModelRequestContext
 from scenarios import configure, start, task_row
 
 from orchmesh.platform import transcript
-from orchmesh.platform.agent import InspectRequest, prepare
+from orchmesh.platform.agent import InspectRequest, Turn, prepare
+from orchmesh.platform.coordination import Claim
 from orchmesh.storage import Memory, Preference, Task
 
 
 async def test_tool_names_do_not_change_model_input_or_reveal_credentials():
     req = ModelRequest.user_text_prompt("text", instructions="instruction")
     req.metadata = {"other": "value"}
-    ctx = SimpleNamespace(messages=[req], deps=SimpleNamespace(model={}, offset=0))
+    turn = Turn(
+        token=Claim.current(task_row(uuid.uuid4(), "chat")),
+        model={},
+        instructions="instruction",
+        prompt="text",
+        catalog=[],
+        offset=0,
+        timeout=30,
+        request_limit=2,
+    )
+    ctx = SimpleNamespace(messages=[req], deps=turn)
     spec = SimpleNamespace(
         name="lookup", description=None, parameters_json_schema={}, secret="private"
     )
@@ -33,6 +45,40 @@ async def test_tool_names_do_not_change_model_input_or_reveal_credentials():
     assert await InspectRequest().before_model_request(ctx, value) is value
     assert req.metadata == {"other": "value", "orchmesh_tools": ["lookup"]}
     assert req.instructions == "instruction" and req.parts[0].content == "text"
+
+
+async def test_prompt_cut_adds_the_replay_window_and_preserves_stream_options():
+    req = ModelRequest.user_text_prompt("current")
+    messages = [
+        ModelRequest.user_text_prompt("past " * 6000),
+        ModelResponse([TextPart("previous")]),
+        req,
+    ]
+    turn = Turn(
+        token=Claim.current(task_row(uuid.uuid4(), "chat")),
+        model={"context_window": 4096},
+        instructions="",
+        prompt="current",
+        catalog=[],
+        offset=2,
+        timeout=30,
+        request_limit=2,
+        history_base=8,
+    )
+    value = ModelRequestContext(
+        model=object(),
+        model_settings=None,
+        messages=messages,
+        model_request_parameters=SimpleNamespace(declared_function_tools=[]),
+        model_id="orchmesh:unit",
+        streaming=True,
+    )
+    sent = await InspectRequest().before_model_request(
+        SimpleNamespace(messages=messages, deps=turn), value
+    )
+    assert sent.streaming and sent.model_id == value.model_id
+    assert sent.messages == [req] and len(messages) == 3
+    assert req.metadata["orchmesh_history_from"] == 10
 
 
 async def test_prompt_needs_current_request_and_excludes_private_reasoning(
