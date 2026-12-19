@@ -231,7 +231,14 @@ class Sandboxes:
             except (PlatformToolError, SQLAlchemyError, NoLongerActive):
                 raise
             except Exception as exc:
+                from boxlite import ImageError, StorageError
+
                 failure("workspace.open", exc, task_id=token.task_id)
+                if isinstance(exc, (StorageError, ImageError)):
+                    raise PlatformToolError(
+                        "SANDBOX_STORAGE",
+                        "未执行请求。请检查沙盒镜像是否完整、存储空间和访问权限。",
+                    ) from None
                 raise PlatformToolError(
                     "WORKSPACE_UNAVAILABLE",
                     "沙盒不可用，未执行请求。请检查本机镜像、权限和资源。",

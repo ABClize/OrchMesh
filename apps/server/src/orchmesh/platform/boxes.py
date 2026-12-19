@@ -10,6 +10,8 @@ from pydantic_ai.workspaces import Workspace
 from ..config import Settings
 from .tool_errors import PlatformToolError
 
+GUEST_CPUS = 1
+
 
 def process_identity(pid: int) -> dict:
     if pid <= 0:
@@ -91,7 +93,7 @@ class Boxes:
         return b.BoxOptions(
             rootfs_path=config["image"],
             working_dir="/workspace",
-            cpus=1,
+            cpus=GUEST_CPUS,
             memory_mib=config["memory"],
             disk_size_gb=4,
             network=b.NetworkSpec(
@@ -112,6 +114,8 @@ class Boxes:
         network = info.network
         if (
             info.image != "rootfs:" + config["image"]
+            or info.cpus != GUEST_CPUS
+            or info.memory_mib != config["memory"]
             or network.inbound.mode != "disabled"
             or network.published_ports
             or network.outbound.mode != ("enabled" if hosts else "disabled")
@@ -187,7 +191,12 @@ class Boxes:
                 box = await runtime.get(name)
                 await box.stop()
                 info = await runtime.get_info(name)
-            if info and info.state.status not in {"stopped", "configured"}:
+            # BoxLite retains failed starts for diagnosis. The SDK only
+            # permits non-forced removal of an inactive instance with no PID.
+            if info and (
+                info.state.status not in {"stopped", "configured", "failed"}
+                or info.state.pid is not None
+            ):
                 return None
         if before and still_running(before):
             return None
