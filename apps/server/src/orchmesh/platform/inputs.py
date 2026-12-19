@@ -1,7 +1,7 @@
 """Immutable task inputs: FastAPI uploads and existing artifact authorization."""
 
+import asyncio
 import hashlib
-import os
 import uuid
 from pathlib import Path
 from typing import Annotated
@@ -11,6 +11,7 @@ from sqlalchemy import select
 
 from ..storage import Artifact, Conversation, Task, User
 from ..workspace import MAX_FILE
+from .workfiles import install_blob, workspace_path
 
 
 def router(auth, db, settings):
@@ -61,8 +62,14 @@ def router(auth, db, settings):
         if len(data) > MAX_FILE:
             raise HTTPException(413, "Input exceeds 20 MiB")
         name = Path((file.filename or "input").replace("\\", "/")).name
-        if name in ("", ".", "..") or len(name) > 255:
-            raise HTTPException(422, "Invalid file name")
+        # Every subsequent task stages the authorized inputs. Reject names
+        # the guest or local filesystem could never open before registering one.
+        try:
+            name = workspace_path(name)
+        except ValueError:
+            raise HTTPException(
+                422, "文件名无效或超过 255 字节，请改名后上传。"
+            ) from None
         async with db.sessions.begin() as session:
             conversation = await owned(session, conversation_id, user)
             if conversation.legacy or conversation.archived:
@@ -76,12 +83,8 @@ def router(auth, db, settings):
                 raise HTTPException(409, "Upload before starting a task")
             identifier = str(uuid.uuid4())
             directory = settings.data_dir / "inputs" / identifier
-            directory.mkdir(parents=True, mode=0o700)
             path = directory / name
-            with path.open("xb") as stream:
-                stream.write(data)
-                stream.flush()
-                os.fsync(stream.fileno())
+            await asyncio.to_thread(install_blob, path, data)
             session.add(
                 Artifact(
                     id=identifier,

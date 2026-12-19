@@ -409,6 +409,25 @@ async def test_artifact_download_checks_owner_and_preserves_ranges(app, tmp_path
         ).status_code == 404
 
 
+async def test_unusable_input_names_cannot_poison_the_next_sandbox(app):
+    async with aclosing(await authenticated(app)) as client:
+        cid = (await client.post("/api/conversations")).json()["id"]
+        url = f"/api/conversations/{cid}/inputs"
+        for name in ("超" * 90 + ".txt", ".."):
+            response = await client.post(url, files={"file": (name, b"not-staged")})
+            assert response.status_code == 422, (name, response.json())
+        assert (await client.get(url)).json() == []
+        response = await client.post(
+            url, files={"file": (r"C:\fakepath\报价 单.md", b"ok")}
+        )
+        assert response.status_code == 201
+        [saved] = (await client.get(url)).json()
+        assert saved["name"] == "报价 单.md"
+        assert (
+            await client.get("/api/workspace/file", params={"path": saved["path"]})
+        ).content == b"ok"
+
+
 async def test_inputs_preserve_owner_and_readonly_boundary(app):
     one, two = await authenticated(app), await authenticated(app, "two@example.com")
     async with aclosing(one), aclosing(two):
