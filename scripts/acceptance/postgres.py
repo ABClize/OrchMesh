@@ -1,0 +1,64 @@
+"""Ephemeral PostgreSQL for executable acceptance tests. Never uses project DSNs."""
+
+import os
+import secrets
+import subprocess
+import time
+from contextlib import contextmanager
+
+import psycopg
+from psycopg.rows import dict_row
+
+
+def until(check, what, seconds=45):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if result := check():
+            return result
+        time.sleep(0.2)
+    raise TimeoutError(what)
+
+
+def docker(*args):
+    return subprocess.check_output(["docker", *args], text=True, timeout=90).strip()
+
+
+@contextmanager
+def database():
+    password = secrets.token_hex(20)
+    container = subprocess.check_output(
+        [
+            "docker",
+            "run",
+            "-d",
+            "-p",
+            "127.0.0.1::5432",
+            "-e",
+            "POSTGRES_PASSWORD",
+            "-e",
+            "POSTGRES_USER=orchmesh",
+            "postgres:16.10",
+        ],
+        env={**os.environ, "POSTGRES_PASSWORD": password},
+        text=True,
+    ).strip()
+    try:
+        yield container, password
+    finally:
+        docker("rm", "-fv", container)
+
+
+def connect(container, password):
+    endpoint = docker("port", container, "5432/tcp")
+    assert endpoint.startswith("127.0.0.1:")
+    dsn = f"postgresql://orchmesh:{password}@{endpoint}/orchmesh"
+
+    def ready():
+        try:
+            return psycopg.connect(
+                dsn, autocommit=True, row_factory=dict_row, connect_timeout=2
+            )
+        except psycopg.OperationalError:
+            return None
+
+    return dsn, until(ready, "PostgreSQL did not recover")
