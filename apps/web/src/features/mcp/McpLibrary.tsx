@@ -72,6 +72,7 @@ type Editor = {
   headers: string;
   clear: boolean;
   hasCredentials: boolean;
+  savedUrl?: string;
 };
 function form(item?: McpServer): Editor {
   return {
@@ -84,6 +85,7 @@ function form(item?: McpServer): Editor {
     headers: "",
     clear: false,
     hasCredentials: item?.has_credentials ?? false,
+    savedUrl: item?.url,
   };
 }
 export function McpLibrary() {
@@ -213,17 +215,6 @@ export function McpLibrary() {
                         : item.probe.error}
                     </p>
                   )}
-                  {item.tool_loading === "on-demand" &&
-                    item.probe?.tools.some(
-                      (tool) => tool.name === `mcp__${item.name}__load_tools`,
-                    ) && (
-                      <Alert>
-                        <AlertDescription>
-                          服务中的 load_tools
-                          与加载器同名。请改用全部加载才能调用该工具。
-                        </AlertDescription>
-                      </Alert>
-                    )}
                   <div className="flex flex-wrap gap-2">
                     <Button
                       variant="outline"
@@ -299,9 +290,7 @@ export function McpLibrary() {
                     const payload = {
                       url: editor.url,
                       transport: editor.transport,
-                      ...(editor.transport === "streamable-http"
-                        ? { tool_loading: editor.loading }
-                        : {}),
+                      tool_loading: editor.loading,
                       ...(editor.name ? { name: editor.name } : {}),
                       ...(editor.token ? { token: editor.token } : {}),
                       ...(headers ? { headers } : {}),
@@ -366,37 +355,31 @@ export function McpLibrary() {
                       <ToggleGroupItem value="sse">SSE</ToggleGroupItem>
                     </ToggleGroup>
                   </Field>
-                  {editor.transport === "streamable-http" && (
-                    <Field>
-                      <FieldTitle id="mcp-loading-label">
-                        工具加载方式
-                      </FieldTitle>
-                      <ToggleGroup
-                        type="single"
-                        variant="outline"
-                        aria-labelledby="mcp-loading-label"
-                        aria-describedby="mcp-loading-hint"
-                        disabled={busy}
-                        value={editor.loading}
-                        onValueChange={(value) => {
-                          if (value === "eager" || value === "on-demand")
-                            setEditor({ ...editor, loading: value });
-                        }}
-                      >
-                        <ToggleGroupItem value="eager">
-                          全部加载
-                        </ToggleGroupItem>
-                        <ToggleGroupItem value="on-demand">
-                          按需加载
-                        </ToggleGroupItem>
-                      </ToggleGroup>
-                      <FieldDescription id="mcp-loading-hint">
-                        {editor.loading === "on-demand"
-                          ? "先提供工具目录，使用时再加载参数。适合工具较多的服务，可能增加一次模型调用。"
-                          : "直接提供全部工具和参数，适合工具较少的服务。"}
-                      </FieldDescription>
-                    </Field>
-                  )}
+                  <Field>
+                    <FieldTitle id="mcp-loading-label">工具加载方式</FieldTitle>
+                    <ToggleGroup
+                      type="single"
+                      variant="outline"
+                      aria-labelledby="mcp-loading-label"
+                      aria-describedby="mcp-loading-hint"
+                      disabled={busy}
+                      value={editor.loading}
+                      onValueChange={(value) => {
+                        if (value === "eager" || value === "on-demand")
+                          setEditor({ ...editor, loading: value });
+                      }}
+                    >
+                      <ToggleGroupItem value="eager">全部加载</ToggleGroupItem>
+                      <ToggleGroupItem value="on-demand">
+                        按需加载
+                      </ToggleGroupItem>
+                    </ToggleGroup>
+                    <FieldDescription id="mcp-loading-hint">
+                      {editor.loading === "on-demand"
+                        ? "需要时先搜索工具，再把匹配的参数发给模型。适合工具较多的服务，可能增加一次模型调用。"
+                        : "直接提供全部工具和参数，适合工具较少的服务。"}
+                    </FieldDescription>
+                  </Field>
                   <Field>
                     <FieldLabel htmlFor="mcp-url">服务地址</FieldLabel>
                     <Input
@@ -432,7 +415,11 @@ export function McpLibrary() {
                   </Field>
                   {editor.hasCredentials && (
                     <p className="text-sm text-muted-foreground">
-                      鉴权信息已保存，留空保持原样。
+                      {editor.url.trim() !== editor.savedUrl
+                        ? "新地址不会沿用已保存的鉴权信息。需要鉴权时请重新填写。"
+                        : editor.clear
+                          ? "保存后会移除原来的鉴权信息。"
+                          : "鉴权信息已保存，留空保持原样。"}
                     </p>
                   )}
                   <Field>

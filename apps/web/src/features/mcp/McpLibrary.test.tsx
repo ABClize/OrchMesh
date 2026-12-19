@@ -27,9 +27,7 @@ test.each(["streamable-http", "sse"] as const)(
           expect(body).toEqual({
             url: "https://example.com/mcp",
             transport,
-            ...(transport === "streamable-http"
-              ? { tool_loading: "eager" }
-              : {}),
+            tool_loading: "eager",
             clear_credentials: false,
           });
           saved = true;
@@ -110,6 +108,11 @@ test("editing keeps SSE and saved credentials while malformed headers stay in th
   expect(screen.getByRole("radio", { name: "SSE" })).toBeChecked();
   expect(screen.getByLabelText("访问令牌（可选）")).toHaveValue("");
   expect(screen.getByText("鉴权信息已保存，留空保持原样。")).toBeVisible();
+  const url = screen.getByLabelText("服务地址");
+  fireEvent.change(url, { target: { value: "https://other.example/sse" } });
+  expect(screen.getByText(/新地址不会沿用/)).toBeVisible();
+  expect(screen.queryByText(/留空保持原样/)).toBeNull();
+  fireEvent.change(url, { target: { value: "https://example.com/sse" } });
   const headers = screen.getByLabelText("自定义请求头（可选，JSON）");
   fireEvent.change(headers, { target: { value: '["invalid"]' } });
   fireEvent.click(screen.getByRole("button", { name: "保存" }));
@@ -128,6 +131,7 @@ test("editing keeps SSE and saved credentials while malformed headers stay in th
     name: "existing",
     url: "https://example.com/sse",
     transport: "sse",
+    tool_loading: "eager",
     clear_credentials: false,
   });
 });
@@ -282,7 +286,8 @@ test("on-demand discovery lists real tools and HTTP mode survives editing", asyn
   fireEvent.click(screen.getByRole("button", { name: "编辑" }));
   expect(screen.getByRole("radio", { name: "按需加载" })).toBeChecked();
   fireEvent.click(screen.getByRole("radio", { name: "SSE" }));
-  expect(screen.queryByRole("radiogroup", { name: "工具加载方式" })).toBeNull();
+  expect(screen.getByRole("radio", { name: "按需加载" })).toBeChecked();
+  expect(screen.getByText(/增加一次模型调用/)).toBeVisible();
   fireEvent.click(screen.getByRole("radio", { name: "Streamable HTTP" }));
   expect(screen.getByRole("radio", { name: "按需加载" })).toBeChecked();
   fireEvent.click(screen.getByRole("radio", { name: "全部加载" }));
@@ -296,11 +301,12 @@ test("on-demand discovery lists real tools and HTTP mode survives editing", asyn
   );
 });
 
-test("on-demand mode flags a remote tool that would collide with the loader", async () => {
+test("SSE can defer namespaced load_tools without a loader collision", async () => {
   vi.mocked(platformRequest).mockResolvedValue([
     {
       ...connection,
       tool_loading: "on-demand",
+      transport: "sse",
       probe: {
         ok: true,
         tools: [
@@ -310,14 +316,17 @@ test("on-demand mode flags a remote tool that would collide with the loader", as
     },
   ]);
   library();
-  expect(await screen.findByText(/与加载器同名/)).toBeVisible();
+  expect(await screen.findByText("按需加载")).toBeVisible();
+  expect(screen.queryByText(/与加载器同名/)).toBeNull();
+  fireEvent.click(screen.getByText("查看工具"));
+  expect(screen.getByText("mcp__example-com__load_tools")).toBeVisible();
   fireEvent.click(screen.getByRole("button", { name: "编辑" }));
   fireEvent.click(screen.getByRole("button", { name: "保存" }));
   await waitFor(() =>
     expect(platformRequest).toHaveBeenCalledWith(
       "/mcp/connection",
       "PUT",
-      expect.objectContaining({ tool_loading: "on-demand" }),
+      expect.objectContaining({ transport: "sse", tool_loading: "on-demand" }),
     ),
   );
 });

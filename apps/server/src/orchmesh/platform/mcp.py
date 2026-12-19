@@ -177,13 +177,8 @@ def router(settings, auth, db):
                     else existing.get("transport", "streamable-http")
                 )
                 loading = body.tool_loading
-                if (
-                    transport == "streamable-http"
-                    and "tool_loading" not in body.model_fields_set
-                ):
+                if "tool_loading" not in body.model_fields_set:
                     loading = existing.get("toolLoading", "eager")
-                if transport == "sse" and loading != "eager":
-                    raise HTTPException(422, "SSE 连接仅支持全部加载工具")
                 headers = (
                     {}
                     if body.clear_credentials or existing.get("url") != body.url
@@ -234,18 +229,19 @@ def router(settings, auth, db):
                     )
                     session.add(item)
                 item.name = name
-                item.encrypted_config = encrypt(
-                    settings,
-                    {
-                        "serverName": name,
-                        "transport": transport,
-                        "toolLoading": loading,
-                        "url": body.url,
-                        "headers": headers,
-                        "toolCallTimeoutMs": 60000,
-                    },
-                )
-                item.last_probe = None
+                config = {
+                    "serverName": name,
+                    "transport": transport,
+                    "toolLoading": loading,
+                    "url": body.url,
+                    "headers": headers,
+                    "toolCallTimeoutMs": 60000,
+                }
+                # The ciphertext is also the revision bound to active tasks.
+                # Re-encrypting an unchanged connection would revoke those grants.
+                if config != existing:
+                    item.encrypted_config = encrypt(settings, config)
+                    item.last_probe = None
                 await session.flush()
                 return await read_server(session, settings, item)
         except IntegrityError:

@@ -92,7 +92,7 @@ def scenario(data, pg, url, effects, release, marker, *, sse=False):
             return {"content": "ready"}
         names = tool_names(body)
         remote = "mcp__journal__shipment_receipt"
-        if not seen and not sse:
+        if not seen:
             assert remote not in names and "search_tools" in names, sorted(names)
             return call("search", "search_tools", queries=["shipment_receipt"])
         if "ship" not in seen:
@@ -135,15 +135,15 @@ def scenario(data, pg, url, effects, release, marker, *, sse=False):
             dest = configure(
                 app,
                 url,
-                "eager" if sse else "on-demand",
+                "on-demand",
                 "sse" if sse else "streamable-http",
             )
             cid, tid = app.start("normal", "sample")
             assert app.wait(cid, tid)["result"] == "verified"
             assert effects == ["normal"]
             if sse:
-                assert len(model.requests) == 2
-                print("PASS SSE discovery, invocation and receipt")
+                assert len(model.requests) == 3
+                print("PASS SSE on-demand search, invocation and receipt")
                 return
             assert len(model.requests) == 3
             print(

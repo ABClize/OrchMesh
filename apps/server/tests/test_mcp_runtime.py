@@ -74,7 +74,12 @@ async def endpoint(transport):
 
 @pytest.mark.parametrize(
     "transport,loading",
-    [("streamable-http", "eager"), ("streamable-http", "on-demand"), ("sse", "eager")],
+    [
+        ("streamable-http", "eager"),
+        ("streamable-http", "on-demand"),
+        ("sse", "eager"),
+        ("sse", "on-demand"),
+    ],
 )
 async def test_published_agent_uses_only_shared_author_mcp(app, transport, loading):
     manager = configure(app)
@@ -148,6 +153,9 @@ async def test_published_agent_uses_only_shared_author_mcp(app, transport, loadi
         assert spec["name"] == "mcp__shared__get_marker"
         assert spec["deferred"] == (loading == "on-demand")
         assert "acceptance-token" not in str(spec)
+        # Saving an unchanged editor must not rotate the grant to this active task.
+        saved = await author.put(f"/api/mcp/{shared['id']}", json={"url": url})
+        assert saved.status_code == 200 and saved.json()["probe"]["ok"]
         token = await start(manager, tid)
         for _ in range(2):
             result = await invoke(manager, token, spec, {"value": "once"}, "call")
@@ -213,7 +221,7 @@ async def test_real_http_probe_authentication_and_credential_isolation(app, tran
             assert "GET" in methods and "POST" in methods
 
 
-async def test_tool_loading_is_per_connection_and_sse_is_eager(app):
+async def test_tool_loading_is_per_connection_across_both_transports(app):
     client = await authenticated(app)
     async with aclosing(client):
         body = {"url": "https://example.com/mcp"}
@@ -230,13 +238,15 @@ async def test_tool_loading_is_per_connection_and_sse_is_eager(app):
         assert "private-test" not in updated.text
         assert (
             await client.put(path, json={**demand, "transport": "sse"})
-        ).status_code == 422
+        ).status_code == 200
         assert (
             await client.put(path, json={**body, "tool_loading": "other"})
         ).status_code == 422
         sse = (await client.put(path, json={**body, "transport": "sse"})).json()
-        assert sse["tool_loading"] == "eager"
+        assert sse["tool_loading"] == "on-demand"
         assert sse["has_credentials"]
+        eager = (await client.put(path, json={**body, "tool_loading": "eager"})).json()
+        assert eager["transport"] == "sse" and eager["tool_loading"] == "eager"
 
 
 def test_names_bound_provider_length_and_external_schema_lookups_are_denied():
