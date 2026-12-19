@@ -30,6 +30,7 @@ jobs:
       - uses: astral-sh/setup-uv@v6
       - run: uv sync --directory apps/server --locked
       - run: make test-platform-recovery
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: Build local sandbox image
         run: uv run --directory apps/server --locked orchmesh build-image
       - name: Check guests on KVM-enabled workers
