@@ -159,3 +159,65 @@ async def test_failed_resume_closes_only_the_current_batch(
             assert (
                 await session.get(PendingAction, (root.task_id, current, "ask"))
             ).resolution == {"closed": "failed"}
+
+
+@pytest.mark.parametrize(
+    ("tool", "first", "repeated", "distinct"),
+    [
+        (
+            "run_command",
+            {"command": "python3 report.py", "timeout": 1},
+            {"command": "python3 report.py", "timeout": 300},
+            {"command": "python3 status.py", "timeout": 1},
+        ),
+        (
+            "write",
+            {"path": "report.txt", "content": "abc"},
+            {"path": "/workspace/report.txt", "content": "abc", "expected_hash": None},
+            {"path": "other.txt", "content": "abc"},
+        ),
+        (
+            "edit",
+            {"path": "doc/a", "old_text": "a", "new_text": "aa"},
+            {
+                "path": "./doc/a",
+                "old_text": "a",
+                "new_text": "aa",
+                "expected_hash": "v",
+            },
+            {"path": "./doc/a", "old_text": "a", "new_text": "ab"},
+        ),
+        (
+            "mcp__jobs__submit",
+            {"timeout": 1},
+            {"timeout": 1},
+            {"timeout": 300},
+        ),
+    ],
+)
+async def test_unknown_effect_is_not_retried_by_changing_local_execution_options(
+    app, tool, first, repeated, distinct
+):
+    service = configure(app)
+    async with aclosing(await authenticated(app)) as client:
+        _, _, tid = await admit(service, client)
+        token = await start(service, tid)
+        async with service.db.sessions.begin() as session:
+            task = await authorized(session, token)
+            assert await intent(session, task, "original", tool, first) is None
+            pid = await pause(
+                session,
+                token,
+                [Action("call", "review", {"operation_id": "original", "tool": tool})],
+            )
+        response = await client.post(
+            f"/api/tasks/{tid}/answers",
+            json={"pause_id": pid, "call_id": "call", "answer": {"acknowledge": True}},
+        )
+        assert response.is_success
+        async with service.db.sessions.begin() as session:
+            decision = await advance(session, service, tid, pid)
+            task = await authorized(session, decision.token)
+            retry = await intent(session, task, "changed-id", tool, repeated)
+            assert retry and retry["result"]["unknown"]
+            assert await intent(session, task, "another", tool, distinct) is None

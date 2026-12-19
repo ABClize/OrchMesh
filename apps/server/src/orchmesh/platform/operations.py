@@ -7,6 +7,7 @@ from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..storage import Operation, Task, TaskInput
+from .workfiles import workspace_path
 
 
 async def outstanding(session: AsyncSession, tid: str):
@@ -29,8 +30,22 @@ def identity(*parts) -> str:
     ).hexdigest()
 
 
+def effect_ref(tool: str, args: dict) -> str:
+    """Match local writes by effect, independent of timeouts and path spelling.
+
+    Remote schemas are opaque. A similarly named MCP parameter may change
+    the requested operation, so it stays part of that tool's identity.
+    """
+    if tool == "run_command":
+        args = {"command": args["command"]}
+    elif tool in {"write", "edit"}:
+        args = {**args, "path": workspace_path(args["path"])}
+        args.pop("expected_hash", None)
+    return identity(args)
+
+
 def check_receipt(existing: Operation, tool: str, args: dict) -> dict | None:
-    if existing.tool != tool or existing.input_ref != identity(args):
+    if existing.tool != tool or existing.input_ref != effect_ref(tool, args):
         raise ValueError("Operation identity conflict")
     return existing.receipt
 
@@ -42,7 +57,7 @@ def local_receipt(
         task_id=task.id,
         operation_id=key,
         tool=name,
-        input_ref=identity(args),
+        input_ref=effect_ref(name, args),
         writer_epoch=task.writer_epoch,
         receipt={"result": result},
     )
@@ -73,7 +88,7 @@ async def remote_conflict(session, actor, connection, name, args):
     matches = unconfirmed_tasks(actor).where(
         Operation.task_id != actor.id,
         Operation.tool == name,
-        Operation.input_ref == identity(args),
+        Operation.input_ref == effect_ref(name, args),
     )
     bindings = await session.scalars(
         select(TaskInput.execution_spec["mcps"]).where(TaskInput.task_id.in_(matches))
@@ -92,7 +107,7 @@ async def acknowledged(session, task_id: str, name: str, args: dict):
         select(Operation.receipt).where(
             Operation.task_id == task_id,
             Operation.tool == name,
-            Operation.input_ref == identity(args),
+            Operation.input_ref == effect_ref(name, args),
         )
     )
     return next((r for r in receipts if r and r.get("acknowledged")), None)
@@ -142,7 +157,7 @@ async def intent(
             operation_id=key,
             tool=name,
             writer_epoch=task.writer_epoch,
-            input_ref=identity(args),
+            input_ref=effect_ref(name, args),
         )
     )
     return None
