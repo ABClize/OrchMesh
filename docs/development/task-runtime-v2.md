@@ -82,7 +82,7 @@ docker compose exec -T db pg_restore -U orchmesh --single-transaction \
 
 只恢复可信来源的备份。[`pg_restore`](https://www.postgresql.org/docs/16/app-pgrestore.html) 还原后分别检查用户、历史和文件，再让原代码指向恢复库。没有自动降级脚本。回退会丢失备份之后的数据库写入，不能撤销已发到外部的操作。若切换后已放开流量，先核对新增数据和效果回执。
 
-**两种升级必须分开看。** DBOS 3.3.0 → 3.9.0 的实验沿用相同工作流代码和应用版本，验证已保存步骤和等待可接管。V1 → V2 更换了 Agent 和业务工作流，必须离线排空。V2 当前版本是 `orchmesh-v2.2`，队列为 `orchmesh-tasks-v2`。执行协议变化时同步调整版本，禁止强行重放不兼容的旧任务。
+**两种升级必须分开看。** DBOS 3.3.0 → 3.9.0 的实验沿用相同工作流代码和应用版本，验证已保存步骤和等待可接管。V1 → V2 更换了 Agent 和业务工作流，必须离线排空。V2 当前版本是 `orchmesh-v2.3`，队列为 `orchmesh-tasks-v2`。本次更新调整了写入和命令的去重依据，已试用 `orchmesh-v2.2` 的环境也应先排空，再切换。执行协议变化时同步调整版本，禁止强行重放不兼容的旧任务。
 
 
 ## 2026-12-20 本机验收
@@ -94,7 +94,7 @@ docker compose exec -T db pg_restore -U orchmesh --single-transaction \
 | 执行 | 检查结果 |
 | --- | --- |
 | `make check` | Python 与前端静态检查、格式和接口生成一致性通过 |
-| `make test` | 后端 298 项、前端 77 个文件 439 项通过。前端生产构建通过，仍有大分包提示。后端有一项依赖弃用警告 |
+| `make test` | 后端 304 项、前端 77 个文件 439 项通过。前端生产构建通过，仍有大分包提示。后端有一项依赖弃用警告 |
 | `make test-db-upgrade` | [V1 迁移](../../scripts/acceptance/migration.py)拒绝活跃任务并归档旧记录。[DBOS 跨版本实验](../../scripts/acceptance/dbos_upgrade.py)强停旧 Worker 并重启数据库，3.9 接回 3.3 的原等待，同一已记录操作只出现一次 |
 | `make test-platform-recovery` | 包含上一行。真实 PostgreSQL 和 DBOS 配合本地可控的模型、MCP 服务。详见下表 |
 | `make benchmark-history` | [52 次连续请求](../../scripts/acceptance/history_cost.py)产生 104 条消息，最后一次模型输入保留全部 52 个提问。检查恢复记录大小，原会话仍然完整 |
@@ -109,16 +109,23 @@ docker compose exec -T db pg_restore -U orchmesh --single-transaction \
 | [外部操作](../../scripts/acceptance/mcp_recovery.py) | HTTP 和 SSE 工具在搜索后可用。远端已执行但本地回执丢失时转人工核实，换智能体走同一连接也不能重复发起同一未决操作 |
 | [技能审核](../../scripts/acceptance/skill_review.py) | 八次并发提交只生成一个快照，八次审批仅发布一次，验证同名冲突、过期编辑、撤回及提交回滚 |
 
-**恢复时间**　仅重启数据库、监听连接尚未重新建立时提交答案，有一次从提交到任务完成用了 59.40 秒。DBOS 3.9 在启用监听时有 [60 秒兜底复查](https://github.com/dbos-inc/dbos-transact-py/blob/3.9.0/dbos/_sys_db.py#L5045-L5060)。这不是恢复时限承诺。先查询原任务，网络重试沿用原请求标识，避免重新创建工作。
+**恢复时间**　仅重启数据库、监听连接尚未重新建立时提交答案，两次本机从提交到任务完成分别用了 59.40 秒、59.43 秒。DBOS 3.9 在启用监听时有 [60 秒兜底复查](https://github.com/dbos-inc/dbos-transact-py/blob/3.9.0/dbos/_sys_db.py#L5045-L5060)。这不是恢复时限承诺。先查询原任务，网络重试沿用原请求标识，避免重新创建工作。
 
 **恢复数据量**　同一组 52 个短问题，在[改进前的版本](https://github.com/ABClize/OrchMesh/tree/f303f13)上，DBOS 表及索引、TOAST 合计 25,550,848 字节。压缩可重放输入、只回传本任务的新增消息后，复测为 4,243,456 字节，约减少 83%。统计范围为临时库中 `dbos` 模式的普通表，使用 `pg_total_relation_size`。没有计入业务表、文件、WAL 或模型费用。真实对话的内容、长度和可压缩性会改变结果。
 
 ### 本机 KVM 与还原
 
-- `make test-sandbox` 运行[真实虚拟机与进程接管](../../scripts/acceptance/sandbox_recovery.py)及[跨任务交付](../../scripts/acceptance/sandbox_delivery.py)。纯查阅 Skill 不开机。六个工具复用同一个非 root、默认离线环境，输入与技能只读。验证文本和二进制下载、分支隔离、等待释放 VM、回答后恢复文件、技能脚本修正。Worker 被杀后接回同一台可确认身份的 VM，文件只追加一次。命令中断且结果未知时进入核实。停止须确认退出。子任务只交付领取的文件，临时目录不可见。单名额下取消排队者后其他会话仍能使用该名额。
+- `make test-sandbox` 运行[真实虚拟机与进程接管](../../scripts/acceptance/sandbox_recovery.py)及[跨任务交付](../../scripts/acceptance/sandbox_delivery.py)。纯查阅 Skill 不开机。六个工具复用同一个非 root、默认离线环境，输入与技能只读。验证文本和二进制下载、分支隔离、等待释放 VM、回答后恢复文件、技能脚本修正。Worker 被杀后接回同一台可确认身份的 VM，文件只追加一次。命令中断且结果未知时进入核实。超时从 1 秒改为 8 秒后，原命令没有重发，也没有多开 VM。停止须确认退出。子任务只交付领取的文件，临时目录不可见。单名额下取消排队者后其他会话仍能使用该名额。
 - `make test-restore` 完成[离线还原](../../scripts/acceptance/restore.py)。排空后导出临时数据库和工作文件，在空库还原，不复制运行中的 VM。验证原账号、加密的 MCP 配置、历史、授权下载、相同请求去重，随后在新 VM 中接着使用原工作区。
 - `make test-sandbox-network` 需要外网。[两台虚拟机](../../scripts/acceptance/sandbox_network.py)分别只放行 PyPI 或 npm 的站点。两次允许的 HTTPS 请求都得到 200，另一个站点均被拦截。这项测试只覆盖指定目标。
 - 在干净的源码导出目录用独立 Compose 项目运行 `make setup`、`make run`，登录临时管理员账号、打开构建后的首页，在真实 VM 中运行 Python。桌面浏览器另用可控模型和真实服务检查刷新后恢复子任务提问、回答、下载字节、下一条消息读文件、停止和问题关闭。1280×720 和 390×844 视口均检查过，窄屏无横向溢出。
+
+### 虚拟机资源与启动失败
+
+- 每台虚拟机配置 1 个 vCPU 和 4 GiB 系统盘，镜像与工具占用一部分空间。本机检查了 512、768、1,024、1,536 MiB 四档。BoxLite 返回的 CPU 和内存配置都匹配，应用在创建和接回时均会核对。每台 VM 都实际触发了命令超时并通过退出检查。
+- [libkrun 的 x86 内存映射](https://github.com/boxlite-ai/libkrun/blob/e12b9b3780ffa8df9f3e1797b217d13453479167/src/arch/src/x86_64/mod.rs#L54-L107)与 [Linux 的 `MemTotal`](https://www.kernel.org/doc/html/latest/filesystems/proc.html#meminfo) 统计对象不同。512 MiB 和 1,024 MiB 两档在客体内分别看到 528,896 和 1,044,992 KiB。不要把 SDK 请求值当作宿主进程的内存占用上限。
+- 遇到 `SANDBOX_STORAGE` 时核对 OCI 索引引用的内容、目录权限、存储和临时文件空间。验收过程中有一次 `StorageError`，清理临时构建目录后复测通过，未能确认那一次的具体原因。另用缺失镜像内容的独立用例，验证只占一个名额时启动失败没有发送命令、失败记录已删除，切换为完整镜像后服务无需重启即可继续工作。
+- GitHub 的 `recovery` 作业会给不具备 KVM 或用户命名空间的执行器发出提示并跳过真机步骤。[首轮 CI](https://github.com/ABClize/OrchMesh/actions/runs/50529582849) 的恢复和构建均通过，跳过了这一步。发布前须另看本机的 `make test-sandbox test-restore` 结果。
 
 ### 真实模型与成本
 
