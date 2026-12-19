@@ -31,7 +31,6 @@ from .coordination import Claim
 from .operations import identity
 from .pauses import Action
 from .runtime import current
-from .skill_runtime import skill_runtime_guidance
 from .tool_errors import PlatformToolError, tool_error_message
 
 
@@ -112,8 +111,6 @@ async def prepare(session, task: Task, token: Claim) -> Turn:
             }
             for item in skills
         ]
-        if guidance := await skill_runtime_guidance(session, skills):
-            data["skill_guidance"] = guidance
     if "collaboration" in permissions:
         data["agents"] = await published_agent_catalog(session)
     if memory:

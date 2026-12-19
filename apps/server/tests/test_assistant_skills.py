@@ -4,9 +4,11 @@ from importlib.resources import files
 
 import pytest
 from conftest import authenticated
-from scenarios import complete, configure, staged_packages
+from scenarios import admit, complete, configure, staged_packages, start
 from sqlalchemy import select
 
+from orchmesh.platform.agent import prepare
+from orchmesh.platform.workspace_tools import invoke
 from orchmesh.storage import Skill, SkillInstallation, SkillRevision, Task, User
 
 
@@ -152,3 +154,29 @@ async def test_only_explicit_agents_keep_their_own_skill_configuration(
             async with app.state.db.sessions() as session:
                 skills = (await session.get(Task, task_id)).definition.get("skills")
                 assert bool(skills) == bool(body.get("creator"))
+
+
+async def test_builtin_runtime_notes_are_only_sent_when_reading_the_bound_skill(
+    app, default_skill
+):
+    manager = configure(app)
+    async with aclosing(await authenticated(app)) as client:
+        _, _, tid = await admit(manager, client)
+        token = await start(manager, tid)
+        async with manager.db.sessions.begin() as session:
+            turn = await prepare(session, await session.get(Task, tid), token)
+        path = "/skills/skill-creator/SKILL.md"
+        assert path in turn.instructions
+        assert "scripts.package_skill" not in turn.instructions
+        assert "skill_guidance" not in turn.instructions
+        excerpt = await invoke(
+            manager, token, "read", {"path": path, "limit": 2}, "read-skill"
+        )
+        assert "scripts.package_skill" in excerpt
+        assert "1\t---" in excerpt
+        page = await invoke(
+            manager, token, "read", {"path": path, "offset": 2, "limit": 1}, "more"
+        )
+        assert "scripts.package_skill" not in page
+        assert page.startswith("2\t")
+        assert not (manager.settings.data_dir / "boxlite").exists()

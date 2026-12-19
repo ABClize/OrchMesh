@@ -3,6 +3,7 @@
 import asyncio
 import base64
 import fnmatch
+import json
 from pathlib import PurePosixPath
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -17,6 +18,7 @@ from . import artifacts, workfiles
 from .coordination import Claim, authorized
 from .operations import acknowledged, check_receipt, intent, local_receipt, record
 from .sandboxes import check_execution
+from .skill_runtime import skill_runtime_guidance
 from .skills import bound_packages
 from .tool_errors import PlatformToolError
 
@@ -159,10 +161,18 @@ def inspect_resources(files: dict[str, str], name: str, path: str, args: dict) -
 
 async def inspect_skill(session, task, name, path, args):
     files = {}
-    for rev in await bound_packages(session, task.definition.get("skills", [])):
+    bindings = task.definition.get("skills", [])
+    for rev in await bound_packages(session, bindings):
         prefix = "/skills/" + rev.definition["name"] + "/"
         files.update({prefix + k: v for k, v in rev.files.items()})
-    return inspect_resources(files, name, path, args)
+    text = inspect_resources(files, name, path, args)
+    if name == "read" and args.get("offset", 1) == 1 and path.endswith("/SKILL.md"):
+        # Send platform-specific notes only with the first page of this exact
+        # built-in. Preserve the original bundle and its line numbering.
+        for note in await skill_runtime_guidance(session, bindings):
+            if path == note["resource_base"] + "/SKILL.md":
+                return json.dumps(note, ensure_ascii=False) + "\n\n" + text
+    return text
 
 
 async def input_tool(ws: Workspace, name: str, args: dict):
