@@ -2,6 +2,7 @@
 
 import os
 import secrets
+import socket
 import subprocess
 import time
 from contextlib import contextmanager
@@ -24,7 +25,14 @@ def docker(*args):
 
 
 @contextmanager
-def database():
+def database(*, keep_port=False):
+    port = ""
+    if keep_port:
+        # A random Docker host port is reassigned after a hard restart. Pin an
+        # unused local port for the test that leaves the API process alive.
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = str(sock.getsockname()[1])
     password = secrets.token_hex(20)
     container = subprocess.check_output(
         [
@@ -32,7 +40,7 @@ def database():
             "run",
             "-d",
             "-p",
-            "127.0.0.1::5432",
+            f"127.0.0.1:{port}:5432",
             "-e",
             "POSTGRES_PASSWORD",
             "-e",
