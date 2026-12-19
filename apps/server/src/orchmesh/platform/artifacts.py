@@ -6,10 +6,31 @@ import uuid
 from pathlib import Path
 
 from sqlalchemy import select
+from sqlalchemy.orm import aliased
 
-from ..storage import Artifact, Operation, Task
+from ..storage import Artifact, Delegation, Operation, Task
 from ..workspace import MAX_FILE
 from .workfiles import install_blob, read_guest, workspace_path
+
+
+def collected_outputs(owner, cid, callers):
+    """Only a completed, explicitly collected delivery crosses a task boundary."""
+    caller = aliased(Task)
+    return (
+        select(Task.id)
+        .join(Delegation, Delegation.target_id == Task.id)
+        .join(caller, caller.id == Delegation.caller_id)
+        .where(
+            caller.id.in_(callers),
+            caller.owner_id == owner,
+            caller.conversation_id == cid,
+            caller.root_id == Task.root_id,
+            Task.owner_id == owner,
+            Task.conversation_id == cid,
+            Task.outcome == "succeeded",
+            Delegation.collected_at.is_not(None),
+        )
+    )
 
 
 async def capture(

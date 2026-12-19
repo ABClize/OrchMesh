@@ -23,6 +23,7 @@ from ..storage import (
     TaskInput,
     User,
 )
+from .artifacts import collected_outputs
 from .capabilities import authorize_invocation, request_identity, select_capabilities
 from .catalog import freeze_definition
 from .dispatch import Dispatch
@@ -154,15 +155,16 @@ async def file_grants(session, conversation, parent, ids):
         if not ids:
             return []
         previous = [x["id"] for x in parent.inputs.execution_spec["grants"]]
-        delivered = select(Task.id).where(
-            Task.owner_id == conversation.user_id,
-            Task.root_id == parent.root_id,
-            Task.conversation_id == conversation.id,
-            Task.outcome == "succeeded",
+        delivered = collected_outputs(
+            conversation.user_id, conversation.id, [parent.id]
         )
         query = query.where(
             Artifact.id.in_(ids),
-            or_(Artifact.id.in_(previous), Artifact.task_id.in_(delivered)),
+            or_(
+                Artifact.id.in_(previous),
+                (Artifact.conversation_id == conversation.id)
+                & Artifact.task_id.in_(delivered),
+            ),
         )
     else:
         # Other branches and subagents' scratch files are never shared implicitly.
@@ -172,10 +174,15 @@ async def file_grants(session, conversation, parent, ids):
             Task.conversation_id == conversation.id,
             Task.outcome == "succeeded",
         )
+        delivered = collected_outputs(conversation.user_id, conversation.id, roots)
         query = query.where(
             or_(
                 (Artifact.conversation_id == conversation.id)
-                & ((Artifact.task_id == "input") | Artifact.task_id.in_(roots)),
+                & or_(
+                    Artifact.task_id == "input",
+                    Artifact.task_id.in_(roots),
+                    Artifact.task_id.in_(delivered),
+                ),
                 Artifact.id.in_(inherited),
             )
         )

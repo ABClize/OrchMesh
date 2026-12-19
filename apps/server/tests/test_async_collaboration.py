@@ -114,3 +114,64 @@ async def test_retry_is_explicit_and_limited_to_failed_work_of_caller(app):
             assert (
                 await session.get(Task, new["task_id"])
             ).inputs.retry_of == left.task_id
+
+
+async def test_only_callers_can_collect_or_forward_a_delivery(app):
+    import hashlib
+
+    from orchmesh.storage import Artifact
+
+    async with aclosing(await authenticated(app)) as client:
+        service, root, left, right = await series(app, client)
+        agent = (await task_result(service, root, left.task_id))["agent_id"]
+        path = service.settings.data_dir / "result.txt"
+        path.write_bytes(b"one")
+        async with service.db.sessions.begin() as session:
+            await finish(
+                session, service, left, "succeeded", {"summary": "private result"}
+            )
+            session.add(
+                Artifact(
+                    id="delivery",
+                    owner_id=root.owner,
+                    conversation_id=root.conversation_id,
+                    task_id=left.task_id,
+                    name="result.txt",
+                    path=str(path),
+                    size=3,
+                    digest=hashlib.sha256(b"one").hexdigest(),
+                )
+            )
+
+        async def forward(caller):
+            return await delegate(
+                service,
+                caller,
+                "forward",
+                agent,
+                "audit",
+                "audit",
+                input_ids=["delivery"],
+            )
+
+        # Waiting on the same root, knowing the id and having collaboration rights
+        # do not confer access. Even the author must first collect the result.
+        with pytest.raises(HTTPException):
+            await task_result(service, right, left.task_id)
+        with pytest.raises(HTTPException):
+            await forward(right)
+        with pytest.raises(HTTPException):
+            await forward(root)
+        collected = await task_result(service, root, left.task_id)
+        assert collected["artifacts"][0]["input_path"] == "/inputs/delivery/result.txt"
+        assert await task_result(service, root, left.task_id) == collected
+        saved = await forward(root)
+        # A second caller must have its own grant, even on an identical reuse.
+        with pytest.raises(HTTPException):
+            await forward(right)
+        consent = await delegate(service, right, "reuse", agent, "查价格 0", "price-0")
+        assert consent["reused"] and consent["task_id"] == left.task_id
+        assert (await task_result(service, right, left.task_id))[
+            "result"
+        ] == "private result"
+        assert (await forward(right))["task_id"] == saved["task_id"]

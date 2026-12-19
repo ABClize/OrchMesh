@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ..logging import failure
 from ..storage import Artifact, SandboxBinding, Task, now_utc
 from . import boxes, workfiles
+from .artifacts import collected_outputs
 from .coordination import Claim, NoLongerActive, authorized, locked_task
 from .operations import outstanding
 from .skills import bound_packages, safe_path, unpack
@@ -104,28 +105,51 @@ class Sandboxes:
             session.add(item)
             return item
 
-    async def prepare(self, token: Claim, binding: SandboxBinding, root: Path) -> None:
+    async def prepare(
+        self, token: Claim, binding: SandboxBinding, root: Path
+    ) -> list[str]:
+        """Add only grants the caller has collected. Never replace a running disk."""
+        first = not binding.instance_id
+        installed = set(binding.evidence.get("inputs", []))
         inputs = []
+        skills = []
         async with self.db.sessions.begin() as session:
             task = await authorized(session, token)
-            revisions = await bound_packages(session, task.definition.get("skills", []))
-            skills = [(rev.definition["name"], rev.files) for rev in revisions]
-            for grant in task.inputs.execution_spec["grants"]:
-                source = await session.get(Artifact, grant["id"])
-                if (
-                    not source
-                    or source.owner_id != task.owner_id
-                    or source.digest != grant["digest"]
-                    or source.name != grant["name"]
-                ):
-                    raise ValueError("Input no longer authorized")
+            if first:
+                revisions = await bound_packages(
+                    session, task.definition.get("skills", [])
+                )
+                skills = [(rev.definition["name"], rev.files) for rev in revisions]
+            grants = task.inputs.execution_spec["grants"] if first else []
+            fixed = {g["id"]: g for g in grants}
+            sources = collected_outputs(task.owner_id, task.conversation_id, [task.id])
+            rows = await session.scalars(
+                select(Artifact).where(
+                    Artifact.owner_id == task.owner_id,
+                    Artifact.id.not_in(installed),
+                    Artifact.id.in_(fixed.keys())
+                    | (
+                        (Artifact.conversation_id == task.conversation_id)
+                        & Artifact.task_id.in_(sources)
+                    ),
+                )
+            )
+            for source in rows:
+                grant = {"id": source.id, "name": source.name, "digest": source.digest}
+                if fixed.pop(source.id, grant) != grant:
+                    raise ValueError("Input changed")
                 inputs.append((grant, source.path))
+                installed.add(source.id)
+            if fixed:
+                raise ValueError("Input no longer authorized")
         seed = None
-        if ref := binding.checkpoint_ref:
+        if first and (ref := binding.checkpoint_ref):
             if not re.fullmatch("[0-9a-f]{64}", ref):
                 raise ValueError("Invalid checkpoint")
             seed = self.data / "checkpoints" / (ref + ".zip")
-        await asyncio.to_thread(stage, root, skills, inputs, seed, self.limit)
+        if first or inputs:
+            await asyncio.to_thread(stage, root, skills, inputs, seed, self.limit)
+        return sorted(installed)
 
     async def open(self, token: Claim):
         binding = await self.reserve(token)
@@ -134,8 +158,7 @@ class Sandboxes:
         config = binding.evidence["policy"]
         if config != boxes.policy(self.settings):
             raise ValueError("VM configuration changed")
-        if not binding.instance_id:
-            await self.prepare(token, binding, root)
+        installed = await self.prepare(token, binding, root)
         attached = await self.boxes.acquire(name, binding.instance_id, root, config)
         if not binding.instance_id and binding.checkpoint_ref:
             await workfiles.restore(attached.workspace)
@@ -146,7 +169,11 @@ class Sandboxes:
             if not row or row.creation_key != name or row.released_at:
                 raise NoLongerActive
             row.instance_id = attached.id
-            row.evidence = {**row.evidence, "process": attached.process}
+            row.evidence = {
+                **row.evidence,
+                "process": attached.process,
+                "inputs": installed,
+            }
         token.verify(task)
         return attached.workspace
 

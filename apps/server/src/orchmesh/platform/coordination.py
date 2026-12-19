@@ -8,7 +8,13 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..storage import Artifact, Delegation, Task, User, now_utc
-from .admission import Submission, check_identity, create_task, owned_conversation
+from .admission import (
+    Submission,
+    check_identity,
+    create_task,
+    file_grants,
+    owned_conversation,
+)
 from .views import file_summary
 
 
@@ -166,6 +172,9 @@ async def delegate(
             if target.id == parent.id or target.inputs.retry_of != retry_of:
                 raise HTTPException(409, "不能将当前任务或不同重做请求作为委派目标")
             check_identity(target, conv.id, request)
+            if not prior:
+                # A guessed work key cannot substitute for the caller's own grants.
+                await file_grants(session, conv, parent, request.input_ids)
         else:
             # locked_task already holds the root lock. Parallel delegates
             # cannot both admit the last slot. References consume no slots.
@@ -230,18 +239,38 @@ async def task_result(service, token: Claim, task_id: str) -> dict:
     async with service.db.sessions.begin() as session:
         actor = await authorized(session, token, collaboration=True)
         task = await session.scalar(same_tree(actor).where(Task.id == task_id))
-        if not task:
+        assignment = await session.scalar(
+            select(Delegation)
+            .where(Delegation.caller_id == actor.id, Delegation.target_id == task_id)
+            .order_by(
+                Delegation.collected_at.is_(None),
+                Delegation.turn_id,
+                Delegation.call_id,
+            )
+            .limit(1)
+        )
+        if not task or not assignment:
             raise HTTPException(404, "Task not found")
         data = status(task)
         if task.outcome:
             data["result"] = (task.resolution or {}).get("summary")
             data["error"] = task.error
+            data["artifacts"] = []
+        if task.outcome == "succeeded":
+            if not assignment.collected_at:
+                assignment.collected_at = now_utc()
             files = await session.scalars(
-                select(Artifact).where(
+                select(Artifact)
+                .where(
                     Artifact.task_id == task.id,
                     Artifact.owner_id == actor.owner_id,
                     Artifact.conversation_id == actor.conversation_id,
                 )
+                .order_by(Artifact.id)
             )
-            data["artifacts"] = [file_summary(row) for row in files]
+            for row in files:
+                info = file_summary(row)
+                if "execution" in actor.definition.get("tools", []):
+                    info["input_path"] = f"/inputs/{row.id}/{row.name}"
+                data["artifacts"].append(info)
         return data

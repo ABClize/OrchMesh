@@ -394,6 +394,7 @@ class Delegation(Base):
     call_id: Mapped[str] = mapped_column(String(256), primary_key=True)
     target_id: Mapped[str] = mapped_column(String(64), index=True)
     reused: Mapped[bool]
+    collected_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     __table_args__ = (
         CheckConstraint("caller_id <> target_id", name="delegation_not_self"),
     )

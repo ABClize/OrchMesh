@@ -4,6 +4,7 @@ from fastapi import HTTPException
 from sqlalchemy import or_, select
 
 from ..storage import Artifact, Conversation, Task
+from .artifacts import collected_outputs
 from .transcript import display
 
 
@@ -33,6 +34,8 @@ async def freeze_fork(settings, session, source: Conversation, task_id: str | No
     owned = Artifact.conversation_id == source.id
     files = or_(
         owned & Artifact.task_id.in_(allowed),
+        owned
+        & Artifact.task_id.in_(collected_outputs(source.user_id, source.id, allowed)),
         Artifact.id.in_(inherited.get("input_ids", [])),
         Artifact.id.in_([g["id"] for g in grants]),
     )

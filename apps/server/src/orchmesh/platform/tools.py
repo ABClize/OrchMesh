@@ -136,16 +136,16 @@ def definitions(
             "name": "list_agent_tasks",
             "description": (
                 "List this collaboration's task_id values and statuses; "
-                "use these IDs for waits or result reads."
+                "use any listed ID for a wait. Results require your own delegation."
             ),
             "parameters": {},
         },
         {
             "name": "get_task_result",
             "description": (
-                "Read final output explicitly after checking task status. "
-                "An active task returns only status; use wait_for_tasks before reading "
-                "again. Settled tasks return available final output, not history."
+                "Collect your own delegated or reused task's final result and files. "
+                "Active tasks return status only. Use wait_for_tasks first. "
+                "Read delivered files at input_path or pass their IDs in input_ids."
             ),
             "parameters": {"task_id": {"type": "string", "required": True}},
         },
@@ -446,7 +446,8 @@ async def invoke(service, token: Claim, name: str, args: dict, key: str):
             if exc.status_code != 404:
                 raise
             raise PlatformToolError(
-                "TASK_UNAVAILABLE", "请用 list_agent_tasks 获取本次协作的任务编号。"
+                "TASK_UNAVAILABLE",
+                "请用 list_agent_tasks 核对编号。仅可领取自己委派或已复用任务的结果。",
             ) from None
     if name == "list_agent_tasks":
         return {"tasks": await task_statuses(service, token)}

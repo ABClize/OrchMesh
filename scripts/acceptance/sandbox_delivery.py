@@ -1,0 +1,138 @@
+"""Verify explicit collection into a live VM, later tasks and historical forks."""
+
+import json
+import secrets
+import shlex
+import tempfile
+from pathlib import Path
+
+from harness import api, call, model_server
+from postgres import connect, database
+from sandbox_recovery import guest
+
+from orchmesh.config import Settings
+from orchmesh.platform.boxes import image_path
+
+
+class Delivery:
+    agent = None
+    path = None
+
+    def __call__(self, user, seen, body):
+        if "TRIAL" in user:
+            return {"content": "READY"}
+        if "FOLLOW" in user:
+            if "read-again" not in seen:
+                return call("read-again", "read", path=self.path)
+            assert "subtotal=29" in seen["read-again"], seen["read-again"]
+            return {"content": "preserved"}
+        if "CALCULATE" in user:
+            if "produce" not in seen:
+                return call(
+                    "produce",
+                    "run_command",
+                    command="echo ok > private.txt && echo subtotal=29 > subtotal.txt",
+                )
+            if "publish" not in seen:
+                return call("publish", "present", files=[{"path": "subtotal.txt"}])
+            assert "@artifacts/" in seen["publish"]
+            return {"content": "Subtotal available"}
+        if "SUMMARY" in user:
+            if "delegate" not in seen:
+                return call(
+                    "delegate",
+                    "start_agent_task",
+                    agent_id=self.agent,
+                    task="CALCULATE",
+                    work_key="numbers",
+                )
+            child = json.loads(seen["delegate"])["task_id"]
+            if "wait" not in seen:
+                return call("wait", "wait_for_tasks", task_ids=[child])
+            assert "succeeded" in seen["wait"]
+            if "prepare" not in seen:
+                return call(
+                    "prepare",
+                    "run_command",
+                    command=(
+                        'test -z "$(ls -A /inputs)" && test ! -e private.txt && '
+                        "echo header > report.txt && echo before-collection"
+                    ),
+                )
+            assert "before-collection" in seen["prepare"]
+            if "collect" not in seen:
+                return call("collect", "get_task_result", task_id=child)
+            (file,) = json.loads(seen["collect"])["artifacts"]
+            self.path = file["input_path"]
+            assert self.path == f"/inputs/{file['id']}/subtotal.txt"
+            if "check" not in seen:
+                return call("check", "read", path=self.path)
+            assert "subtotal=29" in seen["check"], seen["check"]
+            if "combine" not in seen:
+                command = (
+                    "set -eu\n"
+                    "test ! -e private.txt\n"
+                    'test -z "$(find -L /inputs -name private.txt)"\n'
+                    f"(echo x > {shlex.quote(self.path)}) 2>/dev/null && exit 12\n"
+                    f"cat {shlex.quote(self.path)} >> report.txt\n"
+                    "cat report.txt"
+                )
+                return call("combine", "run_command", command=command)
+            assert "header" in seen["combine"] and "subtotal=29" in seen["combine"]
+            if "report" not in seen:
+                return call("report", "present", files=[{"path": "report.txt"}])
+            return {"content": "combined"}
+        raise AssertionError("Unknown scenario")
+
+
+def check(app, db, model):
+    agent = app(
+        "agents",
+        name="Accounting",
+        description="Deliver subtotal",
+        instructions="Calculate a subtotal.",
+        tools=["execution"],
+    )["id"]
+    model.scenario.agent = agent
+    trial = app.start("TRIAL", "trial", agent_id="draft:" + agent)
+    app.wait(*trial)
+    app(f"agents/{agent}/publish", confirm=True)
+    cid, root = app.start("SUMMARY", "summary")
+    result = app.wait(cid, root, seconds=120)
+    assert result["result"] == "combined"
+    (file,) = result["artifacts"]
+    response = app.client.get("workspace/file", params={"path": file["path"]})
+    assert response.content == b"header\nsubtotal=29\n"
+    (child,) = [t for t in app.tasks(cid) if t["parent_id"] == root]
+    assert guest(db, root)["instance_id"] != guest(db, child["id"])["instance_id"]
+    print(
+        "PASS one isolated guest per task, explicit read-only delivery to a live guest",
+        flush=True,
+    )
+    fork = app(f"conversations/{cid}/fork", source_task_id=root)["id"]
+    for branch in (cid, fork):
+        _, tid = app.start("FOLLOW", "follow-" + branch, branch)
+        assert app.wait(branch, tid)["result"] == "preserved"
+        guest(db, tid)
+    print("PASS only collected files follow the parent into the next task and fork")
+
+
+if __name__ == "__main__":
+    image = image_path(Settings())
+    with (
+        database() as pg,
+        tempfile.TemporaryDirectory() as folder,
+        model_server(Delivery()) as model,
+    ):
+        dsn, db = connect(*pg)
+        env = {
+            "ORCHMESH_SANDBOX_IMAGE_DIR": str(image),
+            "ORCHMESH_SANDBOX_DEPENDENCY_HOSTS": "[]",
+        }
+        with (
+            db,
+            api(
+                Path(folder), model, secrets.token_urlsafe(20), dsn, overrides=env
+            ) as app,
+        ):
+            check(app, db, model)

@@ -63,6 +63,7 @@ test-platform-recovery: test-db-upgrade
 test-sandbox:
 	uv run --directory apps/server --locked python ../../scripts/check-sandbox-skills.py
 	$(ACCEPT)/sandbox_recovery.py
+	$(ACCEPT)/sandbox_delivery.py
 
 test-sandbox-network:
 	$(ACCEPT)/sandbox_network.py
