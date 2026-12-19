@@ -2,6 +2,7 @@
 
 import hashlib
 import secrets
+import shutil
 import tempfile
 import threading
 import time
@@ -42,6 +43,12 @@ class Scenario:
                 return call("skill", "read", path="/skills/skill-creator/SKILL.md")
             assert "skill-creator" in seen["skill"], seen["skill"][:150]
             return {"content": "no guest"}
+        if "broken-image" in user:
+            if "missing-image" not in seen:
+                return call("missing-image", "run_command", command="echo NOT_EXECUTED")
+            result = seen["missing-image"]
+            assert "SANDBOX_STORAGE" in result and "NOT_EXECUTED" not in result, result
+            return {"content": "image unavailable"}
         if "skill-save" in user:
             if "missing" not in seen:
                 return call("missing", "write", path="demo/SKILL.md", content="invalid")
@@ -84,6 +91,15 @@ class Scenario:
                 print("FAIL recover", seen, flush=True)
                 return {"content": "lost"}
             return {"content": "reattached"}
+        if "command-timeout" in user:
+            command = "echo partial > incomplete; sleep 5; echo done >> incomplete"
+            if "slow" not in seen:
+                return call("slow", "run_command", command=command, timeout=1)
+            assert "unknown" in seen["slow"], seen
+            if "longer" not in seen:
+                return call("longer", "run_command", command=command, timeout=8)
+            assert "unknown" in seen["longer"], seen
+            return {"content": "not repeated"}
         if "uncertain" in user or "cancel-vm" in user:
             if "long" in seen:
                 assert "unknown" in seen["long"], seen
@@ -151,7 +167,9 @@ class Scenario:
             "(echo altered > /skills/skill-creator/SKILL.md) 2>/dev/null && exit 11\n"
             f"grep -q input=42 {self.source}\n"
             "node -e \"console.log('node-ok')\"\n"
-            "python3 -c 'import socket;s=socket.socket();s.settimeout(2);"
+            "python3 -c 'import os,socket;s=socket.socket();s.settimeout(2);"
+            'v=os.statvfs("/workspace");assert 0<v.f_blocks*v.f_frsize<=4*1024**3;'
+            "assert len(os.sched_getaffinity(0))==1;"
             'assert s.connect_ex(("1.1.1.1",443))!=0;'
             'open("test.bin","wb").write(bytes(range(256))*4000);'
             'print("offline-ok")\'\n'
@@ -225,8 +243,17 @@ def main(data, pg, image):
     dsn, db = connect(*pg)
     scenario = Scenario()
     admin = secrets.token_urlsafe(20)
+    # Simulate an incomplete OCI export. Restore the good image only once
+    # the failed reservation has been retired, without restarting the service.
+    incomplete = data / "incomplete"
+    incomplete.mkdir()
+    for part in ("index.json", "oci-layout"):
+        shutil.copyfile(image / part, incomplete / part)
+    current = data / "current"
+    current.symlink_to(incomplete, target_is_directory=True)
     env = {
-        "ORCHMESH_SANDBOX_IMAGE_DIR": str(image),
+        "ORCHMESH_SANDBOX_IMAGE_DIR": str(current),
+        "ORCHMESH_MAX_ACTIVE_SANDBOXES": "1",
         "ORCHMESH_SANDBOX_DEPENDENCY_HOSTS": "[]",
     }
     with db, model_server(scenario) as model:
@@ -236,6 +263,18 @@ def main(data, pg, image):
             assert not db.execute("SELECT * FROM sandbox_binding").fetchall()
             assert not (data / "boxlite").exists()
             print("PASS bound Skill read without KVM", flush=True)
+            cid, tid = app.start("broken-image", "bad-storage")
+            assert app.wait(cid, tid, seconds=30)["result"] == "image unavailable"
+            binding = db.execute(
+                "SELECT * FROM sandbox_binding WHERE task_id=%s", (tid,)
+            ).fetchone()
+            assert binding["released_at"] and binding["evidence"]["stop"]["removed"]
+            assert not db.execute(
+                "SELECT 1 FROM task_operation WHERE task_id=%s", (tid,)
+            ).fetchone()
+            current.unlink()
+            current.symlink_to(image, target_is_directory=True)
+            print("PASS incomplete image retired, no command sent", flush=True)
             cid = app("conversations")["id"]
             upload = app.client.post(
                 f"conversations/{cid}/inputs", files={"file": ("input.txt", SOURCE)}
@@ -295,6 +334,25 @@ def main(data, pg, image):
             assert app.get("skill-authoring/drafts/" + drafts[0]["id"])["files"]
             guest(db, tid)
             print("PASS Skill script validation, error repair and private draft")
+            cid, tid = app.start("command-timeout", "timeout")
+            pending = app.wait(cid, tid, "waiting", seconds=35)
+            assert pending["reasons"] == ["review"]
+            assert not guest(db, tid)["checkpoint_ref"]
+            q = pending["questions"][0]
+            app(
+                f"tasks/{tid}/answers",
+                pause_id=q["pauseId"],
+                call_id=q["callId"],
+                answer={"acknowledge": True},
+            )
+            assert app.wait(cid, tid)["result"] == "not repeated"
+            assert model.actions.count("longer") == 1
+            guest(db, tid, count=1)
+            operations = db.execute(
+                "SELECT receipt FROM task_operation WHERE task_id=%s", (tid,)
+            ).fetchall()
+            assert len(operations) == 1 and operations[0]["receipt"]["acknowledged"]
+            print("PASS command timeout, VM removed, longer timeout cannot retry")
             cid, tid = app.start("recover-disk", "worker")
             assert scenario.committed.wait(30)
             prev = db.execute(
