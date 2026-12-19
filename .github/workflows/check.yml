@@ -37,7 +37,7 @@ jobs:
         shell: bash
         run: |
           if [[ -r /dev/kvm && -w /dev/kvm ]] && bwrap --ro-bind / / true; then
-            make test-sandbox
+            make test-sandbox test-restore
           else
-            echo '::notice::KVM or user namespaces unavailable. Run make test-sandbox before release.'
+            echo '::notice::KVM or user namespaces unavailable. Run make test-sandbox test-restore before release.'
           fi

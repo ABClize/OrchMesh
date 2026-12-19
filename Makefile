@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := help
-.PHONY: help setup dev run check test test-db-upgrade test-sandbox test-sandbox-network test-platform-recovery benchmark-history benchmark-mcp test-live-collaboration
+.PHONY: help setup dev run check test test-db-upgrade test-sandbox test-restore test-sandbox-network test-platform-recovery benchmark-history benchmark-mcp test-live-collaboration
 
 help:
 	@printf '%s\n' \
@@ -9,6 +9,7 @@ help:
 	  'make check  Lint 与类型检查' \
 	  'make test-db-upgrade  用临时 PostgreSQL 验证数据库迁移和跨版本 DBOS 接管' \
 	  'make test-sandbox-network  在两台临时虚机中交替放行 PyPI 和 npm 的 HTTPS 请求' \
+	  'make test-restore  还原临时数据库和文件，在新虚拟机里继续同一对话' \
 	  'make test-sandbox  在本机 Linux/KVM 中验证沙盒、工作区和退出证明' \
 	  'make test-platform-recovery  临时 PostgreSQL、DBOS 与跨版本故障接管（需 Docker）' \
 	  'make test-live-collaboration  真实模型委派与重启、KVM 文件交付（产生模型用量）' \
@@ -66,6 +67,9 @@ test-sandbox:
 	uv run --directory apps/server --locked python ../../scripts/check-sandbox-skills.py
 	$(ACCEPT)/sandbox_recovery.py
 	$(ACCEPT)/sandbox_delivery.py
+
+test-restore:
+	$(ACCEPT)/restore.py
 
 test-sandbox-network:
 	$(ACCEPT)/sandbox_network.py
