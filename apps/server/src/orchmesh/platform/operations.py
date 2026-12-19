@@ -3,10 +3,10 @@
 import hashlib
 import json
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..storage import Operation, Task
+from ..storage import Operation, Task, TaskInput
 
 
 async def outstanding(session: AsyncSession, tid: str):
@@ -48,6 +48,43 @@ def local_receipt(
     )
 
 
+def unconfirmed_tasks(actor: Task):
+    """Find missing receipts, including those acknowledged as permanently unknown."""
+    return (
+        select(Operation.task_id)
+        .join(Task, Operation.task_id == Task.id)
+        .where(
+            Task.owner_id == actor.owner_id,
+            Task.root_id == actor.root_id,
+            Task.conversation_id == actor.conversation_id,
+            or_(
+                Operation.receipt.is_(None),
+                Operation.receipt["acknowledged"].as_boolean().is_(True),
+            ),
+        )
+    )
+
+
+async def remote_conflict(session, actor, connection, name, args):
+    """Compare grants by connection identity, never by a user-chosen display name."""
+    server_id = next(
+        m["id"] for m in actor.inputs.execution_spec["mcps"] if m["name"] == connection
+    )
+    matches = unconfirmed_tasks(actor).where(
+        Operation.task_id != actor.id,
+        Operation.tool == name,
+        Operation.input_ref == identity(args),
+    )
+    bindings = await session.scalars(
+        select(TaskInput.execution_spec["mcps"]).where(TaskInput.task_id.in_(matches))
+    )
+    return any(
+        m["id"] == server_id and m["name"] == connection
+        for group in bindings
+        for m in group or []
+    )
+
+
 async def acknowledged(session, task_id: str, name: str, args: dict):
     """A fresh model call ID cannot bypass an acknowledged unknown outcome."""
 
@@ -61,7 +98,15 @@ async def acknowledged(session, task_id: str, name: str, args: dict):
     return next((r for r in receipts if r and r.get("acknowledged")), None)
 
 
-async def intent(session, task: Task, key: str, name: str, args: dict):
+async def intent(
+    session,
+    task: Task,
+    key: str,
+    name: str,
+    args: dict,
+    *,
+    connection: str | None = None,
+):
     """Return a recorded result, or reserve the only outstanding write for dispatch."""
     from pydantic_ai import CallDeferred
 
@@ -84,6 +129,13 @@ async def intent(session, task: Task, key: str, name: str, args: dict):
         }
     if receipt := await acknowledged(session, task.id, name, args):
         return receipt
+    if connection and await remote_conflict(session, task, connection, name, args):
+        return {
+            "result": {
+                "error": "UNCONFIRMED_OPERATION",
+                "message": "相同操作尚无确定回执。本次未执行，请核实，不得重发。",
+            }
+        }
     session.add(
         Operation(
             task_id=task.id,

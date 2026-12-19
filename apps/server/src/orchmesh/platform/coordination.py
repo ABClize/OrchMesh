@@ -7,7 +7,7 @@ from fastapi import HTTPException
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..storage import Artifact, Delegation, Task, User, now_utc
+from ..storage import Artifact, Delegation, Task, TaskInput, User, now_utc
 from .admission import (
     Submission,
     check_identity,
@@ -15,6 +15,7 @@ from .admission import (
     file_grants,
     owned_conversation,
 )
+from .operations import unconfirmed_tasks
 from .views import file_summary
 
 
@@ -200,6 +201,18 @@ async def delegate(
                     "cancelled",
                 ):
                     raise HTTPException(409, "只能重做自己委派且未成功的已结束工作")
+            unresolved = await session.execute(
+                select(TaskInput.task_id, TaskInput.request_body).where(
+                    TaskInput.task_id.in_(unconfirmed_tasks(parent))
+                )
+            )
+            for tid, previous in unresolved:
+                if tid == retry_of or (
+                    previous.get("agent_id") == request.agent_id
+                    and previous["prompt"].strip() == request.prompt.strip()
+                    and previous.get("input_ids", []) == request.input_ids
+                ):
+                    raise HTTPException(409, "上次委派有操作未能核实，不能自动重做。")
             target = await create_task(
                 session,
                 service.settings,

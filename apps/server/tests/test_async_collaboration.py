@@ -175,3 +175,64 @@ async def test_only_callers_can_collect_or_forward_a_delivery(app):
             "result"
         ] == "private result"
         assert (await forward(right))["task_id"] == saved["task_id"]
+
+
+@pytest.mark.parametrize("acknowledged", [True, False])
+async def test_a_new_assignment_cannot_silently_retry_an_unknown_result(
+    app, acknowledged
+):
+    from orchmesh.platform.operations import intent
+    from orchmesh.storage import Operation
+
+    async with aclosing(await authenticated(app)) as client:
+        service, root, child = await series(app, client, 1)
+        async with service.db.sessions.begin() as session:
+            task = await session.get(Task, child.task_id)
+            agent = task.agent_id
+            await intent(session, task, "ticket", "mcp__package__send", {"id": 21})
+            if acknowledged:
+                await session.flush()
+                op = await session.get(Operation, (task.id, "ticket"))
+                op.receipt = {"acknowledged": True, "result": {"unknown": True}}
+            await finish(session, service, child, "failed", {"error": "disconnected"})
+        for text, retry in (("查价格 0", None), ("Retry the job", child.task_id)):
+            with pytest.raises(HTTPException) as exc:
+                await delegate(
+                    service, root, "again", agent, text, "new", retry_of=retry
+                )
+            assert exc.value.status_code == 409
+            assert "核实" in exc.value.detail
+        # Reviewing other work is still legitimate.
+        assert await delegate(
+            service, root, "independent", agent, "核对其他凭证", "check"
+        )
+
+
+async def test_remote_guard_is_scoped_to_the_same_connection_and_arguments(app):
+    from orchmesh.platform.operations import intent, record
+
+    async with aclosing(await authenticated(app)) as client:
+        service, _, left, right = await series(app, client)
+        tool, args = "mcp__journal__post", {"order": "42"}
+
+        async def submit(token, grant, key, data):
+            async with service.db.sessions.begin() as session:
+                actor = await session.get(Task, token.task_id)
+                actor.inputs.execution_spec = {
+                    **actor.inputs.execution_spec,
+                    "mcps": [{"id": grant, "name": "journal"}],
+                }
+                return await intent(
+                    session, actor, key, tool, data, connection="journal"
+                )
+
+        assert await submit(left, "first", "original", args) is None
+        denied = await submit(right, "first", "copy", args)
+        assert denied["result"]["error"] == "UNCONFIRMED_OPERATION"
+        assert await submit(right, "second", "other", args) is None
+        await record(service, right, "other", tool, args, {"done": True})
+        other = {"order": "43"}
+        assert await submit(right, "first", "independent", other) is None
+        await record(service, right, "independent", tool, other, {"done": True})
+        await record(service, left, "original", tool, args, {"done": True})
+        assert await submit(right, "first", "later", args) is None

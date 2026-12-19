@@ -85,7 +85,11 @@ def configure(app, url, mode, transport="streamable-http", name="journal"):
 
 
 def scenario(data, pg, url, effects, release, marker, *, sse=False):
+    agent = None
+
     def respond(user, seen, body):
+        if user == "trial":
+            return {"content": "ready"}
         names = tool_names(body)
         remote = "mcp__journal__shipment_receipt"
         if not seen and not sse:
@@ -93,10 +97,33 @@ def scenario(data, pg, url, effects, release, marker, *, sse=False):
             return call("search", "search_tools", queries=["shipment_receipt"])
         if "ship" not in seen:
             assert remote in names, sorted(names)
-            return call("ship", remote, order=user)
+            return call("ship", remote, order="hold" if user == "repeat" else user)
+        if user == "repeat":
+            return {
+                "content": "blocked"
+                if "UNCONFIRMED_OPERATION" in seen["ship"]
+                else "resent"
+            }
         if user == "hold":
             assert "unknown" in seen["ship"]
-            return {"content": "unconfirmed"}
+            if "other-agent" not in seen:
+                return call(
+                    "other-agent",
+                    "start_agent_task",
+                    agent_id=agent,
+                    task="repeat",
+                    work_key="duplicate",
+                )
+            child = json.loads(seen["other-agent"])["task_id"]
+            if "wait" not in seen:
+                return call("wait", "wait_for_tasks", task_ids=[child])
+            if "result" not in seen:
+                return call("result", "get_task_result", task_id=child)
+            return {
+                "content": "unconfirmed"
+                if "blocked" in seen["result"]
+                else "duplicated"
+            }
         assert marker in seen["ship"]
         return {"content": "verified"}
 
@@ -105,7 +132,7 @@ def scenario(data, pg, url, effects, release, marker, *, sse=False):
     admin = secrets.token_urlsafe(20)
     with conn, model_server(respond) as model:
         with api(data, model, admin, dsn, overrides=env) as app:
-            configure(
+            dest = configure(
                 app,
                 url,
                 "eager" if sse else "on-demand",
@@ -123,6 +150,16 @@ def scenario(data, pg, url, effects, release, marker, *, sse=False):
                 "PASS hidden first turn, revealed by search, verified remote receipt",
                 flush=True,
             )
+            agent = app(
+                "agents",
+                name="Another agent",
+                instructions="Shared connection",
+                tools=[],
+                mcps=[{"id": dest}],
+            )["id"]
+            trial = app.start("trial", "trial", agent_id="draft:" + agent)
+            assert app.wait(*trial)["result"] == "ready"
+            app(f"agents/{agent}/publish", confirm=True)
             cid, tid = app.start("hold", "confirm")
             until(lambda: effects == ["normal", "hold"], "unconfirmed dispatch")
         release.set()
@@ -141,7 +178,7 @@ def scenario(data, pg, url, effects, release, marker, *, sse=False):
             assert not conn.execute(
                 "SELECT 1 FROM task_operation WHERE receipt IS NULL"
             ).fetchall()
-            print("PASS single dispatch, unknown held until acknowledgement")
+            print("PASS single dispatch, review and blocked cross-agent duplicate")
 
 
 if __name__ == "__main__":

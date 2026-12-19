@@ -149,7 +149,9 @@ async def invoke(service, token, spec, args, key):
             servers[0]["serverName"], spec["remote"]
         ):
             raise PlatformToolError("MCP_REVOKED", "连接不再授权。")
-        existing = await intent(session, task, key, name, args)
+        existing = await intent(
+            session, task, key, name, args, connection=spec["connection"]
+        )
         if existing is not None:
             return existing["result"]
     # A protocol error with a response is different from losing that response.
