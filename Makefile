@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := help
-.PHONY: help setup dev run check test test-db-upgrade test-sandbox test-sandbox-network test-platform-recovery benchmark-mcp
+.PHONY: help setup dev run check test test-db-upgrade test-sandbox test-sandbox-network test-platform-recovery benchmark-mcp test-live-collaboration
 
 help:
 	@printf '%s\n' \
@@ -11,6 +11,7 @@ help:
 	  'make test-sandbox-network  在两台临时虚机中交替放行 PyPI 和 npm 的 HTTPS 请求' \
 	  'make test-sandbox  在本机 Linux/KVM 中验证沙盒、工作区和退出证明' \
 	  'make test-platform-recovery  临时 PostgreSQL、DBOS 与跨版本故障接管（需 Docker）' \
+	  'make test-live-collaboration  真实模型委派与重启、KVM 文件交付（产生模型用量）' \
 	  'make benchmark-mcp  使用真实模型对照 MCP 加载方式（产生模型用量）' \
 	  'make test   构建并运行确定性测试（真实模型验收另见文档）' \
 	  '端口、初始账号和模型配置统一编辑根目录 .env。'
@@ -68,3 +69,6 @@ test-sandbox-network:
 benchmark-mcp:
 	$(ACCEPT)/live_model.py --live
 	$(ACCEPT)/live_model.py --live --large
+
+test-live-collaboration:
+	$(ACCEPT)/live_collaboration.py --live
