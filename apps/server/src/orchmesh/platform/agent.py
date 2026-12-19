@@ -21,7 +21,7 @@ from sqlalchemy import select
 
 from ..models import resolve_provider
 from ..storage import Conversation, Memory, Preference, Task
-from . import tools, transcript
+from . import remote_tools, tools, transcript
 from .authoring import agent_author
 from .catalog import published_agent_catalog
 from .coordination import Claim
@@ -146,6 +146,8 @@ def tool(spec: dict) -> Tool:
                 "message": "请根据工具参数定义修正输入。",
             }
         try:
+            if spec.get("connection"):
+                return await remote_tools.invoke(current(), token, spec, args, key)
             return await tools.invoke(current(), token, name, args, key)
         except PlatformToolError as exc:
             return {"error": exc.code, "message": tool_error_message(exc)}

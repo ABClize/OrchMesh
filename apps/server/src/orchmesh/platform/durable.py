@@ -10,7 +10,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from ..logging import failure
 from ..models import http_client
-from . import agent, history, lifecycle
+from . import agent, history, lifecycle, remote_tools
 from .coordination import Claim, NoLongerActive, authorized, claim, locked_task
 from .dispatch import QUEUE, VERSION
 from .pauses import pause
@@ -50,7 +50,16 @@ async def read_turn(token: Claim, resuming: bool):
                 for i, e in enumerate(entries or [])
                 if e.id == task.inputs.start_after_entry
             )
-        return replace(turn, offset=size), conversation
+        connections = await remote_tools.profiles(session, current().settings, task)
+    catalog, failed = await remote_tools.discover(connections)
+    if failed:
+        turn = replace(
+            turn,
+            instructions=turn.instructions
+            + "\n当前无法读取以下 MCP 连接的工具，不能声称已执行。"
+            + "、".join(failed),
+        )
+    return replace(turn, offset=size, catalog=turn.catalog + catalog), conversation
 
 
 async def publish_turn(token: Claim, conversation, output, state: dict) -> str | None:

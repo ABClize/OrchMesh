@@ -1,12 +1,9 @@
-"""Private remote MCP catalog; DSH owns protocol and execution."""
+"""Owner-scoped MCP configuration and read-only connection tests."""
 
-import asyncio
 import base64
 import hashlib
 import json
-import os
 import re
-import signal
 import uuid
 from typing import Annotated, Literal
 from urllib.parse import urlsplit
@@ -17,7 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
-from ..storage import AgentDefinition, AgentVersion, McpServer, User
+from ..storage import McpServer, User
 
 
 class McpBinding(BaseModel):
@@ -98,29 +95,17 @@ async def read_server(session, settings, item):
 
 
 async def probe_connection(settings, config):
-    process = await asyncio.create_subprocess_exec(
-        "node",
-        str(settings.runtime_dir / "mcp-probe.mjs"),
-        stdin=asyncio.subprocess.PIPE,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-        start_new_session=True,
-        env={**os.environ, "DISABLE_TELEMETRY": "1", "DO_NOT_TRACK": "1"},
-    )
+    from .remote_tools import list_tools
+
     try:
-        output, _ = await asyncio.wait_for(
-            process.communicate(json.dumps(config).encode()), 30
-        )
-    except BaseException:
-        try:
-            os.killpg(process.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-        await process.wait()
-        raise
-    if process.returncode:
-        raise ValueError("MCP 连接失败，请检查地址和鉴权设置")
-    return json.loads(output)
+        return {
+            "tools": [
+                {"name": t["name"], "description": t["description"]}
+                for t in await list_tools(config)
+            ]
+        }
+    except Exception:
+        raise ValueError("MCP 连接失败，请检查地址和鉴权设置") from None
 
 
 async def agent_mcp_choices(session, owner):
@@ -164,45 +149,6 @@ async def freeze_agent_mcps(session, owner, bindings):
     ]
 
 
-async def task_mcps(session, settings, owner, bindings=None):
-    if bindings is not None:
-        rows = await bound_servers(session, owner, bindings)
-        return [
-            {**decrypt(settings, item), "serverName": binding.get("name", item.name)}
-            for item, binding in zip(rows, bindings, strict=True)
-        ]
-    rows = await session.scalars(
-        select(McpServer)
-        .where(
-            McpServer.owner_id == owner,
-            McpServer.enabled.is_(True),
-        )
-        .order_by(McpServer.name)
-    )
-    return [decrypt(settings, item) for item in rows]
-
-
-async def agent_task_mcps(session, settings, task):
-    if not task.agent_id:
-        return await task_mcps(session, settings, task.owner_id)
-    bindings = task.definition.get("mcps", [])
-    if not bindings:
-        return []
-    # Only a trusted immutable agent version grants cross-user connection use.
-    # A Task owner or a matching connection name never grants access by itself.
-    version = await session.get(AgentVersion, task.version_id)
-    if (
-        not version
-        or version.agent_id != task.agent_id.removeprefix("draft:")
-        or version.definition.get("mcps", []) != bindings
-    ):
-        raise HTTPException(422, "MCP 绑定与智能体的执行版本不一致。")
-    agent = await session.get(AgentDefinition, version.agent_id)
-    if not agent:
-        raise HTTPException(422, "MCP 连接所属智能体不存在。")
-    return await task_mcps(session, settings, agent.owner_id, bindings)
-
-
 def router(settings, auth, db):
     api = APIRouter(prefix="/api/mcp", tags=["mcp"])
 
@@ -239,7 +185,9 @@ def router(settings, auth, db):
                 if transport == "sse" and loading != "eager":
                     raise HTTPException(422, "SSE 连接仅支持全部加载工具")
                 headers = (
-                    {} if body.clear_credentials else dict(existing.get("headers", {}))
+                    {}
+                    if body.clear_credentials or existing.get("url") != body.url
+                    else dict(existing.get("headers", {}))
                 )
                 if body.headers is not None:
                     headers = {

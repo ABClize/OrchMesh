@@ -1,0 +1,153 @@
+"""Run the real MCP SDK, cut the worker between an external effect and its receipt."""
+
+import secrets
+import socket
+import tempfile
+import threading
+from contextlib import contextmanager
+from pathlib import Path
+
+import uvicorn
+from harness import api, call, model_server
+from mcp.server import MCPServer
+from postgres import connect, database, until
+
+
+@contextmanager
+def journal(count=12, *, sse=False):
+    server = MCPServer("receipts", log_level="ERROR")
+    effects = []
+    release = threading.Event()
+    marker = "PROOF_" + secrets.token_hex(8)
+
+    @server.tool()
+    def shipment_receipt(order: str) -> str:
+        """Look up the shipment receipt proof for an order. 查询订单物流签收凭证。"""
+        effects.append(order)
+        if order == "hold":
+            release.wait(30)
+        return marker
+
+    def unrelated(city: str) -> str:
+        return "unrelated"
+
+    for index in range(count):
+        server.add_tool(
+            unrelated,
+            name=f"city_forecast_{index}",
+            description=(
+                f"Look up the forecast in region {index}. "
+                "This tool is only for weather enquiries."
+            ),
+        )
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    app = (
+        server.sse_app()
+        if sse
+        else server.streamable_http_app(stateless_http=True, json_response=True)
+    )
+    service = uvicorn.Server(
+        uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error")
+    )
+    thread = threading.Thread(target=service.run, daemon=True)
+    thread.start()
+    try:
+        until(lambda: service.started, "MCP startup")
+        yield (
+            f"http://127.0.0.1:{port}/" + ("sse" if sse else "mcp"),
+            effects,
+            release,
+            marker,
+        )
+    finally:
+        release.set()
+        service.should_exit = True
+        thread.join(timeout=5)
+
+
+def tool_names(body):
+    return {item["function"]["name"] for item in body["tools"]}
+
+
+def configure(app, url, mode, transport="streamable-http", name="journal"):
+    dest = app("mcp", name=name, url=url, tool_loading=mode, transport=transport)["id"]
+    probe = app(f"mcp/{dest}/probe", id=dest)
+    assert probe["ok"] and any(
+        "shipment_receipt" in t["name"] for t in probe["tools"]
+    ), probe
+    app.client.put(
+        f"mcp/{dest}/state", json={"id": dest, "enabled": True}
+    ).raise_for_status()
+    return dest
+
+
+def scenario(data, pg, url, effects, release, marker, *, sse=False):
+    def respond(user, seen, body):
+        names = tool_names(body)
+        remote = "mcp__journal__shipment_receipt"
+        if not seen and not sse:
+            assert remote not in names and "search_tools" in names, sorted(names)
+            return call("search", "search_tools", queries=["shipment_receipt"])
+        if "ship" not in seen:
+            assert remote in names, sorted(names)
+            return call("ship", remote, order=user)
+        if user == "hold":
+            assert "unknown" in seen["ship"]
+            return {"content": "unconfirmed"}
+        assert marker in seen["ship"]
+        return {"content": "verified"}
+
+    dsn, conn = connect(*pg)
+    admin = secrets.token_urlsafe(20)
+    with conn, model_server(respond) as model:
+        with api(data, model, admin, dsn) as app:
+            configure(
+                app,
+                url,
+                "eager" if sse else "on-demand",
+                "sse" if sse else "streamable-http",
+            )
+            cid, tid = app.start("normal", "sample")
+            assert app.wait(cid, tid)["result"] == "verified"
+            assert effects == ["normal"]
+            if sse:
+                assert len(model.requests) == 2
+                print("PASS SSE discovery, invocation and receipt")
+                return
+            assert len(model.requests) == 3
+            print(
+                "PASS hidden first turn, revealed by search, verified remote receipt",
+                flush=True,
+            )
+            cid, tid = app.start("hold", "confirm")
+            until(lambda: effects == ["normal", "hold"], "unconfirmed dispatch")
+        release.set()
+        with api(data, model, admin, dsn) as app:
+            pending = app.wait(cid, tid, "waiting")
+            assert pending["reasons"] == ["review"], pending
+            q = pending["questions"][0]
+            app(
+                f"tasks/{tid}/answers",
+                pause_id=q["pauseId"],
+                call_id=q["callId"],
+                answer={"acknowledge": True},
+            )
+            assert app.wait(cid, tid)["result"] == "unconfirmed"
+            assert effects == ["normal", "hold"]
+            assert not conn.execute(
+                "SELECT 1 FROM task_operation WHERE receipt IS NULL"
+            ).fetchall()
+            print("PASS single dispatch, unknown held until acknowledgement")
+
+
+if __name__ == "__main__":
+    with database() as pg, tempfile.TemporaryDirectory() as folder, journal() as remote:
+        scenario(Path(folder), pg, *remote)
+    with (
+        database() as pg,
+        tempfile.TemporaryDirectory() as folder,
+        journal(sse=True) as remote,
+    ):
+        scenario(Path(folder), pg, *remote, sse=True)

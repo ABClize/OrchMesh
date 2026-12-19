@@ -35,3 +35,72 @@ def local_receipt(
         writer_epoch=task.writer_epoch,
         receipt={"result": result},
     )
+
+
+async def intent(session, task: Task, key: str, name: str, args: dict):
+    """Return a recorded result, or reserve the only outstanding write for dispatch."""
+    from pydantic_ai import CallDeferred
+    from sqlalchemy import select
+
+    if existing := await session.get(Operation, (task.id, key)):
+        saved = check_receipt(existing, name, args)
+        if saved is not None:
+            return saved
+        raise CallDeferred(metadata={"operation_id": key})
+    pending = await session.scalar(
+        select(Operation).where(
+            Operation.task_id == task.id, Operation.receipt.is_(None)
+        )
+    )
+    if pending:
+        return {
+            "result": {
+                "error": "PENDING_OPERATION",
+                "message": "存在未核实操作，当前请求未执行。",
+            }
+        }
+    session.add(
+        Operation(
+            task_id=task.id,
+            operation_id=key,
+            tool=name,
+            writer_epoch=task.writer_epoch,
+            input_ref=identity(args),
+        )
+    )
+    return None
+
+
+async def record(service, token, key: str, name: str, args: dict, result):
+    """A late receipt may close its review. It cannot resurrect a revoked writer."""
+    from sqlalchemy import select
+
+    from ..storage import PendingAction
+    from .coordination import locked_task
+    from .pauses import clock, resolve
+
+    async with service.db.sessions.begin() as session:
+        task = await locked_task(session, token.task_id, token.owner)
+        op = await session.get(Operation, (task.id, key))
+        if not op or op.writer_epoch != token.epoch:
+            raise ValueError("Operation ownership mismatch")
+        if existing := check_receipt(op, name, args):
+            return existing["result"]
+        op.receipt = {"result": result}
+        if task.status == "waiting" and task.pause_id:
+            pending = await session.scalars(
+                select(PendingAction).where(
+                    PendingAction.task_id == task.id,
+                    PendingAction.pause_id == task.pause_id,
+                    PendingAction.kind == "review",
+                    PendingAction.resolved_at.is_(None),
+                )
+            )
+            for row in pending:
+                if row.payload.get("operation_id") == key:
+                    resolve(row, await clock(session), result=result)
+                    task.revision += 1
+                    await service.wake(
+                        session, [(task.id, task.pause_id)], f"receipt/{key}"
+                    )
+    return result
