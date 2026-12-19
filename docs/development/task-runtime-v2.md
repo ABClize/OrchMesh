@@ -94,7 +94,7 @@ docker compose exec -T db pg_restore -U orchmesh --single-transaction \
 | 执行 | 检查结果 |
 | --- | --- |
 | `make check` | Python 与前端静态检查、格式和接口生成一致性通过 |
-| `make test` | 后端 304 项、前端 77 个文件 439 项通过。前端生产构建通过，仍有大分包提示。后端有一项依赖弃用警告 |
+| `make test` | 后端 305 项、前端 77 个文件 440 项通过。前端生产构建通过，仍有大分包提示。后端有一项依赖弃用警告 |
 | `make test-db-upgrade` | [V1 迁移](../../scripts/acceptance/migration.py)拒绝活跃任务并归档旧记录。[DBOS 跨版本实验](../../scripts/acceptance/dbos_upgrade.py)强停旧 Worker 并重启数据库，3.9 接回 3.3 的原等待，同一已记录操作只出现一次 |
 | `make test-platform-recovery` | 包含上一行。真实 PostgreSQL 和 DBOS 配合本地可控的模型、MCP 服务。详见下表 |
 | `make benchmark-history` | [52 次连续请求](../../scripts/acceptance/history_cost.py)产生 104 条消息，最后一次模型输入保留全部 52 个提问。检查恢复记录大小，原会话仍然完整 |
@@ -109,7 +109,9 @@ docker compose exec -T db pg_restore -U orchmesh --single-transaction \
 | [外部操作](../../scripts/acceptance/mcp_recovery.py) | HTTP 和 SSE 工具在搜索后可用。远端已执行但本地回执丢失时转人工核实，换智能体走同一连接也不能重复发起同一未决操作 |
 | [技能审核](../../scripts/acceptance/skill_review.py) | 八次并发提交只生成一个快照，八次审批仅发布一次，验证同名冲突、过期编辑、撤回及提交回滚 |
 
-**恢复时间**　仅重启数据库、监听连接尚未重新建立时提交答案，两次本机从提交到任务完成分别用了 59.40 秒、59.43 秒。DBOS 3.9 在启用监听时有 [60 秒兜底复查](https://github.com/dbos-inc/dbos-transact-py/blob/3.9.0/dbos/_sys_db.py#L5045-L5060)。这不是恢复时限承诺。先查询原任务，网络重试沿用原请求标识，避免重新创建工作。
+**提交失败后的连接**　[一次云端失败](https://github.com/ABClize/OrchMesh/actions/runs/50530952759/job/155917116140)发生在故意拒绝事务之后的下一次 HTTP 读取。旧路径由 [Starlette](https://github.com/Kludex/starlette/blob/1.10.0/starlette/middleware/errors.py#L175-L183) 先发送 500，再抛出异常，[Uvicorn](https://github.com/Kludex/uvicorn/blob/0.54.0/uvicorn/protocols/http/httptools_impl.py#L420-L433) 随后关闭客户端刚准备复用的连接。本地复现了连接重置。[请求中间件](../../apps/server/src/orchmesh/main.py)现在对发出响应头之前的未处理异常返回脱敏 JSON 和请求编号。常规回归会核实 HTTP 500、同一 TCP 连接的后续请求以及数据库回滚。[浏览器提交](../../apps/web/src/features/chat/commands.ts)遇到 500 或 503 后不会自动重发。同一页面中按原内容主动重试会沿用原请求编号。另一次本机连续试验在同一连接上拒绝 25 次任务提交和 25 次回答，最终仍只恢复了一次。这不覆盖流式响应已开始后的断线。
+
+**恢复时间**　仅重启数据库、监听连接尚未重新建立时提交答案，本机多次复测从提交到任务完成约 59 秒。DBOS 3.9 在启用监听时有 [60 秒兜底复查](https://github.com/dbos-inc/dbos-transact-py/blob/3.9.0/dbos/_sys_db.py#L5045-L5060)。这不是恢复时限承诺。先查询原任务，网络重试沿用原请求标识，避免重新创建工作。
 
 **恢复数据量**　同一组 52 个短问题，在[改进前的版本](https://github.com/ABClize/OrchMesh/tree/f303f13)上，DBOS 表及索引、TOAST 合计 25,550,848 字节。压缩可重放输入、只回传本任务的新增消息后，复测为 4,243,456 字节，约减少 83%。统计范围为临时库中 `dbos` 模式的普通表，使用 `pg_total_relation_size`。没有计入业务表、文件、WAL 或模型费用。真实对话的内容、长度和可压缩性会改变结果。
 
