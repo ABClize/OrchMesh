@@ -42,8 +42,21 @@ def is_deepseek(profile: ModelProfile) -> bool:
 def http_client(settings: Settings):
     import httpx2
 
+    proxy = settings.http_proxy.get_secret_value() or None
+    direct: dict[str, None] = {}
+    for value in settings.no_proxy.split(",") if proxy else ():
+        host = value.strip()
+        if host == "*":
+            proxy = None
+            break
+        if not host:
+            continue
+        if host.count(":") > 1 and not host.startswith("["):
+            host = "[" + host + "]"
+        direct[host if "://" in host else "all://" + host] = None
     return httpx2.AsyncClient(
-        proxy=settings.http_proxy.get_secret_value() or None,
+        proxy=proxy,
+        mounts=direct,
         timeout=180,
         trust_env=False,
         follow_redirects=False,

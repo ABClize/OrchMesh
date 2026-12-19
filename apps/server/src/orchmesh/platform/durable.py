@@ -51,7 +51,7 @@ async def read_turn(token: Claim, resuming: bool):
                 if e.id == task.inputs.start_after_entry
             )
         connections = await remote_tools.profiles(session, current().settings, task)
-    catalog, failed = await remote_tools.discover(connections)
+    catalog, failed = await remote_tools.discover(connections, current().settings)
     if failed:
         turn = replace(
             turn,

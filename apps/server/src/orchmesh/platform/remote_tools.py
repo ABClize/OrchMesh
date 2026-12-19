@@ -16,27 +16,29 @@ from .admission import connection_grant
 from .coordination import authorized
 from .mcp import decrypt
 from .operations import intent, record
+from .outbound import Destination
 from .tool_errors import PlatformToolError
 
 
-def _client(headers=None, timeout=None, auth=None, *, follow_redirects=False):
-    # Credentials are for one endpoint only. Never forward them to a redirect.
-    return httpx2.AsyncClient(
-        trust_env=False,
-        headers=headers,
-        auth=auth,
-        follow_redirects=False,
-        timeout=timeout or 30,
-    )
+def _connection(config, settings):
+    def client(headers=None, timeout=None, auth=None, *, follow_redirects=False):
+        # FastMCP asks for redirects by default. The configured endpoint owns
+        # the credentials, so refuse redirects even within an origin.
+        return httpx2.AsyncClient(
+            trust_env=False,
+            transport=Destination(settings, config["url"], mcp=True),
+            headers=headers,
+            auth=auth,
+            follow_redirects=False,
+            timeout=timeout or 30,
+        )
 
-
-def _connection(config):
     transport = (
         SSETransport if config["transport"] == "sse" else StreamableHttpTransport
     )
     return MCPToolset(
         transport(
-            config["url"], headers=config.get("headers"), httpx_client_factory=_client
+            config["url"], headers=config.get("headers"), httpx_client_factory=client
         ),
         include_instructions=False,
         prefer_tasks=False,
@@ -66,8 +68,8 @@ def local_schema(value):
     return True
 
 
-async def list_tools(config):
-    async with asyncio.timeout(25), _connection(config) as server:
+async def list_tools(config, settings):
+    async with asyncio.timeout(25), _connection(config, settings) as server:
         tools = await server.list_tools()
     result = []
     for t in tools:
@@ -118,14 +120,14 @@ async def profiles(session, settings, task, name=None):
     return result
 
 
-async def discover(connections):
+async def discover(connections, settings):
     # Discovery is inside read_turn's DBOS step. Its public result is replayable.
     slots = asyncio.Semaphore(6)
 
     async def read(config):
         async with slots:
             try:
-                return await list_tools(config)
+                return await list_tools(config, settings)
             except Exception:
                 return None
 
@@ -152,7 +154,10 @@ async def invoke(service, token, spec, args, key):
             return existing["result"]
     # A protocol error with a response is different from losing that response.
     try:
-        async with asyncio.timeout(50), _connection(servers[0]) as server:
+        async with (
+            asyncio.timeout(50),
+            _connection(servers[0], service.settings) as server,
+        ):
             value = await server.direct_call_tool(spec["remote"], args)
             result = to_jsonable_python(value, bytes_mode="base64")
             if len(json.dumps(result, ensure_ascii=False)) > 128000:

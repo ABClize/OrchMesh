@@ -1,5 +1,6 @@
 """Run the real MCP SDK, cut the worker between an external effect and its receipt."""
 
+import json
 import secrets
 import socket
 import tempfile
@@ -99,10 +100,11 @@ def scenario(data, pg, url, effects, release, marker, *, sse=False):
         assert marker in seen["ship"]
         return {"content": "verified"}
 
+    env = {"ORCHMESH_MCP_TRUSTED_ORIGINS": json.dumps([url.rsplit("/", 1)[0]])}
     dsn, conn = connect(*pg)
     admin = secrets.token_urlsafe(20)
     with conn, model_server(respond) as model:
-        with api(data, model, admin, dsn) as app:
+        with api(data, model, admin, dsn, overrides=env) as app:
             configure(
                 app,
                 url,
@@ -124,7 +126,7 @@ def scenario(data, pg, url, effects, release, marker, *, sse=False):
             cid, tid = app.start("hold", "confirm")
             until(lambda: effects == ["normal", "hold"], "unconfirmed dispatch")
         release.set()
-        with api(data, model, admin, dsn) as app:
+        with api(data, model, admin, dsn, overrides=env) as app:
             pending = app.wait(cid, tid, "waiting")
             assert pending["reasons"] == ["review"], pending
             q = pending["questions"][0]

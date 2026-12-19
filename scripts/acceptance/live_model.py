@@ -86,6 +86,7 @@ def main():
         journal(99 if "--large" in sys.argv else 24) as remote,
     ):
         url, effects, _, marker = remote
+        env["ORCHMESH_MCP_TRUSTED_ORIGINS"] = json.dumps([url.rsplit("/", 1)[0]])
         dsn, db = connect(*pg)
         with (
             db,

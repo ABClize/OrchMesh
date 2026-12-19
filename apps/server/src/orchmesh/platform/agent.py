@@ -22,7 +22,7 @@ from sqlalchemy import select
 
 from ..models import resolve_provider
 from ..storage import Conversation, Memory, Preference, Task
-from . import remote_tools, tools, transcript, workspace_tools
+from . import remote_tools, tools, transcript, web_tools, workspace_tools
 from .authoring import agent_author
 from .catalog import published_agent_catalog
 from .coordination import Claim
@@ -93,6 +93,8 @@ async def prepare(session, task: Task, token: Claim) -> Turn:
     skills = definition.get("skills", [])
     execution = "execution" in permissions
     catalog.extend(workspace_tools.catalog(execution, bool(skills)))
+    if "web" in permissions:
+        catalog.extend(web_tools.catalog(bool(spec.get("search"))))
     data: dict = {
         "agent_name": spec["agent_name"],
         "files": spec["grants"],
@@ -171,6 +173,8 @@ def tool(spec: dict) -> Tool:
         try:
             if spec.get("workspace"):
                 return await workspace_tools.invoke(current(), token, name, args, key)
+            if spec.get("web"):
+                return await web_tools.invoke(current(), token, name, args)
             if spec.get("connection"):
                 return await remote_tools.invoke(current(), token, spec, args, key)
             return await tools.invoke(current(), token, name, args, key)

@@ -99,6 +99,8 @@ class Settings(BaseSettings):
     model_id: str = ""
     http_proxy: SecretStr = SecretStr("")
     no_proxy: str = "localhost,127.0.0.1,::1"
+    public_dns_url: str = ""
+    mcp_trusted_origins: list[str] = Field(default_factory=list)
     search_api_key: SecretStr = SecretStr("")
     search_base_url: str = "https://api.deepseek.com/anthropic/v1"
     search_model: str = "deepseek-v4-flash"
@@ -121,6 +123,46 @@ class Settings(BaseSettings):
     question_timeout: int = Field(default=86400, ge=1)
     run_timeout: int = Field(default=1800, ge=1)
     web_dir: Path = ROOT / "apps/web/dist"
+
+    @field_validator("public_dns_url")
+    @classmethod
+    def public_resolver(cls, value: str):
+        from urllib.parse import urlsplit
+
+        if not value:
+            return value
+        parsed = urlsplit(value)
+        if (
+            parsed.scheme != "https"
+            or not parsed.hostname
+            or parsed.username is not None
+            or parsed.fragment
+            or parsed.query
+        ):
+            raise ValueError("Use an HTTPS URL for the public DNS JSON endpoint")
+        return value
+
+    @field_validator("mcp_trusted_origins")
+    @classmethod
+    def private_endpoints(cls, values: list[str]):
+        import httpx2
+
+        result = []
+        for value in values:
+            try:
+                url = httpx2.URL(value)
+            except httpx2.InvalidURL:
+                raise ValueError("Invalid MCP origin") from None
+            if (
+                url.scheme not in {"http", "https"}
+                or not url.host
+                or url.userinfo
+                or url.raw_path != b"/"
+                or url.fragment
+            ):
+                raise ValueError("Use an exact MCP origin without path or credentials")
+            result.append(str(url).rstrip("/"))
+        return result
 
     @field_validator("sandbox_dependency_hosts")
     @classmethod

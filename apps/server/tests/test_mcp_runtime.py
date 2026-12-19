@@ -87,6 +87,7 @@ async def test_published_agent_uses_only_shared_author_mcp(app, transport, loadi
         aclosing(caller),
         endpoint(transport) as (url, effects, methods),
     ):
+        app.state.manager.settings.mcp_trusted_origins = [url.rsplit("/", 1)[0]]
         author_id = uuid.UUID((await author.get("/api/me")).json()["id"])
         caller_id = uuid.UUID((await caller.get("/api/me")).json()["id"])
         shared = (
@@ -141,7 +142,7 @@ async def test_published_agent_uses_only_shared_author_mcp(app, transport, loadi
         assert main_configs == []
 
         assert "header-proof" not in str((await caller.get("/api/agents")).json())
-        specs, failed = await discover(configs)
+        specs, failed = await discover(configs, manager.settings)
         assert not failed
         [spec] = specs
         assert spec["name"] == "mcp__shared__get_marker"
@@ -177,6 +178,7 @@ async def test_real_http_probe_authentication_and_credential_isolation(app, tran
         aclosing(two),
         endpoint(transport) as (url, effects, methods),
     ):
+        app.state.manager.settings.mcp_trusted_origins = [url.rsplit("/", 1)[0]]
         saved = await one.post(
             "/api/mcp",
             json={
@@ -247,3 +249,18 @@ def test_names_bound_provider_length_and_external_schema_lookups_are_denied():
             {"anyOf": [{"items": {ref: "https://outside.invalid"}}]}
         )
         assert local_schema({"items": {ref: "#/$defs/Item"}})
+
+
+async def test_local_endpoint_is_unreachable_without_server_trust(app):
+    async with (
+        aclosing(await authenticated(app)) as client,
+        endpoint("streamable-http") as (url, effects, requests),
+    ):
+        item = (
+            await client.post("/api/mcp", json={"url": url, "token": "test"})
+        ).json()
+        probe = await client.post(
+            f"/api/mcp/{item['id']}/probe", json={"id": item["id"]}
+        )
+        assert not probe.json()["ok"]
+        assert not requests and not effects

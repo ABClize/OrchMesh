@@ -98,3 +98,26 @@ def test_operation_id_is_stable_on_replay_and_distinct_across_model_steps():
         )
         == 12
     )
+
+
+async def test_model_client_excludes_local_endpoints_from_the_project_proxy():
+    import asyncio
+
+    from orchmesh.config import Settings
+
+    visited = []
+
+    async def handle(reader, writer):
+        visited.append(await reader.readline())
+        writer.write(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+        await writer.drain()
+        writer.close()
+        await writer.wait_closed()
+
+    # A real local model endpoint must not send its request through the proxy.
+    async with await asyncio.start_server(handle, "127.0.0.1", 0) as server:
+        port = server.sockets[0].getsockname()[1]
+        settings = Settings(_env_file=None, http_proxy="http://127.0.0.1:1")
+        async with http_client(settings) as client:
+            assert (await client.get(f"http://127.0.0.1:{port}/v1")).status_code == 204
+        assert len(visited) == 1

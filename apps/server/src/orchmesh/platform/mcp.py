@@ -101,7 +101,7 @@ async def probe_connection(settings, config):
         return {
             "tools": [
                 {"name": t["name"], "description": t["description"]}
-                for t in await list_tools(config)
+                for t in await list_tools(config, settings)
             ]
         }
     except Exception:

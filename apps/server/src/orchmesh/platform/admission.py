@@ -28,6 +28,7 @@ from .catalog import freeze_definition
 from .dispatch import Dispatch
 from .mcp import bound_servers
 from .skills import default_assistant_skills, freeze_skills
+from .web_tools import search_route
 
 
 class Submission(BaseModel):
@@ -50,6 +51,7 @@ class ExecutionSpec(BaseModel):
     model: dict
     platform_prompt: str
     run_timeout: int
+    search: dict | None
     grants: list[dict]
     mcps: list[dict]
     checkpoint: str | None
@@ -259,6 +261,7 @@ async def create_task(
         model=model,
         platform_prompt=prompts.platform,
         run_timeout=settings.run_timeout,
+        search=search_route(settings) if "web" in effective.get("tools", []) else None,
         grants=await file_grants(session, conversation, parent, request.input_ids),
         mcps=[connection_grant(s) for s in servers],
         checkpoint=prior.get("checkpoint"),

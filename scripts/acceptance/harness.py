@@ -165,6 +165,8 @@ def api(data, model, password, dsn, *, checkout=ROOT, overrides=None):
         "ORCHMESH_MODEL_BASE_URL": f"http://127.0.0.1:{model.server_port}/v1",
         "ORCHMESH_HTTP_PROXY": "",
         "ORCHMESH_SEARCH_API_KEY": "",
+        "ORCHMESH_PUBLIC_DNS_URL": "",
+        "ORCHMESH_MCP_TRUSTED_ORIGINS": "[]",
     }
     env.update(overrides or {})
     migrate(env, "upgrade", "head")
