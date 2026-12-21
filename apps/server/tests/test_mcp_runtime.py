@@ -4,24 +4,34 @@ import asyncio
 import socket
 import uuid
 from contextlib import aclosing, asynccontextmanager
+from dataclasses import replace
 
 import pytest
 import uvicorn
 from conftest import authenticated
 from mcp.server import MCPServer
-from scenarios import configure, start
+from pydantic_ai import ModelRetry
+from pydantic_ai.mcp import MCPToolset
+from scenarios import admit, configure, start
+from sqlalchemy import select
 from starlette.responses import PlainTextResponse
 from test_agent_mcp import publish_trial
 from test_platform import DEFINITION
+from toolkit import all_tools, invoke
 
 from orchmesh.platform.remote_tools import (
+    MAX_CATALOG_TOOLS,
+    MAX_SEARCH_RESULTS,
+    MAX_TOOL_BYTES,
+    _catalog,
     discover,
-    invoke,
     local_schema,
     profiles,
     public_name,
+    tool,
 )
-from orchmesh.storage import Task
+from orchmesh.platform.tool_errors import PlatformToolError
+from orchmesh.storage import McpServer, Operation, Task
 
 
 @asynccontextmanager
@@ -34,6 +44,10 @@ async def endpoint(transport):
     def get_marker(value: str) -> str:
         effects.append(value)
         return "verified"
+
+    @mcp.tool(meta={"ui": {"visibility": ["app"]}})
+    def ui_only() -> str:
+        return "never expose to the model"
 
     sse = transport == "sse"
     api = (
@@ -117,6 +131,10 @@ async def test_published_agent_uses_only_shared_author_mcp(app, transport, loadi
         assert [entry["name"] for entry in probe["tools"]] == [
             "mcp__shared__get_marker"
         ]
+        assert set(probe) == {"ok", "tools"}
+        assert set(probe["tools"][0]) == {"name", "description"}
+        assert (await author.get("/api/mcp")).json()[0]["probe"] == probe
+        after_probe = methods.copy()
         await connection_for_unselected(author, "unselected")
         await connection_for_unselected(caller, "shared")
         agent = (
@@ -124,6 +142,11 @@ async def test_published_agent_uses_only_shared_author_mcp(app, transport, loadi
                 "/api/agents", json={**DEFINITION, "mcps": [{"id": shared["id"]}]}
             )
         ).json()["id"]
+        choices = (await author.get(f"/api/agents/{agent}/mcp")).json()
+        assert (
+            next(c["tools"] for c in choices if c["id"] == shared["id"])
+            == probe["tools"]
+        )
         await publish_trial(author, manager, author_id, agent)
         cid = (
             await caller.post("/api/conversations", json={"agent_id": agent})
@@ -152,14 +175,34 @@ async def test_published_agent_uses_only_shared_author_mcp(app, transport, loadi
         [spec] = specs
         assert spec["name"] == "mcp__shared__get_marker"
         assert spec["deferred"] == (loading == "on-demand")
+        assert tool(spec).defer_loading == spec["deferred"]
+        assert (methods == after_probe) == spec["deferred"]
+        if spec["deferred"]:
+            assert set(configs[0]) == {"serverName", "snapshot"}
+            assert "header-proof" not in str(configs)
+            assert await discover(configs, manager.settings) == (specs, [])
+            assert methods == after_probe
         assert "acceptance-token" not in str(spec)
         # Saving an unchanged editor must not rotate the grant to this active task.
         saved = await author.put(f"/api/mcp/{shared['id']}", json={"url": url})
         assert saved.status_code == 200 and saved.json()["probe"]["ok"]
         token = await start(manager, tid)
-        for _ in range(2):
-            result = await invoke(manager, token, spec, {"value": "once"}, "call")
+        turn = replace(all_tools(token), external=(spec,))
+        # Tool.from_schema accepts arbitrary Python values. The platform must
+        # reject invalid input before reserving a receipt or contacting MCP.
+        traffic = methods.copy()
+        with pytest.raises(ModelRetry):
+            await invoke(manager, token, spec["name"], {"value": 42}, "call", turn=turn)
+        assert methods == traffic and not effects
+        for attempt in range(2):
+            result = await invoke(
+                manager, token, spec["name"], {"value": "once"}, "call", turn=turn
+            )
             assert "verified" in str(result)
+            if attempt:
+                assert methods == traffic
+            else:
+                traffic = methods.copy()
         assert effects == ["once"]
         if transport == "sse":
             assert "GET" in methods and "POST" in methods
@@ -295,3 +338,151 @@ def test_search_matches_chinese_phrases_inside_descriptions_and_keeps_latin_toke
     assert search_catalog(ctx, ["wea"], tools) == []
     ctx.discovered_tool_names.add(receipt.name)
     assert search_catalog(ctx, ["store", "物流"], tools) == [weather.name, receipt.name]
+
+
+async def test_unprobed_and_failed_catalogs_never_contact_the_server_during_discovery(
+    app,
+):
+    manager = configure(app)
+    async with (
+        aclosing(await authenticated(app)) as client,
+        endpoint("streamable-http") as (url, effects, methods),
+    ):
+        manager.settings.mcp_trusted_origins = [url.rsplit("/", 1)[0]]
+        saved = await client.post(
+            "/api/mcp",
+            json={"name": "unavailable", "url": url, "tool_loading": "on-demand"},
+        )
+        identifier = saved.json()["id"]
+        path = f"/api/mcp/{identifier}"
+        await client.put(path + "/state", json={"id": identifier, "enabled": True})
+        for stage in ("unprobed", "old-summary", "failed"):
+            if stage == "old-summary":
+                async with manager.db.sessions.begin() as session:
+                    row = await session.get(McpServer, identifier)
+                    row.last_probe = {"ok": True, "tools": [{"name": "old"}]}
+                # A successful v2.5 probe did not freeze the parameter schemas.
+                assert (await client.get("/api/mcp")).json()[0]["probe"] is None
+            if stage == "failed":
+                probe = await client.post(path + "/probe", json={"id": identifier})
+                assert not probe.json()["ok"] and methods
+            traffic = methods.copy()
+            _, _, tid = await admit(manager, client, request_id=stage)
+            async with manager.db.sessions() as session:
+                configs = await profiles(
+                    session, manager.settings, await session.get(Task, tid)
+                )
+            assert await discover(configs, manager.settings) == ([], ["unavailable"])
+            assert methods == traffic and not effects
+
+
+async def test_catalog_refresh_does_not_change_a_tasks_grant(app, monkeypatch):
+    manager = configure(app)
+    async with (
+        aclosing(await authenticated(app)) as client,
+        endpoint("streamable-http") as (url, effects, methods),
+    ):
+        manager.settings.mcp_trusted_origins = [url.rsplit("/", 1)[0]]
+        saved = await client.post(
+            "/api/mcp",
+            json={
+                "name": "shared",
+                "url": url,
+                "tool_loading": "on-demand",
+                "token": "local-mcp-acceptance-token",
+                "headers": {"X-Acceptance-Key": "header-proof"},
+            },
+        )
+        identifier = saved.json()["id"]
+        path = f"/api/mcp/{identifier}"
+        await client.put(path + "/state", json={"id": identifier, "enabled": True})
+
+        async def refresh():
+            assert (await client.post(path + "/probe", json={"id": identifier})).json()[
+                "ok"
+            ]
+
+        async def catalog(tid):
+            async with manager.db.sessions() as session:
+                task = await session.get(Task, tid)
+                configs = await profiles(session, manager.settings, task)
+                [grant] = task.inputs.execution_spec["mcps"]
+                row = await session.get(McpServer, identifier)
+                assert "acceptance-token" not in str(row.last_probe)
+                assert "header-proof" not in str(row.last_probe)
+                assert "schema" not in str(grant)
+            return grant, await discover(configs, manager.settings)
+
+        await refresh()
+        _, _, tid = await admit(manager, client, request_id="before")
+        before, ([spec], _) = await catalog(tid)
+        await refresh()
+        assert await catalog(tid) == (before, ([spec], []))
+        token = await start(manager, tid)
+        turn = replace(all_tools(token), external=(spec,))
+        original = MCPToolset.list_tools
+
+        async def changed_schema(server):
+            declarations = await original(server)
+            declaration = next(t for t in declarations if t.name == "get_marker")
+            declaration.input_schema["title"] = "New version"
+            return declarations
+
+        monkeypatch.setattr(MCPToolset, "list_tools", changed_schema)
+        with pytest.raises(PlatformToolError, match="MCP_NOT_SENT"):
+            await invoke(manager, token, spec["name"], {"value": "blocked"}, turn=turn)
+        assert not effects
+        async with manager.db.sessions() as session:
+            assert await session.scalar(select(Operation)) is None
+
+        await refresh()
+        traffic = methods.copy()
+        assert await catalog(tid) == (before, ([], ["shared"]))
+        with pytest.raises(PlatformToolError, match="MCP_REVOKED"):
+            await invoke(manager, token, spec["name"], {"value": "blocked"}, turn=turn)
+        _, _, new_tid = await admit(manager, client, request_id="after")
+        after, ([latest], _) = await catalog(new_tid)
+        assert after["revision"] == before["revision"]
+        assert after["catalog_revision"] != before["catalog_revision"]
+        assert latest["schema"]["title"] == "New version"
+        assert methods == traffic and not effects
+
+        async def rotate_during_listing(server):
+            declarations = await changed_schema(server)
+            rotated = await client.put(path, json={"url": url, "token": "revoked"})
+            assert rotated.status_code == 200 and rotated.json()["probe"] is None
+            return declarations
+
+        monkeypatch.setattr(MCPToolset, "list_tools", rotate_during_listing)
+        token = await start(manager, new_tid)
+        turn = replace(all_tools(token), external=(latest,))
+        with pytest.raises(PlatformToolError, match="MCP_REVOKED"):
+            await invoke(
+                manager, token, latest["name"], {"value": "blocked"}, turn=turn
+            )
+        assert not effects
+        async with manager.db.sessions() as session:
+            assert await session.scalar(select(Operation)) is None
+
+
+def test_catalog_limits_and_exact_search():
+    from types import SimpleNamespace
+
+    from pydantic_ai.tools import ToolDefinition
+
+    from orchmesh.platform.remote_tools import search_catalog
+
+    ctx = SimpleNamespace(discovered_tool_names=set())
+    tools = [ToolDefinition(name=f"mcp__store__tool_{n}") for n in range(20)]
+    assert len(search_catalog(ctx, ["store"], tools)) == MAX_SEARCH_RESULTS
+    assert search_catalog(ctx, [tools[-1].name], tools)[0] == tools[-1].name
+
+    config = {"serverName": "store", "toolLoading": "on-demand"}
+    sample = SimpleNamespace(name="one", description="Tool", input_schema={}, meta=None)
+    with pytest.raises(ValueError, match="Too many"):
+        _catalog(config, [sample] * (MAX_CATALOG_TOOLS + 1))
+    with pytest.raises(ValueError, match="Ambiguous"):
+        _catalog(config, [sample, sample])
+    sample.input_schema = {"description": "字" * (MAX_TOOL_BYTES // 2)}
+    with pytest.raises(ValueError, match="too large"):
+        _catalog(config, [sample])

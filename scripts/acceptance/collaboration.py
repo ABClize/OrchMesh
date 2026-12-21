@@ -5,18 +5,9 @@ import secrets
 import tempfile
 from pathlib import Path
 
-from harness import api, call, model_server
+from harness import api, batch, call, model_server
 from platform_recovery import identities
 from postgres import connect, database, until
-
-
-def batch(*responses):
-    return {
-        "tool_calls": [
-            {**response["tool_calls"][0], "index": i}
-            for i, response in enumerate(responses)
-        ]
-    }
 
 
 class Scenario:
@@ -35,6 +26,8 @@ class Scenario:
         if "TRIAL" in user:
             return {"content": "READY"}
         if "DIAMOND" in user:
+            if "team-root" not in seen:
+                return call("team-root", "load_capability", id="collaboration")
             if "left" not in seen:
                 return batch(self.delegate("left"), self.delegate("right"))
             targets = [json.loads(seen[k])["task_id"] for k in ("left", "right")]
@@ -50,6 +43,9 @@ class Scenario:
             assert snapshots == [["cancelled", "waiting"], ["cancelled", "succeeded"]]
             return {"content": "VERIFIED"}
         if "LEFT" in user or "RIGHT" in user:
+            key = "team-left" if "LEFT" in user else "team-right"
+            if key not in seen:
+                return call(key, "load_capability", id="collaboration")
             if "shared" not in seen:
                 return self.delegate("shared")
             child = json.loads(seen["shared"])["task_id"]
@@ -158,6 +154,9 @@ def run(data, model, pg):
         assert app.wait(cid, owner)["result"] == "BRANCH_OK"
         assert app.wait(cid, other, "cancelled")
         assert len(app.tasks(cid)) == 4
+        assert model.actions[:3] == ["READY", "team-root", "left"]
+        for branch in ("left", "right"):
+            assert model.actions.count("team-" + branch) == 1
         assert model.actions.count("choice") == 1 and model.actions.count("result") == 1
         assert not db.execute(
             "SELECT 1 FROM pending_action WHERE resolved_at IS NULL"

@@ -16,7 +16,7 @@ import {
   type ThreadMessage,
 } from "@assistant-ui/react";
 import { CapabilityTriggers } from "./CapabilityPicker";
-import { skillDirective } from "./skillTokens";
+import { nativeSkillText, skillDirective } from "./skillTokens";
 import {
   CapabilityContext,
   selectedCapabilities,
@@ -35,7 +35,13 @@ afterEach(() => {
   cleanup();
   localStorage.clear();
 });
-function Picker({ selected }: { selected: (item: SkillChoice) => void }) {
+function Picker({
+  selected,
+  choices = [skill],
+}: {
+  selected: (item: SkillChoice) => void;
+  choices?: SkillChoice[];
+}) {
   const messages: ThreadMessage[] = [];
   const runtime = useExternalStoreRuntime({
     messages,
@@ -44,7 +50,7 @@ function Picker({ selected }: { selected: (item: SkillChoice) => void }) {
   return (
     <CapabilityContext.Provider
       value={{
-        choices: { skills: [skill] },
+        choices: { skills: choices },
         loading: false,
         failed: false,
         selectSkill: selected,
@@ -78,6 +84,41 @@ test("slash choosing a skill inserts an identity-bearing directive", async () =>
     screen.queryByRole("button", { name: /选择 MCP/ }),
   ).not.toBeInTheDocument();
 });
+test.each(["agent-creator", "skill-creator"])(
+  "picker selects the published %s even with a same-name draft",
+  async (name) => {
+    const draft = { ...skill, name };
+    const builtin = {
+      ...draft,
+      kind: "published" as const,
+      id: `builtin:${name}`,
+      revision: "published-version",
+      description: "Built-in creator",
+    };
+    const selected = vi.fn();
+    render(<Picker selected={selected} choices={[draft, builtin]} />);
+    const input = screen.getByLabelText<HTMLTextAreaElement>("输入消息");
+    fireEvent.focus(input);
+    fireEvent.change(input, {
+      target: { value: "/", selectionStart: 1, selectionEnd: 1 },
+    });
+    fireEvent.select(input);
+    fireEvent.click(
+      await screen.findByRole("option", { name: /Built-in creator/ }),
+    );
+    expect(selected).toHaveBeenCalledWith(builtin);
+    expect(nativeSkillText(input.value)).toBe(`/${name} `);
+    expect(
+      selectedCapabilities(input.value, { skills: [draft] }).skills,
+    ).toEqual([
+      expect.objectContaining({
+        kind: "published",
+        id: builtin.id,
+        revision: builtin.revision,
+      }),
+    ]);
+  },
+);
 test("skills use the slash gesture without a separate composer button", () => {
   render(<Picker selected={vi.fn()} />);
   expect(screen.queryByText("选择技能")).not.toBeInTheDocument();

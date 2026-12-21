@@ -80,8 +80,29 @@ async def owner_server(session, owner, identifier, *, lock=False):
     return item
 
 
+def _public_tools(tools: list[dict]) -> list[dict]:
+    return [{"name": t["name"], "description": t.get("description", "")} for t in tools]
+
+
+def _public_probe(probe: dict) -> dict:
+    # The stored probe doubles as a private catalog. Only summaries leave MCP.
+    result = {"ok": probe["ok"], "tools": _public_tools(probe["tools"])}
+    if not probe["ok"]:
+        result["error"] = probe["error"]
+    return result
+
+
 async def read_server(session, settings, item):
     config = decrypt(settings, item)
+    probe = item.last_probe
+    if (
+        config["toolLoading"] == "on-demand"
+        and probe
+        and probe["ok"]
+        and not probe.get("catalog_revision")
+    ):
+        # A summary-only probe cannot supply tools to a new task.
+        probe = None
     return {
         "id": item.id,
         "name": item.name,
@@ -90,20 +111,20 @@ async def read_server(session, settings, item):
         "tool_loading": config["toolLoading"],
         "enabled": item.enabled,
         "has_credentials": bool(config.get("headers")),
-        "probe": item.last_probe,
+        "probe": _public_probe(probe) if probe else None,
     }
 
 
 async def probe_connection(settings, config):
+    from .operations import identity
     from .remote_tools import list_tools
 
     try:
-        return {
-            "tools": [
-                {"name": t["name"], "description": t["description"]}
-                for t in await list_tools(config, settings)
-            ]
-        }
+        tools = await list_tools(config, settings)
+        if config["toolLoading"] == "on-demand":
+            tools.sort(key=lambda t: t["name"])
+            return {"tools": tools, "catalog_revision": identity(tools)}
+        return {"tools": _public_tools(tools)}
     except Exception:
         raise ValueError("MCP 连接失败，请检查地址和鉴权设置") from None
 
@@ -118,10 +139,7 @@ async def agent_mcp_choices(session, owner):
             "id": item.id,
             "name": item.name,
             "orchmesh_enabled": item.enabled,
-            "tools": [
-                {"name": tool["name"], "description": tool.get("description", "")}
-                for tool in (item.last_probe or {}).get("tools", [])
-            ],
+            "tools": _public_tools((item.last_probe or {}).get("tools", [])),
         }
         for item in rows
     ]
@@ -295,6 +313,7 @@ def router(settings, auth, db):
             if body.id != identifier:
                 raise HTTPException(422, "MCP 连接标识不一致")
             original_config = item.encrypted_config
+            original_probe = item.last_probe
             config = decrypt(settings, item)
         try:
             result = {"ok": True, **await probe_connection(settings, config)}
@@ -308,7 +327,9 @@ def router(settings, auth, db):
             item = await owner_server(session, user.id, identifier, lock=True)
             if item.encrypted_config != original_config:
                 raise HTTPException(409, "检测期间连接配置已改变，请重新检测")
+            if item.last_probe != original_probe and item.last_probe != result:
+                raise HTTPException(409, "另一项检测已更新目录，请重新检测")
             item.last_probe = result
-        return result
+        return _public_probe(result)
 
     return api

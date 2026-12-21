@@ -1,17 +1,30 @@
 """Runtime policy at the actual agent, model and operation seams."""
 
+import pickle
 from contextlib import aclosing
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from conftest import authenticated
+from pydantic_ai import (
+    Agent,
+    Conversation,
+    DeferredToolRequests,
+    ModelResolutionContext,
+    RunContext,
+)
+from pydantic_ai.messages import ModelRequest, ToolCallPart
+from pydantic_ai.models.test import TestModel as StubModel
+from pydantic_ai.usage import RunUsage
 from scenarios import admit, configure, start
 from test_models import profiles
 
 from orchmesh.models import http_client, resolve_provider
-from orchmesh.platform import agent, runtime
+from orchmesh.platform import agent, history, remote_tools, tools
+from orchmesh.platform.dependencies import RunDeps
 from orchmesh.platform.operations import identity
+from orchmesh.platform.turn import prepare, prepare_input
 from orchmesh.storage import Task
 
 
@@ -49,43 +62,127 @@ async def test_deepseek_adapter_keeps_reasoning_for_provider(app, reasoning, ena
         assert model.profile["openai_chat_thinking_field"] == "reasoning_content"
 
 
-async def test_changed_model_endpoint_cannot_take_over_an_admitted_request(
-    app, monkeypatch
-):
+async def admitted_turn(app):
     service = configure(app)
-    monkeypatch.setattr(runtime, "_service", service)
+    async with aclosing(await authenticated(app)) as client:
+        _, _, tid = await admit(service, client)
+        token = await start(service, tid)
+    async with service.db.sessions() as session:
+        task = await session.get(Task, tid)
+        assert task
+        return service, await prepare(session, task, token)
+
+
+async def test_changed_model_endpoint_cannot_take_over_an_admitted_request(app):
+    service, turn = await admitted_turn(app)
     model = service.settings.models[0]
-    ctx = SimpleNamespace(deps=SimpleNamespace(model=model.snapshot("default")))
+    ctx = ModelResolutionContext(agent=Mock(spec=Agent), deps=RunDeps(service, turn))
+    async with http_client(service.settings) as client:
+        service.http = client
+        assert agent.resolve(ctx, "orchmesh:task").model_name == "test-model"
     service.settings.models = [
         model.model_copy(update={"base_url": "https://other.invalid"})
     ]
     with pytest.raises(ValueError, match="changed"):
-        agent.resolve(ctx, "orchmesh:unit")
+        agent.resolve(ctx, "orchmesh:task")
     with pytest.raises(ValueError, match="Unexpected"):
-        agent.resolve(ctx, "orchmesh:other")
+        agent.resolve(ctx, "orchmesh:unit")
 
 
 async def test_deadline_is_frozen_and_resuming_does_not_repeat_the_prompt(
     app,
 ):
-    service = configure(app)
-    service.settings.run_timeout = 42
-    service.settings.task_request_limit = 6
-    async with aclosing(await authenticated(app)) as client:
-        _, _, tid = await admit(service, client)
-        token = await start(service, tid)
-        async with service.db.sessions() as session:
-            turn = await agent.prepare(session, await session.get(Task, tid), token)
-    engine = SimpleNamespace(run=AsyncMock())
-    await agent.run(engine, turn, None, None)
+    app.state.manager.settings.run_timeout = 42
+    app.state.manager.settings.task_request_limit = 6
+    service, turn = await admitted_turn(app)
+    engine = Mock(spec=Agent)
+    await agent.run(engine, service, turn, Conversation(), None)
     assert engine.run.await_args.kwargs["timeout"] == 42
     assert engine.run.await_args.args == (turn.prompt,)
+    assert "model" not in engine.run.await_args.kwargs
+    assert engine.run.await_args.kwargs["deps"] == RunDeps(service, turn)
     service.settings.run_timeout = 120
     service.settings.task_request_limit = 19
-    await agent.run(engine, turn, None, {"question": "yes"})
+    batch = DeferredToolRequests(
+        calls=[ToolCallPart("ask_user_question", {}, "question")]
+    )
+    saved = Conversation(deferred_tool_requests=batch)
+    await agent.run(engine, service, turn, saved, {"question": "yes"})
     assert engine.run.await_args.kwargs["timeout"] == 42
     assert engine.run.await_args.args == (None,)
     assert engine.run.await_args.kwargs["usage_limits"].request_limit == 6
+    assert engine.run.await_args.kwargs["deferred_tool_results"].calls == {
+        "question": "yes"
+    }
+
+
+async def test_resume_requires_exactly_the_pending_batch_before_any_agent_run(app):
+    service, turn = await admitted_turn(app)
+    engine = Mock(spec=Agent)
+    batch = DeferredToolRequests(
+        calls=[
+            ToolCallPart("ask_user_question", {}, "question"),
+            ToolCallPart("wait_for_tasks", {}, "wait"),
+        ]
+    )
+    saved = Conversation(deferred_tool_requests=batch)
+    answers = {"question": "yes", "wait": {"done": True}}
+    for bad in (None, {}, {"wait": {}}, {**answers, "other": "extra"}):
+        with pytest.raises(ValueError):
+            await agent.run(engine, service, turn, saved, bad)
+    with pytest.raises(ValueError):
+        await agent.run(engine, service, turn, Conversation(), answers)
+    batch.approvals.append(ToolCallPart("write", {}, "unapproved"))
+    with pytest.raises(ValueError):
+        await agent.run(engine, service, turn, saved, answers)
+    engine.run.assert_not_awaited()
+
+
+async def test_replay_rebuilds_local_tools_without_freezing_services_or_secrets(
+    app, monkeypatch
+):
+    service, turn = await admitted_turn(app)
+    remote = {
+        "name": "mcp__stock__count",
+        "deferred": True,
+        "description": "Check stock",
+        "schema": {"type": "object", "properties": {}},
+        "connection": "stock",
+        "remote": "count",
+    }
+    mock_load = AsyncMock(return_value=Conversation(new_message_index=0))
+    monkeypatch.setattr(history, "load", mock_load)
+    profiles = AsyncMock(return_value=[{"key": "sensitive-http-header"}])
+    monkeypatch.setattr(remote_tools, "profiles", profiles)
+
+    async def discover(connections, settings):
+        assert not profiles.await_args.args[0].in_transaction()
+        assert connections == profiles.return_value
+        return [remote], ["unavailable"]
+
+    monkeypatch.setattr(remote_tools, "discover", discover)
+    prepared, packed = await prepare_input(service, turn.token, resuming=False)
+    assert "unavailable" in prepared.instructions
+    assert history.unpack(packed) == mock_load.return_value
+    assert prepared.external == (remote,)
+    recorded = pickle.dumps(prepared)
+    assert b"sensitive-http-header" not in recorded
+    assert b"fixture" not in recorded
+    assert b"additionalProperties" not in recorded
+    assert b"mcp__stock__count" in recorded
+
+    restored = pickle.loads(recorded)
+    deps = RunDeps(service, restored)
+    ctx = RunContext(deps=deps, model=StubModel(), usage=RunUsage())
+    available = await tools.available(ctx).get_tools(ctx)
+    assert {"find_skill", "wait_for_tasks", "run_command"}.isdisjoint(available)
+    assert available[remote["name"]].tool_def.defer_loading
+    assert available[remote["name"]].tool_def.parameters_json_schema == remote["schema"]
+    assert set(available) == {
+        t.name for t in tools.functions("basic", turn.builtin)
+    } | {remote["name"]}
+    with pytest.raises(TypeError, match="dependencies"):
+        pickle.dumps(deps)
 
 
 def test_operation_id_is_stable_on_replay_and_distinct_across_model_steps():
@@ -127,12 +224,6 @@ async def test_model_client_excludes_local_endpoints_from_the_project_proxy():
 
 
 async def test_new_task_resets_only_cost_and_resuming_cannot_refill_it(monkeypatch):
-    from pydantic_ai import Conversation
-    from pydantic_ai.messages import ModelRequest
-    from pydantic_ai.usage import RunUsage
-
-    from orchmesh.platform import history
-
     task = SimpleNamespace(
         session_id="own",
         owner_id="account",
@@ -153,17 +244,11 @@ async def test_new_task_resets_only_cost_and_resuming_cannot_refill_it(monkeypat
 async def test_replayed_turn_appends_only_new_messages_and_keeps_the_store_revision(
     monkeypatch,
 ):
-    from pydantic_ai import Conversation, DeferredToolRequests
     from pydantic_ai.messages import (
-        ModelRequest,
         ModelResponse,
         TextPart,
-        ToolCallPart,
         ToolReturnPart,
     )
-    from pydantic_ai.usage import RunUsage
-
-    from orchmesh.platform import history
 
     call = ToolCallPart("question", {"which": "one"}, "c1")
     prior = [

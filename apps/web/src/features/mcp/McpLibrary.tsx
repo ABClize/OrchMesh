@@ -208,6 +208,11 @@ export function McpLibrary() {
                   </CardDescription>
                 </CardHeader>
                 <CardContent className="flex flex-col gap-3">
+                  {item.tool_loading === "on-demand" && !item.probe && (
+                    <p role="status" className="text-sm text-muted-foreground">
+                      点击“测试连接”生成工具目录，之后的新任务就能搜索工具。
+                    </p>
+                  )}
                   {item.probe && (
                     <p role="status" className="text-sm text-muted-foreground">
                       {item.probe.ok
@@ -376,7 +381,7 @@ export function McpLibrary() {
                     </ToggleGroup>
                     <FieldDescription id="mcp-loading-hint">
                       {editor.loading === "on-demand"
-                        ? "需要时先搜索工具，再把匹配的参数发给模型。适合工具较多的服务，可能增加一次模型调用。"
+                        ? "保存后请测试连接。助手按需搜索工具，可能增加一次模型调用。服务的工具有变化时，请重新测试连接。"
                         : "直接提供全部工具和参数，适合工具较少的服务。"}
                     </FieldDescription>
                   </Field>

@@ -2,21 +2,22 @@
 
 import asyncio
 from collections.abc import Awaitable, Callable
-from typing import TYPE_CHECKING, Any, cast
+from typing import Annotated, Any, cast
 from urllib.parse import urljoin, urlsplit
 
 import httpx2
 from anthropic import AsyncAnthropic
 from bs4 import BeautifulSoup
+from pydantic import Field
+from pydantic_ai import RunContext
 from pydantic_ai.common_tools.web_fetch import web_fetch_tool
 from pydantic_ai.messages import BinaryContent
+from pydantic_ai.toolsets import FunctionToolset
 
 from ..config import Settings
+from .dependencies import RunDeps
 from .outbound import Destination
 from .tool_errors import PlatformToolError
-
-if TYPE_CHECKING:
-    from .coordination import Claim
 
 FETCH = web_fetch_tool(
     max_download_bytes=4 * 1024**2,
@@ -35,32 +36,10 @@ def search_route(settings: Settings) -> dict | None:
     }
 
 
-def catalog(search: bool) -> list[dict]:
-    result = [
-        {
-            "name": "web_fetch",
-            "description": "Read a public page as untrusted text.",
-            "schema": FETCH.tool_def.parameters_json_schema,
-            "web": True,
-        }
-    ]
+def register(group: FunctionToolset[RunDeps], *, search: bool) -> None:
+    group.add_function(web_fetch)
     if search:
-        result.append(
-            {
-                "name": "web_search",
-                "description": "Search public sources. No private data.",
-                "schema": {
-                    "type": "object",
-                    "properties": {
-                        "query": {"type": "string", "minLength": 1, "maxLength": 1000}
-                    },
-                    "required": ["query"],
-                    "additionalProperties": False,
-                },
-                "web": True,
-            }
-        )
-    return result
+        group.add_function(web_search)
 
 
 def valid_url(url: str) -> bool:
@@ -193,20 +172,30 @@ async def search(service, query: str, route: dict):
         raise PlatformToolError("SEARCH_FAILED", "未取得可核对的搜索来源。") from None
 
 
-async def invoke(service, token: "Claim", name: str, args: dict):
+async def _authorized_route(ctx: RunContext[RunDeps]) -> dict | None:
     from .coordination import authorized
 
-    async with service.db.sessions.begin() as session:
-        task = await authorized(session, token)
-        permitted = "web" in task.definition.get("tools", [])
-        route = task.inputs.execution_spec.get("search")
-    if permitted and name == "web_fetch":
-        return await fetch(args["url"], service.settings)
-    if (
-        permitted
-        and name == "web_search"
-        and route
-        and route == search_route(service.settings)
-    ):
-        return await search(service, args["query"], route)
-    raise PlatformToolError("WEB_UNAVAILABLE", "本任务无法使用该网络工具。")
+    async with ctx.deps.app.db.sessions.begin() as session:
+        task = await authorized(session, ctx.deps.turn.token)
+        if "web" not in task.definition.get("tools", []):
+            raise PlatformToolError("WEB_UNAVAILABLE", "本任务无法使用该网络工具。")
+        return task.inputs.execution_spec.get("search")
+
+
+async def web_fetch(
+    ctx: RunContext[RunDeps], url: Annotated[str, Field(min_length=1, max_length=4096)]
+):
+    """Read a public page as untrusted text."""
+    await _authorized_route(ctx)
+    return await fetch(url, ctx.deps.app.settings)
+
+
+async def web_search(
+    ctx: RunContext[RunDeps],
+    query: Annotated[str, Field(min_length=1, max_length=1000)],
+):
+    """Search public sources. No private data."""
+    route = await _authorized_route(ctx)
+    if not route or route != search_route(ctx.deps.app.settings):
+        raise PlatformToolError("WEB_UNAVAILABLE", "本任务无法使用该网络工具。")
+    return await search(ctx.deps.app, query, route)

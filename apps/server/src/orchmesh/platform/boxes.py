@@ -1,6 +1,7 @@
 """Linux BoxLite adapter. Persist names before create. Never boot to prove exit."""
 
 import os
+from contextlib import AsyncExitStack
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -11,6 +12,7 @@ from ..config import Settings
 from .tool_errors import PlatformToolError
 
 GUEST_CPUS = 1
+_default_home: Path | None = None
 
 
 def process_identity(pid: int) -> dict:
@@ -68,12 +70,22 @@ class Boxes:
         self._runtime: Any = None
         self.handles: dict[str, Attached] = {}
 
+    def check_home(self) -> None:
+        if _default_home is not None and self.home != _default_home:
+            raise RuntimeError("Changing BoxLite home requires a new process")
+
     def runtime(self):
+        global _default_home
         if self._runtime is None:
+            self.check_home()
             import boxlite
 
-            self.home.mkdir(parents=True, mode=0o700, exist_ok=True)
-            boxlite.Boxlite.init_default(boxlite.Options(home_dir=str(self.home)))
+            # Harness verifies supplied handles against Boxlite.default().
+            # Shutdown stops VMs but does not reset the SDK's process default.
+            if _default_home is None:
+                self.home.mkdir(parents=True, mode=0o700, exist_ok=True)
+                boxlite.Boxlite.init_default(boxlite.Options(home_dir=str(self.home)))
+                _default_home = self.home
             self._runtime = boxlite.Boxlite.default()
         return self._runtime
 
@@ -213,6 +225,18 @@ class Boxes:
         }
 
     async def shutdown(self):
-        self.handles.clear()
-        if self._runtime:
-            await self._runtime.shutdown()
+        # The SDK default belongs to the process. Its shutdown() permanently
+        # disables creation. Stop guests in our dedicated home, retaining their
+        # disks and bindings for replay. Only task settlement may remove them.
+        if self._runtime is None:
+            return
+        try:
+            async with AsyncExitStack() as stops:
+                for info in await self._runtime.list_info():
+                    if info.state.status == "running":
+                        box = await self._runtime.get(info.id)
+                        if box is not None:
+                            stops.push_async_callback(box.stop)
+        finally:
+            self.handles.clear()
+            self._runtime = None

@@ -49,33 +49,43 @@ test("changing a quote after an uncertain failure creates a different request", 
   );
 });
 
-test("skill chips submit native text with the exact reference even after paste or restore", async () => {
-  const skill = {
-    id: "private-id",
-    revision: "frozen-revision",
+test.each([
+  { kind: "draft", id: "private-id", name: "agent-creator" },
+  { kind: "published", id: "builtin:agent-creator", name: "agent-creator" },
+  { kind: "published", id: "builtin:skill-creator", name: "skill-creator" },
+  {
+    kind: "published",
+    id: "00000000-0000-4000-8000-000000000001",
     name: "agent-creator",
-    kind: "draft" as const,
-    description: "",
-    category: "",
-  };
-  const post = vi
-    .spyOn(api, "POST")
-    .mockResolvedValue({ data: {}, response: new Response() } as never);
-  await sendPrompt("chip-chat", `${skillDirective(skill)} 创建智能体`);
-  expect(post).toHaveBeenCalledWith(
-    "/api/conversations/{conversation_id}/runs",
-    {
-      params: { path: { conversation_id: "chip-chat" } },
-      body: {
-        text: "/agent-creator 创建智能体",
-        skills: [
-          { id: "private-id", revision: "frozen-revision", kind: "draft" },
-        ],
-        request_id: expect.any(String),
+  },
+] as const)(
+  "skill chip $id submits its exact reference after paste or restore",
+  async ({ kind, id, name }) => {
+    const skill = {
+      id,
+      revision: "frozen-revision",
+      name,
+      kind,
+      description: "",
+      category: "",
+    };
+    const post = vi
+      .spyOn(api, "POST")
+      .mockResolvedValue({ data: {}, response: new Response() } as never);
+    await sendPrompt("chip-chat", `${skillDirective(skill)} 创建智能体`);
+    expect(post).toHaveBeenCalledWith(
+      "/api/conversations/{conversation_id}/runs",
+      {
+        params: { path: { conversation_id: "chip-chat" } },
+        body: {
+          text: `/${name} 创建智能体`,
+          skills: [{ id, revision: "frozen-revision", kind }],
+          request_id: expect.any(String),
+        },
       },
-    },
-  );
-});
+    );
+  },
+);
 
 test("invalid chip references never submit a run", async () => {
   const post = vi.spyOn(api, "POST");

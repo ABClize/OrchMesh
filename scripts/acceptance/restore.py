@@ -32,6 +32,8 @@ def scenario(root):
                 return call("reopen", "read", path="working.txt")
             assert marker in seen["reopen"]
             return {"content": "recovered"}
+        if "workspace" not in seen:
+            return call("workspace", "load_capability", id="workspace")
         if "prepare" not in seen:
             return call(
                 "prepare",
@@ -127,6 +129,7 @@ def scenario(root):
                 assert app.wait(cid, follow)["result"] == "recovered"
                 assert guest(db, follow)["instance_id"] != original["instance_id"]
                 assert model.actions == [
+                    "workspace",
                     "prepare",
                     "deliver",
                     "delivered",

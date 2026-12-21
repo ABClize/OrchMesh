@@ -55,6 +55,9 @@ test-db-upgrade:
 	$(ACCEPT)/dbos_upgrade.py
 
 test-platform-recovery: test-db-upgrade
+	$(ACCEPT)/runtime_recovery.py
+	$(ACCEPT)/toolsets.py
+	$(ACCEPT)/capabilities.py
 	$(ACCEPT)/platform_recovery.py
 	$(ACCEPT)/database_recovery.py
 	$(ACCEPT)/collaboration.py

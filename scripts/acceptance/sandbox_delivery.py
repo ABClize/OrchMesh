@@ -24,6 +24,11 @@ class Delivery:
         self.release = threading.Event()
 
     def __call__(self, user, seen, body):
+        names = {tool["function"]["name"] for tool in body["tools"]}
+        if user in ("occupy", "blocked", "next-slot") or "CALCULATE" in user:
+            if "workspace" not in seen:
+                return call("workspace", "load_capability", id="workspace")
+            assert "run_command" in names
         if user in ("occupy", "blocked", "next-slot"):
             if "capacity" not in seen:
                 return call("capacity", "run_command", command="echo slot-ready")
@@ -53,6 +58,8 @@ class Delivery:
             assert "@artifacts/" in seen["publish"]
             return {"content": "Subtotal available"}
         if "SUMMARY" in user:
+            if "collaboration" not in seen:
+                return call("collaboration", "load_capability", id="collaboration")
             if "delegate" not in seen:
                 return call(
                     "delegate",
@@ -65,6 +72,10 @@ class Delivery:
             if "wait" not in seen:
                 return call("wait", "wait_for_tasks", task_ids=[child])
             assert "succeeded" in seen["wait"]
+            if "workspace" not in seen:
+                assert "get_task_result" in names and "run_command" not in names
+                return call("workspace", "load_capability", id="workspace")
+            assert {"get_task_result", "run_command"} <= names
             if "prepare" not in seen:
                 return call(
                     "prepare",

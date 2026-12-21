@@ -87,8 +87,7 @@ async def test_graph_mcps_use_task_projection_and_frozen_shared_binding(
             task.outcome = task.resolution = task.finished_at = None
         live = messages(("call-2", "mcp__maps__route"))
         app.state.manager.live[child] = live
-        app.state.manager.active_runs.add(child)
-        try:
+        async with app.state.manager.model_run(child):
             graph = (await client.get(f"/api/conversations/{cid}/graph")).json()
             calls = [call for call in graph["mcp_calls"] if call["task_id"] == child]
             assert len(calls) == 1
@@ -102,9 +101,7 @@ async def test_graph_mcps_use_task_projection_and_frozen_shared_binding(
                 ]
                 == "failed"
             )
-        finally:
-            app.state.manager.live.pop(child, None)
-            app.state.manager.active_runs.discard(child)
+        app.state.manager.live.pop(child, None)
 
 
 def test_legacy_mcp_calls_are_deduplicated_and_not_inferred_successful():

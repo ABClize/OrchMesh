@@ -22,7 +22,7 @@ from ..storage import (
     User,
 )
 from . import workfiles
-from .authoring import agent_author
+from .authoring import skill_author
 from .coordination import authorized
 from .operations import check_receipt, local_receipt
 from .skills import (
@@ -181,11 +181,7 @@ async def save_directory(
 async def draft_author(session, token, key, args):
     saved = await authorized(session, token)
     conversation = await session.get(Conversation, saved.conversation_id)
-    if (
-        not agent_author(saved, conversation)
-        or not saved.definition.get("skill_authoring")
-        or "execution" not in saved.definition.get("tools", [])
-    ):
+    if not skill_author(saved, conversation):
         raise PlatformToolError(
             "SKILL_AUTHORING_UNAVAILABLE",
             "仅本人默认 OrchMesh 任务可以保存技能草稿。",

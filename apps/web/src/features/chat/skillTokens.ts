@@ -5,8 +5,10 @@ import {
 import type { SkillChoice } from "./capabilities";
 
 const skillName = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+const invalidReference = "技能引用不完整，请删除标签后重新选择。";
+
 export function skillKey(skill: Pick<SkillChoice, "kind" | "id" | "revision">) {
-  return `${skill.kind}:${skill.id}:${skill.revision}`;
+  return `${skill.kind}:${encodeURIComponent(skill.id)}:${encodeURIComponent(skill.revision)}`;
 }
 export function skillDirective(skill: SkillChoice) {
   return defaultDirectiveFormatter.serialize({
@@ -17,7 +19,17 @@ export function skillDirective(skill: SkillChoice) {
 }
 export function referencedSkill(segment: DirectiveSegment): SkillChoice | null {
   if (segment.kind !== "mention" || segment.type !== "skill") return null;
-  const [kind, id, revision, extra] = segment.id.split(":");
+  // Saved composer drafts can contain an unescaped builtin:<name> ID.
+  const parts = segment.id.split(":");
+  if (
+    parts.length === 4 &&
+    parts[0] === "published" &&
+    parts[1] === "builtin" &&
+    parts[2] === segment.label
+  ) {
+    parts.splice(1, 2, `builtin:${segment.label}`);
+  }
+  const [kind, id, revision, extra] = parts;
   if (
     (kind !== "published" && kind !== "draft") ||
     !id ||
@@ -25,16 +37,20 @@ export function referencedSkill(segment: DirectiveSegment): SkillChoice | null {
     extra !== undefined ||
     !skillName.test(segment.label)
   ) {
-    throw new Error("技能引用不完整，请删除标签后重新选择。");
+    throw new Error(invalidReference);
   }
-  return {
-    kind,
-    id,
-    revision,
-    name: segment.label,
-    description: "",
-    category: "",
-  };
+  try {
+    return {
+      kind,
+      id: decodeURIComponent(id),
+      revision: decodeURIComponent(revision),
+      name: segment.label,
+      description: "",
+      category: "",
+    };
+  } catch {
+    throw new Error(invalidReference);
+  }
 }
 export function skillSegments(text: string) {
   return defaultDirectiveFormatter.parse(text);

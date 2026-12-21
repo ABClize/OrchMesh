@@ -8,12 +8,12 @@ from unittest.mock import Mock
 import pytest
 from conftest import authenticated
 from scenarios import task_row
+from toolkit import invoke, toolset
 
-from orchmesh.platform.agent import prepare
 from orchmesh.platform.capabilities import authorize_invocation
 from orchmesh.platform.coordination import Claim
 from orchmesh.platform.tool_errors import PlatformToolError
-from orchmesh.platform.workspace_tools import invoke
+from orchmesh.platform.turn import prepare
 from orchmesh.storage import SkillRevision, Task
 
 
@@ -58,7 +58,7 @@ async def test_file_tools_follow_only_admitted_authority(app, bound, executing):
         async with service.db.sessions.begin() as session:
             task = await session.get(Task, token.task_id)
             prepared = await prepare(session, task, token)
-        available = {t["name"] for t in prepared.catalog}
+        available = toolset(prepared).tools.keys()
         assert (
             not {"request_execution", "bash", "save_skill_draft", "save_agent_draft"}
             & available
@@ -81,14 +81,28 @@ async def test_file_tools_follow_only_admitted_authority(app, bound, executing):
                     "search",
                 )
                 assert "example.py" in matches
+        if not executing:
+            for tool, pattern in [("grep", "print"), ("glob", "*.py")]:
+                if bound:
+                    assert "example.py" in await invoke(
+                        service, token, tool, {"pattern": pattern}, turn=prepared
+                    )
+                else:
+                    with pytest.raises(PlatformToolError, match="EXECUTION_DENIED"):
+                        await invoke(service, token, tool, {"pattern": pattern})
         with pytest.raises(PlatformToolError):
             await invoke(
                 service, token, "read", {"path": "/skills/private/SKILL.md"}, "refused"
             )
         if not executing:
-            for name in ("run_command", "write", "edit", "present"):
+            for name, args in [
+                ("run_command", {"command": "true"}),
+                ("write", {"path": "x", "content": "y"}),
+                ("edit", {"path": "x", "old_text": "y", "new_text": "z"}),
+                ("present", {"files": [{"path": "x"}]}),
+            ]:
                 with pytest.raises(PlatformToolError, match="EXECUTION_DENIED"):
-                    await invoke(service, token, name, {}, "no")
+                    await invoke(service, token, name, args, "no")
         service.sandboxes.workspace.assert_not_called()
 
 

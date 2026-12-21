@@ -7,6 +7,7 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Callable
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -28,8 +29,25 @@ def call(label, name, **kwargs):
     }
 
 
+def batch(*responses):
+    return {
+        "tool_calls": [
+            {**response["tool_calls"][0], "index": i}
+            for i, response in enumerate(responses)
+        ]
+    }
+
+
+class ModelServer(ThreadingHTTPServer):
+    def __init__(self, scenario: Callable[[str, dict, dict], dict]):
+        super().__init__(("127.0.0.1", 0), Model)
+        self.scenario = scenario
+        self.actions: list[str] = []
+        self.requests: list[dict] = []
+
+
 class Model(BaseHTTPRequestHandler):
-    def log_message(self, *args):
+    def log_message(self, format, *args):
         pass
 
     def do_POST(self):
@@ -40,8 +58,9 @@ class Model(BaseHTTPRequestHandler):
             m["tool_call_id"]: m["content"] for m in messages if m["role"] == "tool"
         }
         owner = self.server
+        assert isinstance(owner, ModelServer)
         owner.requests.append(body)
-        delta = (
+        delta: dict = (
             owner.scenario(user, returns, body)
             if len(owner.requests) <= 100
             else {"content": "LIMIT"}
@@ -96,10 +115,7 @@ class Model(BaseHTTPRequestHandler):
 
 @contextmanager
 def model_server(scenario):
-    with ThreadingHTTPServer(("127.0.0.1", 0), Model) as server:
-        server.scenario = scenario
-        server.actions = []
-        server.requests = []
+    with ModelServer(scenario) as server:
         threading.Thread(target=server.serve_forever, daemon=True).start()
         try:
             yield server
@@ -141,19 +157,13 @@ class API:
         return until(ready, target, seconds)
 
 
-@contextmanager
-def api(data, model, password, dsn, *, checkout=ROOT, overrides=None):
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        port = sock.getsockname()[1]
-    cwd = checkout / "apps/server"
-    env = {
+def service_env(data, model, password, dsn, *, checkout=ROOT):
+    return {
         "PATH": os.environ["PATH"],
         "HOME": str(data),
-        "PYTHONPATH": str(cwd / "src"),
+        "PYTHONPATH": str(checkout / "apps/server/src"),
         "ORCHMESH_DATABASE_URL": dsn.replace("postgresql://", "postgresql+psycopg://"),
         "ORCHMESH_DATA_DIR": str(data),
-        "ORCHMESH_PORT": str(port),
         "ORCHMESH_BOOTSTRAP_ADMIN_EMAIL": "acceptance@example.com",
         "ORCHMESH_BOOTSTRAP_ADMIN_PASSWORD": password,
         "ORCHMESH_MODELS": "[]",
@@ -168,6 +178,15 @@ def api(data, model, password, dsn, *, checkout=ROOT, overrides=None):
         "ORCHMESH_PUBLIC_DNS_URL": "",
         "ORCHMESH_MCP_TRUSTED_ORIGINS": "[]",
     }
+
+
+@contextmanager
+def api(data, model, password, dsn, *, checkout=ROOT, overrides=None):
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    env = service_env(data, model, password, dsn, checkout=checkout)
+    env["ORCHMESH_PORT"] = str(port)
     env.update(overrides or {})
     migrate(env, "upgrade", "head")
     proc = subprocess.Popen(
@@ -182,7 +201,7 @@ def api(data, model, password, dsn, *, checkout=ROOT, overrides=None):
             str(port),
             "--no-access-log",
         ],
-        cwd=cwd,
+        cwd=checkout / "apps/server",
         env=env,
     )
     try:

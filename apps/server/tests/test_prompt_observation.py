@@ -3,10 +3,11 @@
 import uuid
 from contextlib import aclosing
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from conftest import authenticated
+from pydantic_ai import Conversation, RunContext
 from pydantic_ai.messages import (
     ModelRequest,
     ModelResponse,
@@ -14,13 +15,28 @@ from pydantic_ai.messages import (
     ThinkingPart,
     ToolReturnPart,
 )
-from pydantic_ai.models import ModelRequestContext
+from pydantic_ai.models import ModelRequestContext, ModelRequestParameters
+from pydantic_ai.models.test import TestModel as StubModel
+from pydantic_ai.tools import ToolDefinition
+from pydantic_ai.usage import RunUsage
 from scenarios import configure, start, task_row
+from toolkit import toolset
 
 from orchmesh.platform import transcript
-from orchmesh.platform.agent import InspectRequest, Turn, prepare
+from orchmesh.platform.agent import InspectRequest
 from orchmesh.platform.coordination import Claim
+from orchmesh.platform.dependencies import RunDeps
+from orchmesh.platform.turn import Turn, prepare
 from orchmesh.storage import Memory, Preference, Task
+
+
+def request_context(turn, messages):
+    return RunContext(
+        deps=RunDeps(Mock(), turn),
+        model=StubModel(),
+        usage=RunUsage(),
+        messages=messages,
+    )
 
 
 async def test_tool_names_do_not_change_model_input_or_reveal_credentials():
@@ -31,18 +47,19 @@ async def test_tool_names_do_not_change_model_input_or_reveal_credentials():
         model={},
         instructions="instruction",
         prompt="text",
-        catalog=[],
         offset=0,
         timeout=30,
         request_limit=2,
     )
-    ctx = SimpleNamespace(messages=[req], deps=turn)
-    spec = SimpleNamespace(
-        name="lookup", description=None, parameters_json_schema={}, secret="private"
+    ctx = request_context(turn, [req])
+    spec = ToolDefinition(name="lookup", metadata={"secret": "private"})
+    value = ModelRequestContext(
+        model=ctx.model,
+        model_settings=None,
+        messages=[req],
+        model_request_parameters=ModelRequestParameters(function_tools=[spec]),
     )
-    params = SimpleNamespace(declared_function_tools=[spec])
-    value = SimpleNamespace(model_request_parameters=params, messages=[req])
-    assert await InspectRequest().before_model_request(ctx, value) is value
+    assert await InspectRequest().prepare_model_request(ctx, value) is value
     assert req.metadata == {"other": "value", "orchmesh_tools": ["lookup"]}
     assert req.instructions == "instruction" and req.parts[0].content == "text"
 
@@ -59,23 +76,21 @@ async def test_prompt_cut_adds_the_replay_window_and_preserves_stream_options():
         model={"context_window": 4096},
         instructions="",
         prompt="current",
-        catalog=[],
         offset=2,
         timeout=30,
         request_limit=2,
         history_base=8,
     )
+    ctx = request_context(turn, messages)
     value = ModelRequestContext(
-        model=object(),
+        model=ctx.model,
         model_settings=None,
         messages=messages,
-        model_request_parameters=SimpleNamespace(declared_function_tools=[]),
-        model_id="orchmesh:unit",
+        model_request_parameters=ModelRequestParameters(),
+        model_id="orchmesh:task",
         streaming=True,
     )
-    sent = await InspectRequest().before_model_request(
-        SimpleNamespace(messages=messages, deps=turn), value
-    )
+    sent = await InspectRequest().prepare_model_request(ctx, value)
     assert sent.streaming and sent.model_id == value.model_id
     assert sent.messages == [req] and len(messages) == 3
     assert req.metadata["orchmesh_history_from"] == 10
@@ -99,7 +114,7 @@ async def test_prompt_needs_current_request_and_excludes_private_reasoning(
     )
     current = ModelRequest.user_text_prompt("current", instructions="now")
     current.metadata = {"orchmesh_tools": ["read"], "credential": "private"}
-    store.load.return_value = SimpleNamespace(messages=[prior, answer])
+    store.load.return_value = Conversation(messages=[prior, answer])
     assert await transcript.effective_prompt(session, task) is None
     store.load.return_value.messages.append(current)
     own.return_value = [SimpleNamespace(message=current)]
@@ -150,7 +165,7 @@ async def test_prompt_has_scoped_enabled_preferences_and_never_reveals_model_sec
             session.add(Preference(owner_id=owner, memory_enabled=False))
         refreshed = await read()
         assert "my-style" not in refreshed.instructions
-        assert not any(t["name"] == "remember_preference" for t in refreshed.catalog)
+        assert "remember_preference" not in toolset(refreshed).tools
 
 
 async def test_only_successful_publication_reveals_downloads(monkeypatch):

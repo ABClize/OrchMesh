@@ -19,8 +19,7 @@ from pydantic_ai.messages import (
 from sqlalchemy import text
 
 from ..storage import Task, now_utc, utc
-from .history import store
-from .runtime import current
+from .history import for_next_task, store
 
 
 def milliseconds(stamp: datetime) -> int:
@@ -62,17 +61,17 @@ def assistant_part(part) -> dict | None:
             "type": "toolCall",
             "id": part.tool_call_id,
             "name": part.tool_name,
-            "arguments": arguments(part),
+            "arguments": {},
         }
     return None
 
 
 def result(part: ToolReturnPart | RetryPromptPart, publication: str | None) -> dict:
-    invalid = isinstance(part, RetryPromptPart)
+    invalid = isinstance(part, RetryPromptPart) or part.outcome == "retried"
     value: Any = "工具参数需要修正" if invalid else part.content
-    failed = invalid
+    failed = isinstance(part, RetryPromptPart) or part.outcome != "success"
     if isinstance(value, dict):
-        failed = bool(
+        failed = failed or bool(
             value.get("error") or value.get("unknown") or value.get("exit_code")
         )
         if (
@@ -126,6 +125,10 @@ def project(messages, *, publication: str | None = None) -> list[dict]:
     out = []
     # Harness supplies a run ID for each call of Agent.run. Keep it private.
     # A deferred tool's return still belongs to the step that requested it.
+    # A partial stream or a rejected call can contain arbitrary unvalidated
+    # input. Pair by call ID; deferred questions and waits are already
+    # validated when the saved batch becomes visible.
+    pending: dict[str, tuple[ToolCallPart, dict]] = {}
     previous_run = None
     turn = 1
     for m in messages:
@@ -134,7 +137,12 @@ def project(messages, *, publication: str | None = None) -> list[dict]:
                 if previous_run and m.run_id != previous_run:
                     turn += 1
                 previous_run = m.run_id
-            blocks = [block for p in m.parts if (block := assistant_part(p))]
+            blocks = []
+            for part in m.parts:
+                if block := assistant_part(part):
+                    blocks.append(block)
+                    if isinstance(part, ToolCallPart):
+                        pending[part.tool_call_id] = part, block
             if blocks:
                 out.append(
                     {
@@ -162,7 +170,26 @@ def project(messages, *, publication: str | None = None) -> list[dict]:
                     isinstance(part, (ToolReturnPart, RetryPromptPart))
                     and part.tool_call_id
                 ):
-                    out.append(result(part, publication))
+                    reply = result(part, publication)
+                    pair = pending.pop(part.tool_call_id, None)
+                    if (
+                        pair
+                        and isinstance(part, ToolReturnPart)
+                        and part.outcome == "success"
+                        # Acknowledgement of an unknown write is not a receipt.
+                        and not (
+                            isinstance(part.content, dict)
+                            and part.content.get("unknown")
+                        )
+                    ):
+                        call, block = pair
+                        if call.tool_name == part.tool_name:
+                            block["arguments"] = arguments(call)
+                    out.append(reply)
+    # Do not change the saved history prefix when an answer arrives.
+    for call, block in pending.values():
+        if call.tool_name in {"ask_user_question", "wait_for_tasks"}:
+            block["arguments"] = arguments(call)
     return out
 
 
@@ -222,11 +249,11 @@ async def display(session, task: Task, live=None) -> list[dict]:
 
 async def stream(ctx, events):
     """Optional live text, replaceable after disconnect or replay."""
-    app = current()
-    tid = ctx.deps.token.task_id
+    app = ctx.deps.app
+    tid = ctx.deps.turn.token.task_id
     stamp = None
     parts = {}
-    base = project(ctx.messages[ctx.deps.offset :])
+    base = project(ctx.messages[ctx.deps.turn.offset :])
     async for event in events:
         if tid not in app.live:
             continue
@@ -263,6 +290,9 @@ async def effective_prompt(session, task):
     own = await entries(session, task)
     if not any(isinstance(e.message, ModelRequest) for e in own):
         return None
+    inherited = len(root.messages) - len(own)
+    if inherited:
+        root = for_next_task(root, inherited)
     for i in reversed(range(len(root.messages))):
         m = root.messages[i]
         if isinstance(m, ModelRequest):

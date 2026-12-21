@@ -28,21 +28,24 @@ class Scenario:
 
     def __call__(self, user, seen, body):
         names = {d["function"]["name"] for d in body["tools"]}
-        assert {
-            "read",
-            "write",
-            "edit",
-            "grep",
-            "glob",
-            "run_command",
-            "present",
-        } <= names
         assert not names.intersection({"bash", "request_execution"})
+        assert "read" in names
         if "just-skill" in user:
+            assert "run_command" not in names and "save_skill_draft" not in names
             if "skill" not in seen:
                 return call("skill", "read", path="/skills/skill-creator/SKILL.md")
             assert "skill-creator" in seen["skill"], seen["skill"][:150]
             return {"content": "no guest"}
+        if (
+            "run_command" not in names
+            and "branch" not in user
+            and "read-back" not in user
+        ):
+            label = "workspace-next" if "follow" in user else "workspace"
+            assert label not in seen and "load_capability" in names
+            return call(label, "load_capability", id="workspace")
+        if "run_command" in names:
+            assert {"write", "edit", "grep", "glob", "present"} <= names
         if "broken-image" in user:
             if "missing-image" not in seen:
                 return call("missing-image", "run_command", command="echo NOT_EXECUTED")
@@ -53,6 +56,10 @@ class Scenario:
             if "missing" not in seen:
                 return call("missing", "write", path="demo/SKILL.md", content="invalid")
             assert "Wrote" in seen["missing"], seen
+            if "skill-author" not in seen:
+                assert "save_skill_draft" not in names
+                return call("skill-author", "load_capability", id="skill_authoring")
+            assert "save_skill_draft" in names
             if "invalid" not in seen:
                 return call("invalid", "save_skill_draft", path="/workspace/demo")
             assert "SKILL_FRONTMATTER_REQUIRED" in seen["invalid"], seen
@@ -154,6 +161,8 @@ class Scenario:
                         }
                     ],
                 )
+            if "text-only" in user and "read-back" not in user:
+                return {"content": "answered"}
             if "after" not in seen:
                 return call("after", "read", path="paused")
             assert "remember" in seen["after"], seen["after"]
@@ -268,6 +277,7 @@ def main(data, pg, image):
             binding = db.execute(
                 "SELECT * FROM sandbox_binding WHERE task_id=%s", (tid,)
             ).fetchone()
+            assert binding is not None
             assert binding["released_at"] and binding["evidence"]["stop"]["removed"]
             assert not db.execute(
                 "SELECT 1 FROM task_operation WHERE task_id=%s", (tid,)
@@ -353,11 +363,17 @@ def main(data, pg, image):
             ).fetchall()
             assert len(operations) == 1 and operations[0]["receipt"]["acknowledged"]
             print("PASS command timeout, VM removed, longer timeout cannot retry")
+            # Keep this task paused across takeover. Its next turn uses no VM.
+            chat, paused = app.start("answer text-only", "text-only")
+            (question,) = app.wait(chat, paused, "waiting")["questions"]
+            saved = guest(db, paused)
+            assert saved["checkpoint_ref"]
             cid, tid = app.start("recover-disk", "worker")
             assert scenario.committed.wait(30)
             prev = db.execute(
                 "SELECT * FROM sandbox_binding WHERE task_id=%s", (tid,)
             ).fetchone()
+            assert prev is not None
             assert prev["instance_id"] and prev["released_at"] is None
         scenario.release.set()
         with api(data, model, admin, dsn, overrides=env) as app:
@@ -368,6 +384,24 @@ def main(data, pg, image):
             print(
                 "PASS same box ID, exactly one append after worker takeover", flush=True
             )
+            assert app.wait(chat, paused, "waiting")["questions"] == [question]
+            app(
+                f"tasks/{paused}/answers",
+                pause_id=question["pauseId"],
+                call_id=question["callId"],
+                answer={"answers": [{"id": "choose", "selected": ["B"]}]},
+            )
+            assert app.wait(chat, paused)["result"] == "answered"
+            assert guest(db, paused)["instance_id"] == saved["instance_id"]
+            result = db.execute(
+                "SELECT resolution FROM task WHERE id=%s", (paused,)
+            ).fetchone()
+            assert result is not None
+            assert result["resolution"]["checkpoint"] == saved["checkpoint_ref"]
+            _, readback = app.start("read-back", "read-back", chat)
+            assert app.wait(chat, readback)["result"] == "resumed"
+            assert guest(db, readback)["instance_id"] != saved["instance_id"]
+            print("PASS text-only answer keeps checkpoint for next task without a VM")
             for text in ("cancel-vm", "uncertain"):
                 cid, tid = app.start(text, text)
                 until(

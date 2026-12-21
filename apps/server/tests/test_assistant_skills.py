@@ -6,9 +6,9 @@ import pytest
 from conftest import authenticated
 from scenarios import admit, complete, configure, staged_packages, start
 from sqlalchemy import select
+from toolkit import invoke
 
-from orchmesh.platform.agent import prepare
-from orchmesh.platform.workspace_tools import invoke
+from orchmesh.platform.turn import prepare
 from orchmesh.storage import Skill, SkillInstallation, SkillRevision, Task, User
 
 
@@ -166,7 +166,10 @@ async def test_builtin_runtime_notes_are_only_sent_when_reading_the_bound_skill(
         async with manager.db.sessions.begin() as session:
             turn = await prepare(session, await session.get(Task, tid), token)
         path = "/skills/skill-creator/SKILL.md"
-        assert path in turn.instructions
+        assert path not in turn.instructions
+        assert "skill-creator" not in turn.instructions
+        assert turn.creators == ("skill-creator",)
+        assert not turn.preload
         assert "scripts.package_skill" not in turn.instructions
         assert "skill_guidance" not in turn.instructions
         excerpt = await invoke(

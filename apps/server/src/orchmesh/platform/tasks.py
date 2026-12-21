@@ -2,6 +2,8 @@
 
 import asyncio
 import uuid
+from collections.abc import AsyncIterator, Iterator, KeysView
+from contextlib import asynccontextmanager, contextmanager
 from typing import Any
 
 from fastapi import HTTPException
@@ -20,18 +22,37 @@ class Tasks(Dispatch):
         self.sandboxes = Sandboxes(self)
         self.http: Any = None
         self.live: dict[str, list[dict]] = {}
-        self.active_runs: set[str] = set()
+        self._runs: dict[str, asyncio.Event] = {}
         self.model_slots = asyncio.Semaphore(settings.max_active_runs)
 
-    async def start(self) -> None:
-        from .durable import start
+    @property
+    def active_runs(self) -> KeysView[str]:
+        return self._runs.keys()
 
-        await start(self)
+    @asynccontextmanager
+    async def model_run(self, tid: str) -> AsyncIterator[None]:
+        async with self.model_slots:
+            if tid in self._runs:
+                raise RuntimeError("Task already running")
+            self._runs[tid] = asyncio.Event()
+            try:
+                yield
+            finally:
+                self._runs.pop(tid).set()
 
-    async def close(self) -> None:
-        from .durable import close
+    async def wait_for_exit(self, tid: str) -> None:
+        # Cancellation can finish in DBOS before an async tool has unwound.
+        if done := self._runs.get(tid):
+            await done.wait()
 
-        await close(self)
+    @contextmanager
+    def preview(self, tid: str) -> Iterator[None]:
+        # The preview outlives model execution until disk sealing and SQL commit.
+        self.live[tid] = []
+        try:
+            yield
+        finally:
+            self.live.pop(tid, None)
 
     async def admit(
         self,

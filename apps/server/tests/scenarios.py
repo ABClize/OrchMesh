@@ -3,10 +3,11 @@
 import uuid
 from unittest.mock import Mock
 
+from toolkit import invoke
+
 from orchmesh.config import ModelProfile
 from orchmesh.platform.coordination import Claim, claim
 from orchmesh.platform.lifecycle import finish
-from orchmesh.platform.tools import invoke
 from orchmesh.storage import Task, TaskInput, now_utc
 
 

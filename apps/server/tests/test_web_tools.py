@@ -10,10 +10,11 @@ from conftest import authenticated
 from pydantic import SecretStr
 from scenarios import admit, configure, start
 from test_task_coordination import series
+from toolkit import invoke, toolset
 
 from orchmesh.platform import web_tools
-from orchmesh.platform.agent import prepare
 from orchmesh.platform.tool_errors import PlatformToolError
+from orchmesh.platform.turn import prepare
 from orchmesh.storage import Task
 
 
@@ -24,14 +25,15 @@ async def test_web_grants_are_frozen_and_do_not_follow_siblings(app):
         async with service.db.sessions() as session:
             parent = await prepare(session, await session.get(Task, root.task_id), root)
             sub = await prepare(session, await session.get(Task, child.task_id), child)
-        assert {s["name"] for s in parent.catalog if s.get("web")} == {"web_fetch"}
-        assert not any(s.get("web") for s in sub.catalog)
+        web = {"web_fetch", "web_search"}
+        assert web & toolset(parent).tools.keys() == {"web_fetch"}
+        assert not web & toolset(sub).tools.keys()
         for token, name, arguments in [
             (root, "web_search", {"query": "weather"}),
             (child, "web_fetch", {"url": "https://example.com"}),
         ]:
             with pytest.raises(PlatformToolError, match="WEB_UNAVAILABLE"):
-                await web_tools.invoke(service, token, name, arguments)
+                await invoke(service, token, name, arguments)
 
 
 @pytest.mark.parametrize(
@@ -118,17 +120,15 @@ async def test_search_uses_only_its_dedicated_client_and_reports_real_sources(ap
         token = await start(service, tid)
         async with service.db.sessions() as session:
             turn = await prepare(session, await session.get(Task, tid), token)
-        assert "web_search" in {t["name"] for t in turn.catalog}
+        assert "web_search" in toolset(turn).tools
         assert "search-only" not in str(turn)
-        reply = await web_tools.invoke(
-            service, token, "web_search", {"query": "market"}
-        )
+        reply = await invoke(service, token, "web_search", {"query": "market"})
         assert reply["results"] == [
             {"url": "https://example.com", "title": "Paper", "snippet": "public"}
         ]
         service.settings.search_api_key = SecretStr("")
         with pytest.raises(PlatformToolError, match="WEB_UNAVAILABLE"):
-            await web_tools.invoke(service, token, "web_search", {"query": "new"})
+            await invoke(service, token, "web_search", {"query": "new"})
 
 
 async def test_optional_public_dns_validates_each_redirect_and_never_forwards_headers(

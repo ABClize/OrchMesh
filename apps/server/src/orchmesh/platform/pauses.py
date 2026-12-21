@@ -12,6 +12,7 @@ from typing import Literal
 
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
+from pydantic_ai import DeferredToolRequests
 from pydantic_ai_harness.ask_user import (
     AskUserAnswer,
     AskUserRequest,
@@ -32,6 +33,40 @@ class Action:
     call_id: str
     kind: Literal["wait", "question", "review", "join"]
     payload: dict
+
+
+def deferred_actions(output: DeferredToolRequests) -> list[Action]:
+    if output.approvals:
+        raise ValueError("Unexpected approval request")
+    pending = []
+    for call in output.calls:
+        key = call.tool_call_id
+        meta = output.metadata.get(key, {})
+        if call.tool_name == "ask_user_question":
+            req = AskUserRequest.from_tool_call(call)
+            pending.append(
+                Action(
+                    key,
+                    "question",
+                    {"questions": [q.model_dump(mode="json") for q in req.questions]},
+                )
+            )
+        elif call.tool_name == "wait_for_tasks":
+            wait = meta.get("wait")
+            if not isinstance(wait, dict):
+                raise ValueError("Missing validated wait targets")
+            pending.append(Action(key, "wait", wait))
+        elif meta.get("operation_id"):
+            pending.append(
+                Action(
+                    key,
+                    "review",
+                    {"operation_id": meta["operation_id"], "tool": call.tool_name},
+                )
+            )
+        else:
+            raise ValueError("Unexpected deferred tool")
+    return pending
 
 
 async def clock(session: AsyncSession) -> datetime:
@@ -86,7 +121,6 @@ async def pause(
     actions: list[Action],
     *,
     question_timeout: int = 86400,
-    state: dict | None = None,
 ) -> str:
     if not actions or len({a.call_id for a in actions}) != len(actions):
         raise ValueError("Expected a non-empty set of distinct deferred calls")
@@ -104,7 +138,7 @@ async def pause(
             pause_id=pid,
             call_id=action.call_id,
             kind=action.kind,
-            payload={**data, "state": state or {}},
+            payload=data,
         )
         if action.kind == "question":
             pending.deadline = at + timedelta(seconds=question_timeout)

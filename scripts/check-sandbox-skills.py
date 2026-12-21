@@ -43,6 +43,7 @@ else:
     raise AssertionError('Skill package unexpectedly writable')
 run('python3', '-m', 'venv', '/tmp/skill-venv')
 pip = run('/tmp/skill-venv/bin/python', '-m', 'pip', '--version')
+pathlib.Path('/workspace/probe').write_text('before shutdown')
 print(json.dumps({'validate': 'passed', 'package': 'passed',
                   'skill_read_only': True, 'venv_pip': pip,
                   'package_bytes': package.stat().st_size}))
@@ -75,9 +76,37 @@ async def main():
                 raise RuntimeError(result.stderr)
             print(json.loads(result.stdout))
         finally:
-            proof = await boxes.stop(key, None, {})
             await boxes.shutdown()
+        other = Boxes(settings.model_copy(update={"data_dir": Path(temp) / "other"}))
+        try:
+            other.runtime()
+        except RuntimeError as exc:
+            assert "requires a new process" in str(exc)
+        else:
+            raise AssertionError("Changing home must not reuse the first VM directory")
+        # A later worker in this process can recover the stopped disk and
+        # still create another VM. An SDK runtime shutdown would break both.
+        reopened = Boxes(settings)
+        next_key = key + "-next"
+        try:
+            info = await reopened.runtime().get_info(key)
+            assert info.state.status == "stopped" and info.state.pid is None
+            resumed = await reopened.acquire(key, box.id, root, config)
+            assert resumed.id == box.id
+            check = await resumed.workspace.run(["cat", "/workspace/probe"], timeout=20)
+            assert check.exit_code == 0 and check.stdout == "before shutdown"
+            proof = await reopened.stop(key, resumed.id, {"process": resumed.process})
             assert proof and proof["removed"] and proof["exited"]
+            next_box = await reopened.acquire(next_key, None, root, config)
+            check = await next_box.workspace.run(
+                ["test", "!", "-e", "/workspace/probe"], timeout=20
+            )
+            assert check.exit_code == 0
+            proof = await reopened.stop(next_key, None, {})
+            assert proof and proof["removed"] and proof["exited"]
+        finally:
+            await reopened.shutdown()
+        print("PASS same BoxLite disk and a new VM after local shutdown")
 
 
 if __name__ == "__main__":

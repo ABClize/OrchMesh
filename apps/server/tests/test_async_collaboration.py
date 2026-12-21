@@ -8,7 +8,7 @@ from fastapi import HTTPException
 from test_task_coordination import series
 
 from orchmesh.platform.coordination import delegate, task_result, task_statuses
-from orchmesh.platform.lifecycle import advance, confirm_stop, finish
+from orchmesh.platform.lifecycle import Wait, advance, confirm_stop, finish
 from orchmesh.platform.pauses import Action, pause
 from orchmesh.storage import Task
 
@@ -64,7 +64,9 @@ async def test_parent_terminal_publication_waits_for_all_owned_children(app):
             assert (await session.get(Task, root.task_id)).resolution is None
             await finish(session, service, left, "succeeded", {"summary": "partial"})
         async with begin() as session:
-            assert (await advance(session, service, root.task_id, joined)).token is None
+            assert isinstance(
+                await advance(session, service, root.task_id, joined), Wait
+            )
             await finish(session, service, right, "failed", {"error": "failed"})
         service.client.send_bulk_in_transaction.assert_called_once()
         async with begin() as session:

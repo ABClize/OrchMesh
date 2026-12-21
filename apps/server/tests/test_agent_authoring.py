@@ -4,14 +4,97 @@ from contextlib import aclosing
 
 import pytest
 from conftest import authenticated
+from pydantic import ValidationError
 from scenarios import configure, execute_tool
 from sqlalchemy import select
 from test_model_settings import admin
 from test_skill_installations import public_skill
+from toolkit import toolset
 
-from orchmesh.platform.tools import definitions
+from orchmesh.platform.coordination import Claim
+from orchmesh.platform.turn import prepare
 from orchmesh.prompt_settings import DEFAULTS, read_prompts
 from orchmesh.storage import AgentDefinition, Knowledge, Task
+
+
+async def test_author_tools_reject_implicit_casts_and_injected_parameters(app):
+    manager = configure(app)
+    async with aclosing(await authenticated(app)) as client:
+        owner = uuid.UUID((await client.get("/api/me")).json()["id"])
+        cid = (await client.post("/api/conversations")).json()["id"]
+        tid = await manager.admit(owner, cid, "Check inputs", "invalid-authoring")
+        async with manager.db.sessions() as session:
+            task = await session.get(Task, tid)
+        for name, args in [
+            ("find_skill", {"limit": 3.0}),
+            ("find_skill", {"offset": False}),
+            ("find_skill", {"limit": "3"}),
+            ("find_skill", {"scope": "private"}),
+            ("inspect_skill", {"request": {"id": "unknown"}}),
+            ("list_mcp_servers", {"query": "x" * 201}),
+            ("list_mcp_servers", {"limit": 21}),
+            ("list_agent_drafts", {"limit": 0}),
+            ("inspect_skill", {"file_offset": -1}),
+            ("list_agent_drafts", {"owner_id": str(owner)}),
+            ("save_agent_draft", {"id": None}),
+            ("save_agent_draft", {"tools": None}),
+            ("save_agent_draft", {"skills": [{"id": "s", "revision": "r", "x": 1}]}),
+            ("save_agent_draft", {"mcps": [{"id": "m", "token": "forged"}]}),
+            ("save_skill_draft", {"path": "draft", "id": "s", "version": True}),
+        ]:
+            with pytest.raises(ValidationError):
+                await execute_tool(manager, task, name, args, "rejected")
+        result = await execute_tool(manager, task, "list_agent_drafts", {}, "list")
+        assert result["agents"] == [] and result["total"] == 0
+
+
+async def test_author_lists_page_after_ownership_and_search_filters(app):
+    from test_agent_mcp import connection
+
+    manager = configure(app)
+    async with aclosing(await authenticated(app)) as client:
+        owner = uuid.UUID((await client.get("/api/me")).json()["id"])
+        cid = (await client.post("/api/conversations")).json()["id"]
+        tid = await manager.admit(owner, cid, "Drafts", "paged")
+        async with manager.db.sessions.begin() as session:
+            task = await session.get(Task, tid)
+            for name in ("hidden", "foreign", "second", "first"):
+                session.add(
+                    AgentDefinition(
+                        id=name,
+                        owner_id=uuid.uuid4() if name == "foreign" else owner,
+                        name=name,
+                        archived=name == "hidden",
+                        description="x" * 1000 + "核对订单",
+                        draft={"instructions": "private"},
+                    )
+                )
+        for name in ("hidden", "foreign"):
+            excluded = await execute_tool(
+                manager, task, "list_agent_drafts", {"id": name}, name
+            )
+            assert excluded["agents"] == []
+        await connection(client, "order-b")
+        await connection(client, "other")
+        await connection(client, "order-a")
+        for tool, field, query, expected in [
+            ("list_agent_drafts", "agents", "核对", ["first", "second"]),
+            ("list_mcp_servers", "mcps", "order", ["order-a", "order-b"]),
+        ]:
+            offset = 0
+            for name in expected:
+                page = await execute_tool(
+                    manager,
+                    task,
+                    tool,
+                    {"query": query, "limit": 1, "offset": offset},
+                    tool + name,
+                )
+                assert page["total"] == 2
+                assert [item["name"] for item in page[field]] == [name]
+                assert "private" not in str(page) and len(str(page)) < 600
+                offset = page["next_offset"]
+            assert offset is None
 
 
 async def test_skill_queries_keep_user_marketplace_and_task_scopes_separate(
@@ -45,7 +128,7 @@ async def test_skill_queries_keep_user_marketplace_and_task_scopes_separate(
             "my-installed",
             "my-private",
         }
-        assert result["scope"] == "mine" and result["current_task_skills"] == []
+        assert result["scope"] == "mine" and "current_task_skills" not in result
         assert not any(item["available_in_current_task"] for item in result["skills"])
         private = draft_response.json()
         preview = await execute_tool(
@@ -144,11 +227,12 @@ async def test_current_skill_query_keeps_the_tasks_frozen_version(app, monkeypat
             manager, task, "find_skill", {"scope": "mine"}, "mine-after-removal"
         )
         assert mine["skills"] == []
-        assert mine["current_task_skills"][0]["revision"] == skill["revision"]
+        assert "current_task_skills" not in mine
         current = await execute_tool(
             manager, task, "find_skill", {"scope": "current"}, "frozen-list"
         )
         assert current["skills"][0]["available_in_current_task"]
+        assert current["skills"][0]["revision"] == skill["revision"]
         preview = await execute_tool(
             manager,
             task,
@@ -223,6 +307,11 @@ async def test_default_orchmesh_saves_owned_drafts_without_publishing(app, monke
             await execute_tool(manager, task, "save_agent_draft", {}, "save")
         listing = await execute_tool(manager, task, "list_agent_drafts", {}, "list")
         assert listing["agents"][0]["id"] == saved["draft_id"]
+        assert "Edit faithfully" not in str(listing)
+        full = await execute_tool(
+            manager, task, "list_agent_drafts", {"id": saved["draft_id"]}, "read"
+        )
+        assert full["agents"][0]["draft"] == saved["definition"]
         updated = await execute_tool(
             manager,
             task,
@@ -235,13 +324,12 @@ async def test_default_orchmesh_saves_owned_drafts_without_publishing(app, monke
             drafts = list(await session.scalars(select(AgentDefinition)))
             assert len(drafts) == 1
             assert drafts[0].owner_id == owner and drafts[0].published_version is None
+            turn = await prepare(session, task, Claim.current(task))
         # The default assistant, even for an admin, never gains public Skill writes.
-        exposed = {tool["name"] for tool in definitions(True, True)}
+        exposed = toolset(turn).tools.keys()
         assert {"save_agent_draft", "find_skill", "inspect_skill"} <= exposed
         assert "list_skills" not in exposed
         assert not {"import_skill", "edit_skill_file"} & exposed
-        with pytest.raises(ValueError, match="UNAVAILABLE"):
-            await execute_tool(manager, task, "import_skill", {}, "public-write")
 
 
 async def test_authoring_can_list_bind_and_preserve_shared_mcp_connections(
@@ -362,6 +450,7 @@ async def test_agent_authoring_checks_saved_task_and_resource_ownership(
                 {**args, "id": "foreign-agent"},
                 "foreign-a",
             )
+        await execute_tool(manager, task, "save_agent_draft", args, "saved")
         for field, value in (
             ("version_id", "custom-version"),
             ("agent_authoring", False),
@@ -371,6 +460,9 @@ async def test_agent_authoring_checks_saved_task_and_resource_ownership(
                 row = await session.get(Task, tid)
                 change_author(row, field, value)
             # The caller's old in-memory Task still claims it can author.
+            # A prior receipt must not bypass the current authorization check.
+            with pytest.raises(ValueError, match="authoring unavailable"):
+                await execute_tool(manager, task, "save_agent_draft", args, "saved")
             with pytest.raises(ValueError, match="authoring unavailable"):
                 await execute_tool(
                     manager, task, "save_agent_draft", args, "forged-" + field

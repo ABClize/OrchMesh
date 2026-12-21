@@ -462,9 +462,9 @@ async def test_inputs_preserve_owner_and_readonly_boundary(app):
 
 async def test_delegation_exposes_only_separate_start_wait_and_result():
 
-    from orchmesh.platform.tools import definitions
+    from toolkit import all_tools, toolset
 
-    names = {tool["name"] for tool in definitions(True, True)}
+    names = set(toolset(all_tools(None)).tools)
     assert "delegate_task" not in names
     assert {"start_agent_task", "wait_for_tasks", "get_task_result"} <= names
     assert {"bash", "request_execution", "delegate_task"}.isdisjoint(names)

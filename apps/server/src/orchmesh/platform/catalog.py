@@ -4,8 +4,8 @@ import uuid
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
-from sqlalchemy import select
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
+from sqlalchemy import Subquery, case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..storage import (
@@ -21,6 +21,17 @@ from ..storage import (
 )
 from .mcp import McpBinding, agent_mcp_choices, freeze_agent_mcps
 
+# Shared by the complete API definition and partial edits from an authoring tool.
+AgentName = Annotated[str, Field(min_length=1, max_length=120)]
+AgentDescription = Annotated[str, Field(max_length=2000)]
+AgentInstructions = Annotated[str, Field(min_length=1, max_length=32000)]
+Capability = Literal["collaboration", "execution", "web"]
+MAX_BINDINGS = 50
+Keywords = Annotated[str, StringConstraints(strip_whitespace=True, max_length=200)]
+PageSize = Annotated[int, Field(strict=True, ge=1, le=20)]
+PageOffset = Annotated[int, Field(strict=True, ge=0, le=2**31 - 1)]
+SUMMARY_LENGTH = 240
+
 
 class SkillBinding(BaseModel):
     id: str
@@ -29,15 +40,13 @@ class SkillBinding(BaseModel):
 
 class Definition(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    name: str = Field(min_length=1, max_length=120)
-    description: str = Field(default="", max_length=2000)
-    instructions: str = Field(min_length=1, max_length=32000)
-    tools: list[Literal["collaboration", "execution", "web"]] = Field(
-        default_factory=lambda: ["execution", "web"]
-    )
+    name: AgentName
+    description: AgentDescription = ""
+    instructions: AgentInstructions
+    tools: list[Capability] = Field(default_factory=lambda: ["execution", "web"])
     knowledge_ids: list[str] = Field(default_factory=list)
-    skills: list[SkillBinding] = Field(default_factory=list, max_length=50)
-    mcps: list[McpBinding] = Field(default_factory=list, max_length=50)
+    skills: list[SkillBinding] = Field(default_factory=list, max_length=MAX_BINDINGS)
+    mcps: list[McpBinding] = Field(default_factory=list, max_length=MAX_BINDINGS)
 
 
 class MemorySettings(BaseModel):
@@ -59,29 +68,79 @@ class ContextBody(BaseModel):
     agent_id: str | None = None
 
 
-async def published_agent_catalog(session: AsyncSession) -> list[dict]:
-    """Public capability summaries come from the callable published version."""
+def page_info(total: int, limit: int, offset: int) -> dict:
+    end = offset + limit
+    return {
+        "total": total,
+        "limit": limit,
+        "offset": offset,
+        "has_more": end < total,
+        "next_offset": end if end < total else None,
+    }
+
+
+async def search_catalog(
+    session: AsyncSession,
+    catalog: Subquery,
+    query: str,
+    limit: int,
+    offset: int,
+    *,
+    match_id: bool = False,
+) -> tuple[list[dict], dict]:
+    """Page an already permission-scoped projection, never the source definitions."""
+    key, name, description = catalog.c.id, catalog.c.name, catalog.c.description
+    fields = (name, description, key) if match_id else (name, description)
+    filters = [
+        or_(*(field.icontains(term, autoescape=True) for field in fields))
+        for term in query.split()
+    ]
+    total = await session.scalar(
+        select(func.count()).select_from(catalog).where(*filters)
+    )
+    priority = case((key == query, 0), (func.lower(name) == query.lower(), 1), else_=2)
+    # Search full descriptions but only return bounded excerpts to the worker.
+    columns = [c for c in catalog.c if c.key != "description"]
     rows = await session.execute(
-        select(AgentDefinition.id, AgentVersion.id, AgentVersion.definition)
+        select(
+            *columns, func.substr(description, 1, SUMMARY_LENGTH).label("description")
+        )
+        .where(*filters)
+        .order_by(priority, name, key)
+        .limit(limit)
+        .offset(offset)
+    )
+    items = [dict(item) for item in rows.mappings()]
+    return items, page_info(total or 0, limit, offset)
+
+
+async def published_agent_catalog(
+    session: AsyncSession, query: str, limit: int, offset: int
+) -> dict:
+    """Public summaries come from the callable version, never an edited draft."""
+    catalog = (
+        select(
+            AgentDefinition.id,
+            AgentVersion.id.label("version_id"),
+            func.coalesce(AgentVersion.definition["name"].as_string(), "Agent").label(
+                "name"
+            ),
+            func.coalesce(AgentVersion.definition["description"].as_string(), "").label(
+                "description"
+            ),
+        )
         .join(
             AgentVersion,
             (AgentVersion.id == AgentDefinition.published_version)
             & (AgentVersion.agent_id == AgentDefinition.id),
         )
         .where(AgentDefinition.archived.is_(False))
+        .subquery()
     )
-    return sorted(
-        [
-            {
-                "id": identifier,
-                "version_id": version_id,
-                "name": definition.get("name", "Agent"),
-                "description": definition.get("description", ""),
-            }
-            for identifier, version_id, definition in rows
-        ],
-        key=lambda item: (item["name"], item["id"]),
+    agents, page = await search_catalog(
+        session, catalog, query, limit, offset, match_id=True
     )
+    return {"source": "published_agent_catalog", **page, "agents": agents}
 
 
 async def freeze_definition(session, agent):

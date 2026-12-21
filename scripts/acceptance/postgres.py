@@ -8,7 +8,7 @@ import time
 from contextlib import contextmanager
 
 import psycopg
-from psycopg.rows import dict_row
+from psycopg.rows import DictRow, dict_row
 
 
 def until(check, what, seconds=45):
@@ -61,9 +61,9 @@ def connect(container, password):
     assert endpoint.startswith("127.0.0.1:")
     dsn = f"postgresql://orchmesh:{password}@{endpoint}/orchmesh"
 
-    def ready():
+    def ready() -> psycopg.Connection[DictRow] | None:
         try:
-            return psycopg.connect(
+            return psycopg.Connection[DictRow].connect(
                 dsn, autocommit=True, row_factory=dict_row, connect_timeout=2
             )
         except psycopg.OperationalError:

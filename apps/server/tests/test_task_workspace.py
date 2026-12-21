@@ -2,18 +2,21 @@
 
 import hashlib
 import uuid
-from contextlib import aclosing
-from unittest.mock import AsyncMock
+from contextlib import aclosing, asynccontextmanager
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from conftest import authenticated
+from pydantic import ValidationError
+from pydantic_ai.workspaces import CommandResult, Workspace
 from scenarios import admit, configure, start
+from toolkit import invoke
 
 from orchmesh.platform import artifacts, boxes
 from orchmesh.platform.lifecycle import finish
 from orchmesh.platform.operations import local_receipt
 from orchmesh.platform.sandboxes import stage
-from orchmesh.platform.workspace_tools import invoke
+from orchmesh.platform.tool_errors import PlatformToolError
 from orchmesh.storage import Artifact, SandboxBinding, Task
 
 
@@ -104,18 +107,17 @@ def test_input_staging_is_repeatable_and_verifies_id_path_and_digest(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "name,path",
+    "name,args",
     [
-        ("write", "/tmp/f"),
-        ("read", "../other"),
-        ("edit", "/skills/example"),
-        ("glob", "/etc"),
-        ("grep", "/inputs/../untrusted"),
+        ("write", {"path": "/tmp/f", "content": "bad"}),
+        ("read", {"path": "../other"}),
+        ("edit", {"path": "/skills/example", "old_text": "before", "new_text": ""}),
+        ("glob", {"path": "/etc", "pattern": "*"}),
+        ("grep", {"path": "/inputs/../untrusted", "pattern": "test"}),
+        ("present", {"files": [{"path": "ok"}, {"path": "/inputs/ungranted"}]}),
     ],
 )
-async def test_invalid_paths_do_not_start_a_vm(app, monkeypatch, name, path):
-    from orchmesh.platform.tool_errors import PlatformToolError
-
+async def test_invalid_paths_do_not_start_a_vm(app, monkeypatch, name, args):
     manager = configure(app)
     async with aclosing(await authenticated(app)) as client:
         _, _, tid = await admit(manager, client)
@@ -123,8 +125,61 @@ async def test_invalid_paths_do_not_start_a_vm(app, monkeypatch, name, path):
         open_box = AsyncMock()
         monkeypatch.setattr(manager.sandboxes, "open", open_box)
         with pytest.raises(PlatformToolError, match="INVALID_FILE_REQUEST"):
-            await invoke(manager, token, name, {"path": path}, "invalid")
+            await invoke(manager, token, name, args, "invalid")
         open_box.assert_not_called()
+
+
+async def test_malformed_file_arguments_cannot_open_a_workspace(app, monkeypatch):
+    manager = configure(app)
+    async with aclosing(await authenticated(app)) as client:
+        _, _, tid = await admit(manager, client)
+        token = await start(manager, tid)
+        workspace = Mock(side_effect=AssertionError("unexpected VM request"))
+        monkeypatch.setattr(manager.sandboxes, "workspace", workspace)
+        for name, args in [
+            ("read", {"path": "file", "offset": True}),
+            ("read", {"path": "file", "limit": "1"}),
+            ("glob", {"pattern": "*", "owner": "other"}),
+            ("grep", {"pattern": "x", "include_glob": ["*.md"]}),
+            ("write", {"path": "f", "content": "a", "key": "spoof"}),
+            ("edit", {"path": "f", "old_text": "", "new_text": "a"}),
+            ("run_command", {"command": "ls", "timeout": 1.0}),
+            ("run_command", {"command": "ls", "timeout": 301}),
+            ("present", {"files": [{"path": "f", "id": "spoof"}]}),
+            ("present", {"request": {"files": [{"path": "f"}]}}),
+        ]:
+            with pytest.raises(ValidationError):
+                await invoke(manager, token, name, args)
+        workspace.assert_not_called()
+
+
+async def test_replay_reuses_command_receipt_and_refuses_a_different_tool(
+    app, monkeypatch
+):
+    manager = configure(app)
+    guest = Mock(spec=Workspace)
+    guest.run.return_value = CommandResult(exit_code=0, stdout="done", stderr="")
+
+    @asynccontextmanager
+    async def workspace(token):
+        yield guest
+
+    async with aclosing(await authenticated(app)) as client:
+        _, _, tid = await admit(manager, client)
+        token = await start(manager, tid)
+        args = {"command": "python3 report.py"}
+        monkeypatch.setattr(manager.sandboxes, "workspace", workspace)
+        first = await invoke(manager, token, "run_command", args, "one")
+        assert first["stdout"] == "done"
+        monkeypatch.setattr(
+            manager.sandboxes, "workspace", Mock(side_effect=AssertionError("new VM"))
+        )
+        again = await invoke(
+            manager, token, "run_command", {**args, "timeout": 120}, "one"
+        )
+        assert again == first
+        with pytest.raises(PlatformToolError, match="INVALID_FILE_REQUEST"):
+            await invoke(manager, token, "read", {"path": "report.py"}, "one")
 
 
 @pytest.mark.parametrize("ok", [False, True])
@@ -174,7 +229,6 @@ async def test_capacity_survives_worker_replacement_and_requires_confirmed_exit(
 
     from orchmesh.platform import sandboxes as sandbox_api
     from orchmesh.platform.sandboxes import Sandboxes
-    from orchmesh.platform.tool_errors import PlatformToolError
 
     manager = configure(app)
     monkeypatch.setattr(boxes, "policy", lambda _: {})

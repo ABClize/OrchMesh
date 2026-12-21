@@ -6,12 +6,14 @@ from unittest.mock import Mock
 
 import pytest
 from conftest import authenticated
-from scenarios import execute_tool, staged_packages
+from scenarios import admit, configure, execute_tool, staged_packages, start
 from test_model_settings import admin
 from test_models import profiles
+from toolkit import all_tools, toolset
 
 from orchmesh.platform.catalog import freeze_definition
-from orchmesh.platform.tools import definitions
+from orchmesh.platform.coordination import Claim
+from orchmesh.platform.turn import prepare
 from orchmesh.storage import AgentDefinition, AgentVersion, Skill, SkillRevision, Task
 
 
@@ -24,6 +26,61 @@ def bundle(body="Return SKILL_V1.", name="business-proof"):
         )
         z.writestr("proof/scripts/proof.py", 'print("SCRIPT_V1")')
     return stream.getvalue()
+
+
+async def test_skill_lookup_pages_metadata_and_long_previews_without_other_bindings(
+    app,
+):
+    manager = configure(app)
+    client, owner = await admin(app)
+    async with aclosing(client):
+        body = "大" * 5000 + "end-of-preview"
+        package = io.BytesIO(bundle(body, "a-large"))
+        with zipfile.ZipFile(package, "a") as archive:
+            for i in range(25):
+                archive.writestr(
+                    f"proof/assets/file-{i:02}.txt", "hidden asset content"
+                )
+        for data in (package.getvalue(), bundle(name="other-skill")):
+            response = await client.post(
+                "/api/skills/upload", files={"file": ("proof.zip", data)}
+            )
+            assert response.status_code == 200, response.text
+            skill = response.json()
+            await client.put(f"/api/skill-installations/{skill['id']}")
+        cid = (await client.post("/api/conversations")).json()["id"]
+        tid = await manager.admit(owner, cid, "/a-large /other-skill Inspect", "pages")
+        async with manager.db.sessions() as session:
+            task = await session.get(Task, tid)
+        for scope in ("mine", "current", "catalog"):
+            page = await execute_tool(
+                manager, task, "find_skill", {"scope": scope, "limit": 1}, scope
+            )
+            assert page["total"] == 2 and page["next_offset"] == 1
+            assert page["skills"][0]["available_in_current_task"]
+            assert "other-skill" not in str(page) and "current_task_skills" not in page
+            assert "end-of-preview" not in str(page)
+        first = await execute_tool(
+            manager, task, "inspect_skill", {"name": "a-large"}, "first"
+        )
+        assert "other-skill" not in str(first) and "end-of-preview" not in str(first)
+        assert "hidden asset content" not in str(first)
+        second = await execute_tool(
+            manager,
+            task,
+            "inspect_skill",
+            {
+                "id": first["id"],
+                "file_offset": first["next_file_offset"],
+                "content_offset": first["next_content_offset"],
+            },
+            "second",
+        )
+        assert first["definition"]["content"] + second["definition"]["content"] == body
+        assert len(set(first["files"] + second["files"])) == 27
+        assert (
+            second["next_file_offset"] is None and second["next_content_offset"] is None
+        )
 
 
 async def test_skill_permissions_binding_and_immutable_tasks(app, tmp_path):
@@ -121,10 +178,9 @@ async def test_skill_permissions_binding_and_immutable_tasks(app, tmp_path):
             published = await s.get(AgentVersion, record.published_version)
             assert record.draft["skills"][0]["revision"] == changed.json()["revision"]
             assert published.definition["skills"][0]["revision"] == skill["revision"]
-        assert not {"find_skill", "import_skill", "edit_skill_file"} & {
-            t["name"] for t in definitions(False, False)
-        }
-        assert "import_skill" not in {t["name"] for t in definitions(True, False)}
+            turn = await prepare(s, task, Claim.current(task))
+        exposed = toolset(turn).tools.keys()
+        assert not {"find_skill", "import_skill", "edit_skill_file"} & exposed
         with pytest.raises(ValueError, match="authoring unavailable"):
             await execute_tool(app.state.manager, task, "find_skill", {}, "forged")
 
@@ -262,19 +318,13 @@ async def test_disabled_skills_and_builder_admin_boundary(app):
         async with app.state.db.sessions() as s:
             task = await s.get(Task, tid)
             assert (await s.get(Conversation, cid)).creator
+            turn = await prepare(s, task, Claim.current(task))
+            assert "import_skill" not in toolset(turn).tools
         assert (
             await execute_tool(
                 manager, task, "find_skill", {"query": "business"}, "list"
             )
         )["skills"]
-        with pytest.raises(ValueError, match="UNAVAILABLE"):
-            await execute_tool(
-                manager,
-                task,
-                "import_skill",
-                {"source": "owner/repo", "name": "proof"},
-                "forged",
-            )
         assert (
             await other.put(
                 "/api/skills/" + uploaded["id"] + "/state",
@@ -325,15 +375,38 @@ async def test_harness_invocation_policy_and_task_catalog_isolation(app, tmp_pat
             assert [v["name"] for v in bound] == ["manual-only"]
 
 
-def test_platform_tool_schemas_compile_with_pydantic_ai():
+async def test_model_receives_constrained_tools_without_internal_authority(app):
     from jsonschema import Draft202012Validator
+    from pydantic_ai import Agent
+    from pydantic_ai.messages import ModelResponse, TextPart
+    from pydantic_ai.models.function import FunctionModel
 
-    from orchmesh.platform.agent import object_schema, tool
-    from orchmesh.platform.workspace_tools import catalog
+    from orchmesh.platform.dependencies import RunDeps
 
-    all_tools = [
-        {"schema": object_schema(d["parameters"]), **d} for d in definitions(True, True)
-    ] + catalog(True, True)
-    for d in all_tools:
-        Draft202012Validator.check_schema(d["schema"])
-        assert tool(d).name == d["name"]
+    async def model(messages, info):
+        schemas = {t.name: t.parameters_json_schema for t in info.function_tools}
+        for schema in schemas.values():
+            Draft202012Validator.check_schema(schema)
+            assert not {"ctx", "token", "owner_id", "writer_epoch", "key"} & (
+                schema["properties"].keys()
+            )
+        assert {"save_skill_draft", "wait_for_tasks", "run_command"} <= schemas.keys()
+        search = schemas["find_skill"]["properties"]
+        assert search["limit"]["minimum"] == 1
+        assert search["limit"]["maximum"] == 50
+        assert search["offset"]["minimum"] == 0
+        assert search["query"]["maxLength"] == 200
+        assert search["scope"]["default"] == "catalog"
+        draft = Draft202012Validator(schemas["save_agent_draft"])
+        assert draft.is_valid({"id": "draft", "mcps": []})
+        assert not draft.is_valid({"id": "draft", "mcps": None})
+        assert not draft.is_valid({"mcps": [{"id": "m", "token": "forged"}]})
+        assert not draft.is_valid({"skills": [{"id": "s"}]})
+        return ModelResponse(parts=[TextPart("checked")])
+
+    manager = configure(app)
+    async with aclosing(await authenticated(app)) as client:
+        _, _, tid = await admit(manager, client)
+    turn = all_tools(await start(manager, tid))
+    agent = Agent(FunctionModel(model), deps_type=RunDeps, toolsets=[toolset(turn)])
+    assert (await agent.run("Inspect", deps=RunDeps(manager, turn))).output == "checked"

@@ -11,9 +11,11 @@ from sqlalchemy import select
 from test_model_settings import admin
 from test_models import profiles
 from test_skills import bundle
+from toolkit import toolset
 
+from orchmesh.platform.coordination import Claim
 from orchmesh.platform.tool_errors import PlatformToolError
-from orchmesh.platform.tools import definitions
+from orchmesh.platform.turn import prepare
 from orchmesh.storage import (
     Conversation,
     Skill,
@@ -329,6 +331,8 @@ async def test_existing_private_trial_keeps_frozen_resources_and_history(app, tm
         async with app.state.db.sessions() as session:
             task = await session.get(Task, tid)
             assert task.definition["skills"][0]["revision"] == d["revision"]
+            turn = await prepare(session, task, Claim.current(task))
+            assert "save_skill_draft" not in toolset(turn).tools
             await staged_packages(
                 session, task.definition["skills"], tmp_path / "trial"
             )
@@ -423,8 +427,8 @@ async def test_tool_saves_actual_bundle_idempotently_and_survives_workspace_remo
         async with app.state.db.sessions() as session:
             assert len(list(await session.scalars(select(SkillDraft)))) == 1
             assert not list(await session.scalars(select(Skill)))
-        assert "save_skill_draft" in {t["name"] for t in definitions(True, True)}
-        assert "save_skill_draft" not in {t["name"] for t in definitions(False, True)}
+            turn = await prepare(session, task, Claim.current(task))
+            assert "save_skill_draft" in toolset(turn).tools
 
 
 async def test_review_migration_preserves_old_catalog_and_public_history(tmp_path):

@@ -31,6 +31,8 @@ class Scenario:
                 ],
             )
         if "ROOT_VERIFY" in user:
+            if "team" not in seen:
+                return call("team", "load_capability", id="collaboration")
             if "delegate" not in seen:
                 return call(
                     "delegate",
@@ -154,21 +156,14 @@ def scenario(data, model, container, secret):
                 ]
                 assert endings == ["deferred", "completed"]
             print("PASS resumed timeline retains its prefix and separates both turns")
-            assert sorted(model.actions) == sorted(
-                [
-                    "READY",
-                    "delegate",
-                    "wait",
-                    "question",
-                    "CHILD_RESULT_847",
-                    "read",
-                    "ROOT_RESULT_847",
-                ]
-            ), model.actions
+            assert model.actions[:3] == ["READY", "team", "delegate"]
+            # The child can ask before or after its parent starts waiting.
+            assert sorted(model.actions[3:5]) == ["question", "wait"]
+            assert model.actions[5:] == ["CHILD_RESULT_847", "read", "ROOT_RESULT_847"]
             assert not db.execute(
                 "select 1 from pending_action where resolved_at is null"
             ).fetchall()
-            print("PASS two PG and DBOS takeovers, 2 tasks, 7 model calls, 1 answer")
+            print("PASS two PG and DBOS takeovers, 2 tasks, 8 model calls, 1 answer")
 
 
 if __name__ == "__main__":

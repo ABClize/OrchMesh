@@ -1,14 +1,158 @@
+import uuid
 from contextlib import aclosing
 from unittest.mock import Mock
 
 from conftest import authenticated
+from sqlalchemy import Select, event
 from test_model_settings import admin
 from test_models import profiles
 from test_skill_authoring import content, create
 from test_skills import bundle
 
 from orchmesh.platform.mcp import decrypt, encrypt
-from orchmesh.storage import McpServer, Task
+from orchmesh.storage import (
+    Conversation,
+    McpServer,
+    Skill,
+    SkillDraft,
+    SkillInstallation,
+    SkillRevision,
+    Task,
+)
+
+
+def seed_skill(session, owner, name, *, private=False, hidden=False, builtin=False):
+    revision = f"revision-{name}"
+    session.add(
+        SkillRevision(
+            id=revision,
+            definition={
+                "name": name,
+                "description": "Useful",
+                "content": "unrequested body",
+                "invocation": {"userInvocable": not hidden},
+            },
+            files={"private.txt": "unrequested file"},
+        )
+    )
+    if private:
+        session.add(SkillDraft(id=name, owner_id=owner, revision=revision))
+    else:
+        session.add(
+            Skill(
+                id=name,
+                name=name,
+                revision=revision,
+                description="Useful",
+                source="upload",
+                builtin=builtin,
+            )
+        )
+        if not builtin:
+            session.add(SkillInstallation(owner_id=owner, skill_id=name, name=name))
+    return {"id": name, "revision": revision}
+
+
+async def test_skill_menu_batches_metadata_and_filters_private_and_hidden_items(app):
+    client, owner = await admin(app)
+    async with aclosing(client):
+        async with app.state.db.sessions.begin() as session:
+            for i in range(60):
+                seed_skill(session, owner, f"proof-{i}", private=i >= 40)
+            seed_skill(session, owner, "hidden", hidden=True)
+            seed_skill(session, owner, "hidden-draft", hidden=True, private=True)
+            seed_skill(session, uuid.uuid4(), "foreign", private=True)
+            session.add(
+                SkillDraft(
+                    id="published-copy", owner_id=owner, revision="revision-proof-1"
+                )
+            )
+            session.add(
+                Conversation(
+                    id="trial",
+                    user_id=owner,
+                    skill_trial={
+                        "draft_id": "proof-50",
+                        "revision": "revision-proof-50",
+                    },
+                )
+            )
+        sql = []
+
+        def observe(conn, statement, multiparams, params, execution_options):
+            if isinstance(statement, Select) and "skill_revision" in str(statement):
+                sql.append(statement)
+
+        engine = app.state.db.engine.sync_engine
+        event.listen(engine, "before_execute", observe)
+        try:
+            menu = (await client.get("/api/capabilities")).json()["skills"]
+            assert {s["id"] for s in menu} == {f"proof-{i}" for i in range(60)}
+            assert sum(s["kind"] == "draft" for s in menu) == 20
+            assert 1 <= len(sql) <= 3
+            trial = (
+                await client.get("/api/capabilities?conversation_id=trial")
+            ).json()["skills"]
+            assert [s["id"] for s in trial] == ["proof-50"]
+            assert trial[0]["category"] == "当前智能体"
+            assert "unrequested" not in str([menu, trial])
+            for statement in sql:
+                for column in statement.selected_columns:
+                    assert not column.shares_lineage(SkillRevision.files)
+                    assert not column.shares_lineage(SkillRevision.definition)
+        finally:
+            event.remove(engine, "before_execute", observe)
+
+
+async def test_typed_and_picker_skills_share_one_explicit_limit(app):
+    client, owner = await admin(app)
+    app.state.manager.settings.models = profiles()
+    app.state.manager.client = Mock()
+    async with aclosing(client):
+        async with app.state.db.sessions.begin() as session:
+            seed_skill(session, owner, "implicit", builtin=True)
+            skills = [seed_skill(session, owner, f"pick-{i}") for i in range(31)]
+        cid = (await client.post("/api/conversations")).json()["id"]
+        path = f"/api/conversations/{cid}/runs"
+        allowed = " ".join(f"/pick-{i}" for i in range(30))
+        for picked in ([], skills[:1], skills[:30]):
+            rejected = await client.post(
+                path, json={"text": allowed + " /pick-30", "skills": picked}
+            )
+            assert rejected.status_code == 422 and "30" in rejected.json()["detail"]
+        accepted = await client.post(
+            path, json={"text": allowed + " /pick-0 /unknown", "skills": skills[:1]}
+        )
+        assert accepted.status_code == 202, accepted.text
+        async with app.state.db.sessions() as session:
+            task = await session.get(Task, accepted.json()["id"])
+            assert {s["id"] for s in task.definition["skills"]} == {
+                "implicit",
+                *(s["id"] for s in skills[:30]),
+            }
+
+
+async def test_same_name_private_drafts_need_an_explicit_picker_reference(app):
+    client, _ = await admin(app)
+    app.state.manager.settings.models = profiles()
+    app.state.manager.client = Mock()
+    async with aclosing(client):
+        one = await create(client, "First", "same-draft")
+        await create(client, "Second", "same-draft")
+        cid = (await client.post("/api/conversations")).json()["id"]
+        path = f"/api/conversations/{cid}/runs"
+        response = await client.post(path, json={"text": "/same-draft"})
+        assert (
+            response.status_code == 409 and "同名私有草稿" in response.json()["detail"]
+        )
+        picked = {"id": one["id"], "kind": "draft", "revision": one["revision"]}
+        result = await client.post(
+            path, json={"text": "/same-draft", "skills": [picked]}
+        )
+        assert result.status_code == 202, result.text
+        async with app.state.db.sessions() as session:
+            task = await session.get(Task, result.json()["id"])
+            assert task.definition["skills"][0]["id"] == one["id"]
 
 
 async def test_mcp_is_private_direct_settings_and_automatically_available(app):

@@ -1,5 +1,4 @@
 import asyncio
-import fcntl
 import time
 import uuid
 from collections.abc import AsyncIterable
@@ -14,10 +13,9 @@ from sqlalchemy import select
 
 from .accounts import UserRead
 from .auth import Auth, bearer
-from .bootstrap import bootstrap
 from .config import Settings
-from .logging import application_logging, failure, logger
-from .platform.capabilities import ExplicitSkill
+from .logging import failure, logger
+from .platform.capabilities import MAX_EXPLICIT_SKILLS, ExplicitSkill
 from .projects import ProjectRead
 from .storage import Conversation, Database, User
 from .workspace import router as workspace_router
@@ -81,7 +79,9 @@ class Prompt(BaseModel):
     request_id: str = Field(default_factory=lambda: str(uuid.uuid4()), max_length=128)
     text: str = Field(min_length=1, max_length=32000)
     quote: str | None = Field(default=None, min_length=1, max_length=32000)
-    skills: list[ExplicitSkill] = Field(default_factory=list, max_length=30)
+    skills: list[ExplicitSkill] = Field(
+        default_factory=list, max_length=MAX_EXPLICIT_SKILLS
+    )
 
 
 class RunRead(BaseModel):
@@ -122,20 +122,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app):
-        with (settings.data_dir / "runtime.lock").open("a") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            with application_logging(settings):
-                try:
-                    from .platform.builtin_skills import ensure_builtins
+        from .platform.worker import worker
 
-                    async with db.sessions.begin() as session:
-                        await ensure_builtins(session)
-                    await bootstrap(db, settings)
-                    await manager.start()
-                    yield
-                finally:
-                    await manager.close()
-                    await db.engine.dispose()
+        async with worker(manager):
+            yield
 
     app = FastAPI(title="OrchMesh", lifespan=lifespan, openapi_url="/api/openapi.json")
     from fastapi.exceptions import RequestValidationError

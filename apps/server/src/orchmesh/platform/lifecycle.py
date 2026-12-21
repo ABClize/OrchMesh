@@ -5,25 +5,35 @@ from dataclasses import dataclass
 from typing import Literal
 
 from fastapi import HTTPException
+from pydantic_ai import Conversation
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..storage import PendingAction, SandboxBinding, Task, utc
+from . import history
 from .artifacts import publish
 from .coordination import Claim, NoLongerActive, claim, locked_task, same_tree
 from .dispatch import Dispatch
 from .operations import outstanding
-from .pauses import Action, clock, notify_waiters, pause, resolve
+from .pauses import Action, clock, deferred_actions, notify_waiters, pause, resolve
 
 Outcome = Literal["succeeded", "failed", "expired", "cancelled"]
 
 
 @dataclass(frozen=True)
-class Next:
-    token: Claim | None = None
-    results: dict | None = None
-    timeout: float | None = None
-    state: dict | None = None
+class Resume:
+    token: Claim
+    results: dict
+
+
+@dataclass(frozen=True)
+class Wait:
+    timeout: float | None
+
+
+@dataclass(frozen=True)
+class Join:
+    pause_id: str
 
 
 async def actions(session, task):
@@ -167,6 +177,37 @@ async def finish(
     )
 
 
+async def publish_turn(
+    session: AsyncSession,
+    dispatch: Dispatch,
+    token: Claim,
+    conversation: Conversation,
+    summary: str | None,
+    workspace: dict,
+) -> str | None:
+    """Commit the history and its pending batch or delivery in one transaction."""
+    task = await locked_task(session, token.task_id)
+    token.verify(task)
+    pending = conversation.deferred_tool_requests
+    if (pending is None) == (summary is None):
+        raise ValueError("Expected either a final answer or a deferred batch")
+    cursor = await history.save(session, task, conversation)
+    if pending is not None:
+        return await pause(
+            session,
+            token,
+            deferred_actions(pending),
+            question_timeout=dispatch.settings.question_timeout,
+        )
+    return await finish(
+        session,
+        dispatch,
+        token,
+        "succeeded",
+        {"summary": summary, **workspace, **cursor},
+    )
+
+
 async def fail_boundary(
     session: AsyncSession,
     dispatch: Dispatch,
@@ -199,7 +240,7 @@ async def fail_boundary(
 
 async def advance(
     session: AsyncSession, dispatch: Dispatch, tid: str, pid: str
-) -> Next | None:
+) -> Resume | Wait | Join | None:
     task = await locked_task(session, tid)
     if task.status != "waiting" or task.pause_id != pid:
         raise NoLongerActive
@@ -213,13 +254,12 @@ async def advance(
     ]
     expired = bool(deadlines and min(deadlines) <= at)
     if unresolved and not expired:
-        return Next(
+        return Wait(
             timeout=(min(deadlines) - at).total_seconds() if deadlines else None
         )
     task.pause_id = None
     task.writer_epoch += 1
     token = Claim.current(task)
-    state = rows[0].payload.get("state", {})
     if expired:
         for row in unresolved:
             resolve(row, at, closed="expired")
@@ -227,15 +267,14 @@ async def advance(
         join = await finish(
             session, dispatch, token, "expired", {"error": "提问已超时。"}
         )
-        return Next(state={"join": join}) if join else None
+        return Join(join) if join else None
     if rows[0].kind == "join":
         candidate = rows[0].payload
         await _settle(
             session, dispatch, task, candidate["outcome"], candidate["result"]
         )
         return None
-    return Next(
+    return Resume(
         token=token,
         results={r.call_id: r.resolution["result"] for r in rows},
-        state=state,
     )

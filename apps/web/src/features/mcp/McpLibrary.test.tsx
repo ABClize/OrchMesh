@@ -330,3 +330,12 @@ test("SSE can defer namespaced load_tools without a loader collision", async () 
     ),
   );
 });
+
+test("an on-demand connection needs an initial catalog before use", async () => {
+  vi.mocked(platformRequest).mockResolvedValue([
+    { ...connection, tool_loading: "on-demand", probe: null },
+  ]);
+  library();
+  expect(await screen.findByText(/生成工具目录/)).toBeVisible();
+  expect(screen.getByRole("button", { name: "测试连接" })).toBeEnabled();
+});

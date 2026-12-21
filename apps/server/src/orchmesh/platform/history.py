@@ -6,6 +6,17 @@ from typing import Any
 
 from pydantic_ai import Conversation
 from pydantic_ai.conversation import ConversationTypeAdapter
+from pydantic_ai.messages import (
+    CapabilityLoadDeltaPart,
+    InstructionBaselinePart,
+    InstructionDeltaPart,
+    LoadCapabilityReturnPart,
+    ModelRequest,
+    NativeToolSearchReturnPart,
+    ToolAvailabilityDeltaPart,
+    ToolReturnPart,
+    ToolSearchReturnPart,
+)
 from pydantic_ai.usage import RunUsage
 from pydantic_ai_harness.conversation_store import PostgresConversationStore
 from sqlalchemy import text
@@ -64,6 +75,55 @@ async def load(session: AsyncSession, task: Task, *, resuming: bool) -> Conversa
     if not resuming:
         conversation.usage = RunUsage()
     return conversation
+
+
+def for_next_task(conversation: Conversation, inherited: int) -> Conversation:
+    """Keep calls paired, but discard previous tasks' transient model configuration.
+
+    Pydantic AI replays typed evidence from history. Project only the inherited
+    prefix, never the current task's paused requests or the stored Harness log.
+    """
+    messages = list(conversation.messages)
+    if not 0 <= inherited <= len(messages):
+        raise ValueError("Invalid history prefix")
+    for i, message in enumerate(messages[:inherited]):
+        if not isinstance(message, ModelRequest):
+            # Native search records its matches on the provider's response.
+            if any(isinstance(p, NativeToolSearchReturnPart) for p in message.parts):
+                messages[i] = replace(
+                    message,
+                    parts=[
+                        replace(
+                            p, content={"discovered_tools": []}, provider_details=None
+                        )
+                        if isinstance(p, NativeToolSearchReturnPart)
+                        else p
+                        for p in message.parts
+                    ],
+                )
+            continue
+        parts = []
+        for part in message.parts:
+            if isinstance(
+                part,
+                (
+                    CapabilityLoadDeltaPart,
+                    ToolAvailabilityDeltaPart,
+                    InstructionBaselinePart,
+                    InstructionDeltaPart,
+                ),
+            ):
+                continue
+            if isinstance(part, (LoadCapabilityReturnPart, ToolSearchReturnPart)):
+                part = ToolReturnPart(
+                    part.tool_name,
+                    "上次任务已结束，按需重新加载。",
+                    part.tool_call_id,
+                    timestamp=part.timestamp,
+                )
+            parts.append(part)
+        messages[i] = replace(message, parts=parts, instructions=None)
+    return replace(conversation, messages=messages)
 
 
 def pack(conversation: Conversation) -> bytes:

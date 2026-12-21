@@ -140,11 +140,12 @@ async def select_agent(session, user, selected: str, requested_version: str | No
 
 
 def connection_grant(item: McpServer) -> dict:
-    # Detect rotation without putting even an encrypted credential into a workflow.
+    # Credentials and an on-demand catalog can change independently.
     return {
         "id": item.id,
         "name": item.name,
         "revision": hashlib.sha256(item.encrypted_config.encode()).hexdigest(),
+        "catalog_revision": (item.last_probe or {}).get("catalog_revision"),
     }
 
 

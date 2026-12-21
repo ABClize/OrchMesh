@@ -1,18 +1,25 @@
 from contextlib import aclosing
+from dataclasses import replace
 
 import pytest
 from conftest import authenticated
-from scenarios import configure, execute_tool
+from pydantic_ai import Agent
+from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart
+from pydantic_ai.models.function import FunctionModel
+from scenarios import admit, configure, execute_tool, start
 from test_agent_mcp import connection
 from test_model_settings import admin
 from test_skill_installations import public_skill
+from toolkit import all_tools, invoke
 
+from orchmesh.platform.dependencies import RunDeps
 from orchmesh.platform.tool_errors import PlatformToolError
+from orchmesh.platform.tools import capabilities
 from orchmesh.storage import AgentDefinition, Knowledge, Task
 
 
 async def test_agent_partial_edits_preserve_resources_and_bad_ids_do_not_create(
-    app, monkeypatch
+    app,
 ):
     manager = configure(app)
     client, owner = await admin(app)
@@ -78,40 +85,43 @@ async def test_agent_partial_edits_preserve_resources_and_bad_ids_do_not_create(
 
 
 async def test_invalid_tool_arguments_explain_fields_without_echoing_content(
-    app, monkeypatch
+    app,
 ):
     manager = configure(app)
-    client = await authenticated(app)
-    async with aclosing(client):
-        import uuid
+    async with aclosing(await authenticated(app)) as client:
+        _, _, tid = await admit(manager, client)
+        token = await start(manager, tid)
+        turn = replace(all_tools(token), preload=("authoring", "collaboration"))
+        deps = RunDeps(manager, turn)
 
-        owner = uuid.UUID((await client.get("/api/me")).json()["id"])
-        cid = (await client.post("/api/conversations")).json()["id"]
-        tid = await manager.admit(
-            owner, cid, "Invalid parameters", "invalid-parameters"
+        async def respond(messages, info):
+            if len(messages) == 1:
+                return ModelResponse([ToolCallPart(name, args, "bad")])
+            feedback = messages[-1].parts[0]
+            assert feedback.outcome == "retried"
+            assert field in str(feedback.content)
+            assert marker not in str(feedback.content)
+            return ModelResponse([TextPart("corrected")])
+
+        agent = Agent(
+            FunctionModel(respond),
+            deps_type=RunDeps,
+            capabilities=capabilities(),
         )
-        async with app.state.db.sessions() as session:
-            task = await session.get(Task, tid)
         marker = "private-argument-must-not-be-echoed"
-        for index, (name, args, field) in enumerate(
+        for name, args, field in (
             (
-                (
-                    "save_agent_draft",
-                    {"name": "Helper", "instructions": "Work", "tools": [marker]},
-                    "tools",
-                ),
-                ("find_skill", {"limit": 51, "query": marker}, "limit"),
-                ("find_skill", {marker: "unknown argument"}, "<field>"),
-            )
+                "save_agent_draft",
+                {"name": "Helper", "instructions": "Work", "tools": [marker]},
+                "tools",
+            ),
+            ("find_skill", {"limit": 51, "query": marker}, "limit"),
+            ("find_skill", {marker: "unknown argument"}, "<field>"),
+            ("wait_for_tasks", {"task_ids": []}, "task_ids"),
         ):
-            with pytest.raises(PlatformToolError) as invalid:
-                await execute_tool(manager, task, name, args, f"invalid-{index}")
-            assert invalid.value.code == "INVALID_TOOL_ARGUMENTS"
-            assert field in invalid.value.public_message
-            assert marker not in str(invalid.value)
-        empty = await execute_tool(
-            manager, task, "search_knowledge", {"query": "proof"}, "empty-knowledge"
-        )
+            result = await agent.run("Check", deps=deps)
+            assert result.output == "corrected"
+        empty = await invoke(manager, token, "search_knowledge", {"query": "proof"})
         assert empty["sources"] == [] and empty["searched_documents"] == 0
         assert empty["reason"] == "no_authorized_knowledge"
         assert "尚未进行内容匹配" in empty["message"]
@@ -122,12 +132,10 @@ async def test_collaboration_errors_give_the_next_valid_action(app):
 
     from orchmesh.platform.lifecycle import advance
     from orchmesh.platform.pauses import Action, pause
-    from orchmesh.platform.tools import invoke
 
     async with aclosing(await authenticated(app)) as client:
         manager, parent = await series(app, client, 0)
         for name, args, code, recovery in [
-            ("wait_for_tasks", {"task_ids": []}, "INVALID_TARGETS", "list_agent_tasks"),
             (
                 "get_task_result",
                 {"task_id": "unrelated"},

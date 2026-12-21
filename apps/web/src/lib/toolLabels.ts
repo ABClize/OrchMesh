@@ -1,6 +1,7 @@
 const labels: Readonly<Record<string, string>> = {
   run_command: "运行命令",
   search_tools: "查找可用工具",
+  load_capability: "加载能力",
   bash: "运行命令",
   pwsh: "运行命令",
   read: "读取文件",

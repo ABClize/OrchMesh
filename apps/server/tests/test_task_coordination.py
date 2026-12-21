@@ -165,7 +165,7 @@ def answer_for(pause, value="华东"):
 
 async def test_multiple_waits_freeze_different_snapshots_and_atomic_answer(app):
 
-    from orchmesh.platform.lifecycle import advance, finish
+    from orchmesh.platform.lifecycle import Wait, advance, finish
     from orchmesh.platform.pauses import Action, pause
 
     async with aclosing(await authenticated(app)) as client:
@@ -185,7 +185,7 @@ async def test_multiple_waits_freeze_different_snapshots_and_atomic_answer(app):
         async with begin() as session:
             await finish(session, service, left, "succeeded", {"summary": "10"})
         async with begin() as session:
-            assert (await advance(session, service, root.task_id, pid)).token is None
+            assert isinstance(await advance(session, service, root.task_id, pid), Wait)
             await finish(session, service, right, "failed", {"error": "unknown"})
 
         send = service.client.send_bulk_in_transaction
@@ -200,7 +200,7 @@ async def test_multiple_waits_freeze_different_snapshots_and_atomic_answer(app):
         assert send.call_count == before + 1
         send.side_effect = None
         async with begin() as session:
-            assert (await advance(session, service, root.task_id, pid)).token is None
+            assert isinstance(await advance(session, service, root.task_id, pid), Wait)
         for _ in range(2):
             assert (await client.post(url, json=answer_for(pid))).status_code == 200
         assert send.call_count == 4
@@ -225,7 +225,7 @@ async def test_cycles_include_automatic_join_and_reuse_does_not_own_stop(app):
     import pytest
 
     from orchmesh.platform.coordination import NoLongerActive
-    from orchmesh.platform.lifecycle import advance, confirm_stop, finish
+    from orchmesh.platform.lifecycle import Wait, advance, confirm_stop, finish
     from orchmesh.platform.pauses import Action, pause
 
     def wait(target):
@@ -262,7 +262,7 @@ async def test_cycles_include_automatic_join_and_reuse_does_not_own_stop(app):
         async with begin() as session:
             await confirm_stop(session, service, b.task_id)
         async with begin() as session:
-            assert (await advance(session, service, root.task_id, join)).token is None
+            assert isinstance(await advance(session, service, root.task_id, join), Wait)
             ready = await advance(session, service, a.task_id, left)
             assert ready.results["w"]["tasks"][0]["status"] == "cancelled"
         async with begin() as session:
@@ -278,7 +278,7 @@ async def test_cycles_include_automatic_join_and_reuse_does_not_own_stop(app):
 
 
 async def test_expiration_stops_subtree_and_preserves_the_failure_reason(app):
-    from orchmesh.platform.lifecycle import advance, confirm_stop
+    from orchmesh.platform.lifecycle import Join, advance, confirm_stop
     from orchmesh.platform.pauses import pause
 
     async with aclosing(await authenticated(app)) as client:
@@ -292,7 +292,9 @@ async def test_expiration_stops_subtree_and_preserves_the_failure_reason(app):
             )
         ).status_code == 409
         async with begin() as session:
-            join = (await advance(session, service, root.task_id, pid)).state["join"]
+            decision = await advance(session, service, root.task_id, pid)
+            assert isinstance(decision, Join)
+            join = decision.pause_id
         url = f"/api/conversations/{root.conversation_id}/tasks"
         assert [t["status"] for t in (await client.get(url)).json()] == [
             "waiting",
