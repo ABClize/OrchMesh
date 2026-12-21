@@ -1,0 +1,110 @@
+--- a/apps/server/src/orchmesh/platform/agent.py
++++ b/apps/server/src/orchmesh/platform/agent.py
+@@ -26,5 +26,4 @@
+ from . import remote_tools, tools, transcript, web_tools, workspace_tools
+ from .authoring import agent_author
+-from .catalog import published_agent_catalog
+ from .context import fit_history
+ from .coordination import Claim
+@@ -113,6 +112,4 @@
+             for item in skills
+         ]
+-    if "collaboration" in permissions:
+-        data["agents"] = await published_agent_catalog(session)
+     if memory:
+         data["preferences"] = list(
+--- a/apps/server/src/orchmesh/platform/catalog.py
++++ b/apps/server/src/orchmesh/platform/catalog.py
+@@ -6,5 +6,5 @@
+ from fastapi import APIRouter, Depends, HTTPException
+ from pydantic import BaseModel, ConfigDict, Field, ValidationError
+-from sqlalchemy import select
++from sqlalchemy import func, or_, select
+ from sqlalchemy.ext.asyncio import AsyncSession
+
+@@ -60,8 +60,11 @@
+
+
+-async def published_agent_catalog(session: AsyncSession) -> list[dict]:
+-    """Public capability summaries come from the callable published version."""
+-    rows = await session.execute(
+-        select(AgentDefinition.id, AgentVersion.id, AgentVersion.definition)
++async def published_agent_catalog(
++    session: AsyncSession, query: str = "", offset: int = 0
++) -> dict:
++    name = AgentVersion.definition["name"].as_string()
++    summary = AgentVersion.definition["description"].as_string()
++    stmt = (
++        select(AgentDefinition.id, AgentVersion.id, name, func.substr(summary, 1, 160))
+         .join(
+             AgentVersion,
+@@ -71,16 +74,24 @@
+         .where(AgentDefinition.archived.is_(False))
+     )
+-    return sorted(
+-        [
+-            {
+-                "id": identifier,
+-                "version_id": version_id,
+-                "name": definition.get("name", "Agent"),
+-                "description": definition.get("description", ""),
+-            }
+-            for identifier, version_id, definition in rows
++    if term := query.strip():
++        stmt = stmt.where(
++            or_(
++                name.icontains(term, autoescape=True),
++                summary.icontains(term, autoescape=True),
++            )
++        )
++    rows = (
++        await session.execute(
++            stmt.order_by(name, AgentDefinition.id).limit(6).offset(offset)
++        )
++    ).all()
++    return {
++        "source": "published_agent_catalog",
++        "agents": [
++            {"id": aid, "version_id": vid, "name": title, "description": desc or ""}
++            for aid, vid, title, desc in rows[:5]
+         ],
+-        key=lambda item: (item["name"], item["id"]),
+-    )
++        "next_offset": offset + 5 if len(rows) > 5 else None,
++    }
+
+
+--- a/apps/server/src/orchmesh/platform/tools.py
++++ b/apps/server/src/orchmesh/platform/tools.py
+@@ -52,12 +52,12 @@
+             "name": "discover_agents",
+             "description": (
+-                "Query the live catalog of published reusable agents. "
+-                "The default OrchMesh prompt already includes a published-agent "
+-                "catalog. Use this to refresh it during execution, or to obtain "
+-                "it when no catalog is included in this task. "
+-                "Returns agent IDs for start_agent_task. Drafts are excluded. "
+-                "Existing assignments are shown by list_agent_tasks."
++                "Find published agents by a name or purpose substring. "
++                "Read five at a time. "
++                "Use the exact agent and version IDs for delegation."
+             ),
+-            "parameters": {},
++            "parameters": {
++                "query": {"type": "string", "maxLength": 120},
++                "offset": {"type": "integer", "minimum": 0, "maximum": 10000},
++            },
+         },
+         {
+@@ -468,10 +468,5 @@
+             from .catalog import published_agent_catalog
+
+-            agents = await published_agent_catalog(session)
+-            return {
+-                "source": "published_agent_catalog",
+-                "total": len(agents),
+-                "agents": agents,
+-            }
++            return await published_agent_catalog(session, **args)
+         if name == "search_knowledge":
+             from .knowledge import search

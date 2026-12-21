@@ -1,0 +1,104 @@
+--- a/apps/server/src/orchmesh/platform/mcp.py
++++ b/apps/server/src/orchmesh/platform/mcp.py
+@@ -80,6 +80,10 @@
+     return item
+
+
++def probe_summary(probe: dict) -> dict:
++    return {k: v for k, v in probe.items() if k != "_catalog"}
++
++
+ async def read_server(session, settings, item):
+     config = decrypt(settings, item)
+     return {
+@@ -90,7 +94,9 @@
+         "tool_loading": config["toolLoading"],
+         "enabled": item.enabled,
+         "has_credentials": bool(config.get("headers")),
+-        "probe": item.last_probe,
++        "probe": probe_summary(item.last_probe)
++        if item.last_probe is not None
++        else None,
+     }
+
+
+@@ -98,11 +104,12 @@
+     from .remote_tools import list_tools
+
+     try:
++        tools = await list_tools(config, settings)
+         return {
++            "_catalog": tools if config["toolLoading"] == "on-demand" else None,
+             "tools": [
+-                {"name": t["name"], "description": t["description"]}
+-                for t in await list_tools(config, settings)
+-            ]
++                {"name": t["name"], "description": t["description"]} for t in tools
++            ],
+         }
+     except Exception:
+         raise ValueError("MCP 连接失败，请检查地址和鉴权设置") from None
+@@ -309,6 +316,6 @@
+             if item.encrypted_config != original_config:
+                 raise HTTPException(409, "检测期间连接配置已改变，请重新检测")
+             item.last_probe = result
+-        return result
++        return probe_summary(result)
+
+     return api
+--- a/apps/server/src/orchmesh/platform/remote_tools.py
++++ b/apps/server/src/orchmesh/platform/remote_tools.py
+@@ -95,6 +95,10 @@
+ async def list_tools(config, settings):
+     async with asyncio.timeout(25), _connection(config, settings) as server:
+         tools = await server.list_tools()
++    return describe(config, tools)
++
++
++def describe(config, tools):
+     result = []
+     for t in tools:
+         if not local_schema(t.input_schema):
+@@ -140,7 +144,11 @@
+             raise PlatformToolError(
+                 "MCP_REVOKED", "连接已改变或不再授权，请重新提交任务。"
+             )
+-        result.append({**decrypt(settings, row), "serverName": binding["name"]})
++        cached = (row.last_probe or {}).get("_catalog")
++        if name is None and cached is not None:
++            result.append({"serverName": binding["name"], "snapshot": cached})
++        else:
++            result.append({**decrypt(settings, row), "serverName": binding["name"]})
+     return result
+
+
+@@ -149,6 +157,8 @@
+     slots = asyncio.Semaphore(6)
+
+     async def read(config):
++        if "snapshot" in config:
++            return config["snapshot"]
+         async with slots:
+             try:
+                 return await list_tools(config, settings)
+@@ -184,6 +194,20 @@
+             asyncio.timeout(50),
+             _connection(servers[0], service.settings) as server,
+         ):
++            if spec["deferred"]:
++                try:
++                    live = describe(servers[0], await server.list_tools())
++                    matches = [x for x in live if x["name"] == name]
++                    async with service.db.sessions.begin() as session:
++                        task = await authorized(session, token)
++                        await profiles(
++                            session, service.settings, task, spec["connection"]
++                        )
++                except Exception:
++                    matches = []
++                if matches != [spec]:
++                    result = {"error": "MCP_NOT_SENT", "message": "请重新检测连接"}
++                    return await record(service, token, key, name, args, result)
+             value = await server.direct_call_tool(spec["remote"], args)
+             result = to_jsonable_python(value, bytes_mode="base64")
+             if len(json.dumps(result, ensure_ascii=False)) > 128000:

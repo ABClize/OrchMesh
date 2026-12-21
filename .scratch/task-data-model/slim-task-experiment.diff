@@ -1,0 +1,153 @@
+--- a/apps/server/src/orchmesh/platform/admission.py
++++ b/apps/server/src/orchmesh/platform/admission.py
+@@ -257,5 +257,4 @@
+     # A Task writes to a private Harness branch. Cancelling a deferred turn
+     # cannot leave unpaired tool calls on the next root's model history.
+-    session_key = str(uuid.uuid4())
+     prior = (
+         (previous.resolution or {}) if previous else (conversation.session_fork or {})
+@@ -292,5 +291,4 @@
+             request_body=request.model_dump(mode="json"),
+             execution_spec=spec.model_dump(mode="json"),
+-            session_key=session_key,
+             start_after_entry=prior.get("head"),
+             retry_of=retry_of,
+--- a/apps/server/src/orchmesh/platform/agent.py
++++ b/apps/server/src/orchmesh/platform/agent.py
+@@ -9,5 +9,4 @@
+     Agent,
+     DeferredToolRequests,
+-    DeferredToolResults,
+     ModelResolutionContext,
+     RunContext,
+@@ -325,8 +324,16 @@
+
+ async def run(runtime, turn: Turn, conversation, answers):
++    pending = conversation.deferred_tool_requests
++    results = None
++    if answers is not None:
++        if pending is None:
++            raise ValueError("Missing deferred calls")
++        results = pending.build_results(calls=answers)
++        if pending.remaining(results) is not None:
++            raise ValueError("Incomplete pause")
+     return await runtime.run(
+         turn.prompt if answers is None else None,
+         conversation=conversation,
+-        deferred_tool_results=DeferredToolResults(calls=answers) if answers else None,
++        deferred_tool_results=results,
+         deps=turn,
+         model="orchmesh:" + turn.model["key"],
+--- a/apps/server/src/orchmesh/platform/durable.py
++++ b/apps/server/src/orchmesh/platform/durable.py
+@@ -6,5 +6,5 @@
+
+ from dbos import DBOS, AsyncSQLAlchemyDatasource, DBOSClient
+-from pydantic_ai import Conversation, DeferredToolRequests
++from pydantic_ai import Conversation
+ from pydantic_ai.exceptions import RunTimedOut, UsageLimitExceeded
+ from pydantic_ai.messages import ModelRequest
+@@ -87,9 +87,9 @@
+     token.verify(task)
+     cursor = await history.save(session, task, conversation)
+-    if isinstance(output, DeferredToolRequests):
++    if (pending := conversation.deferred_tool_requests) is not None:
+         return await pause(
+             session,
+             token,
+-            agent.actions(output),
++            agent.actions(pending),
+             question_timeout=current().settings.question_timeout,
+             state={**state, **cursor},
+@@ -140,5 +140,5 @@
+ class RunResult:
+     conversation: Conversation | None = None
+-    output: str | DeferredToolRequests | None = None
++    output: str | None = None
+     error: str | None = None
+
+@@ -160,5 +160,6 @@
+             result = await agent.run(runtime, turn, history.unpack(packed), answers)
+             return RunResult(
+-                history.window(result.conversation, turn.offset), result.output
++                history.window(result.conversation, turn.offset),
++                result.output if isinstance(result.output, str) else None,
+             )
+         except NoLongerActive:
+@@ -206,5 +207,7 @@
+         await seal(tid, token)
+         return await mark_failure(tid, result.error, token)
+-    if result.conversation is None or result.output is None:
++    if result.conversation is None or (
++        result.output is None and result.conversation.deferred_tool_requests is None
++    ):
+         raise NoLongerActive
+
+--- a/apps/server/src/orchmesh/storage.py
++++ b/apps/server/src/orchmesh/storage.py
+@@ -239,5 +239,4 @@
+     request_body: Mapped[dict] = mapped_column(JSON_VALUE)
+     execution_spec: Mapped[dict] = mapped_column(JSON_VALUE)
+-    session_key: Mapped[str] = mapped_column(String(128), index=True)
+     start_after_entry: Mapped[str | None] = mapped_column(String(128))
+     retry_of: Mapped[str | None] = mapped_column(String(64))
+@@ -369,5 +368,5 @@
+     @property
+     def session_id(self) -> str:
+-        return self.inputs.session_key
++        return self.id
+
+     @property
+--- a/apps/server/src/orchmesh/admin_tasks.py
++++ b/apps/server/src/orchmesh/admin_tasks.py
+@@ -75,7 +75,6 @@
+     # Root turns share a logical conversation, each child owns its own history.
+     return case(
+-        (is_archive(), TaskInput.session_key),
+         (Task.parent_id.is_(None), Task.conversation_id),
+-        else_=TaskInput.session_key,
++        else_=Task.id,
+     )
+
+--- a/apps/server/migrations/platform_versions/r20261220_task_control.py
++++ b/apps/server/migrations/platform_versions/r20261220_task_control.py
+@@ -87,5 +87,4 @@
+             request_body JSONB NOT NULL,
+             execution_spec JSONB NOT NULL,
+-            session_key VARCHAR(128) NOT NULL,
+             start_after_entry VARCHAR(128),
+             retry_of VARCHAR(64),
+@@ -94,7 +93,4 @@
+     """)
+     op.execute("""
+-        CREATE INDEX ix_task_input_session_key ON task_input (session_key)
+-    """)
+-    op.execute("""
+         CREATE TABLE delegation (
+             caller_id VARCHAR(64) NOT NULL,
+@@ -184,10 +180,10 @@
+     """)
+     op.execute("""
+-        INSERT INTO task_input(task_id, request_body, execution_spec, session_key)
++        INSERT INTO task_input(task_id, request_body, execution_spec)
+         SELECT id, jsonb_build_object('prompt', prompt),
+             jsonb_build_object('legacy', true, 'agent_id', agent_id, 'model', model,
+                 'agent_name', coalesce(definition->>'name', 'Agent'),
+                 'definition', jsonb_build_object('name', coalesce(definition->>'name', 'Agent')),
+-                'sandbox', sandbox), coalesce(session_id,id)
++                'sandbox', sandbox)
+         FROM task_v1_archive
+     """)
+--- a/scripts/acceptance/platform_recovery.py
++++ b/scripts/acceptance/platform_recovery.py
+@@ -53,7 +53,8 @@
+ def identities(db, root):
+     return db.execute(
+-        """select t.id, t.parent_id, i.session_key,t.version_id,t.pause_id,
++        """select t.id, t.parent_id, c.conversation_id AS session_key,t.version_id,t.pause_id,
+         w.status,w.recovery_attempts
+-        from task t join task_input i on i.task_id=t.id
++        from task t
++        join orchmesh_ai_conv_records c on c.conversation_id=t.id and c.scope=t.owner_id::text
+         join dbos.workflow_status w on w.workflow_uuid=t.id
+         where root_id=%s order by t.parent_id nulls first""",

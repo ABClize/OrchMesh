@@ -1,0 +1,211 @@
+--- a/apps/server/src/orchmesh/platform/pauses.py
++++ b/apps/server/src/orchmesh/platform/pauses.py
+@@ -8,5 +8,4 @@
+ from dataclasses import dataclass
+ from datetime import datetime, timedelta
+-from graphlib import CycleError, TopologicalSorter
+ from typing import Literal
+
+@@ -61,22 +60,45 @@
+
+
+-async def wait_graph(session, tree: dict[str, Task]) -> dict[str, set[str]]:
+-    graph = {key: set() for key in tree}
++def ready(mode: str | None, ids: list[str], done: set[str]) -> bool:
++    return (any if mode == "any" else all)(i in done for i in ids)
++
++
++async def can_finish_first(
++    session: AsyncSession, tree: dict[str, Task], caller: str
++) -> set[str]:
++    """Find a possible settlement prefix that excludes the current caller.
++
++    All new waits come from this one task. Assuming the previous state can
++    settle, every call satisfied by this prefix can be accepted together.
++    Parent obligations already cover explicit joins. Human input and receipts
++    may arrive independently. Revoked callers no longer await their old calls.
++    """
++    waits: dict[str, list[tuple[str | None, list[str]]]] = {key: [] for key in tree}
+     for t in tree.values():
+-        if t.parent_id in graph and not t.outcome:
+-            graph[t.parent_id].add(t.id)
++        if t.parent_id in tree and not t.outcome:
++            waits[t.parent_id].append(("all", [t.id]))
+     rows = await session.scalars(
+         select(PendingAction).where(
+             PendingAction.task_id.in_(tree),
+             PendingAction.resolved_at.is_(None),
+-            PendingAction.kind.in_(("wait", "join")),
++            PendingAction.kind == "wait",
+         )
+     )
+     for row in rows:
+-        if row.pause_id == tree[row.task_id].pause_id:
+-            graph[row.task_id].update(
+-                k for k in row.depends_on or [] if k in tree and not tree[k].outcome
+-            )
+-    return graph
++        t = tree[row.task_id]
++        if t.status == "waiting" and row.pause_id == t.pause_id:
++            waits[t.id].append((row.wait_mode, row.depends_on or []))
++    done = {k for k, task in tree.items() if task.outcome}
++    while True:
++        additional = {
++            key
++            for key, rules in waits.items()
++            if key != caller
++            and key not in done
++            and all(ready(mode, ids, done) for mode, ids in rules)
++        }
++        if not additional:
++            return done
++        done.update(additional)
+
+
+@@ -94,5 +116,5 @@
+     token.verify(task)
+     tree = {t.id: t for t in await session.scalars(same_tree(task))}
+-    graph = await wait_graph(session, tree)
++    eligible = await can_finish_first(session, tree, task.id)
+     at = await clock(session)
+     pid = str(uuid.uuid4())
+@@ -118,18 +140,10 @@
+             pending.depends_on = list(dict.fromkeys(data["task_ids"]))
+             pending.wait_mode = data["mode"]
+-            if not try_wait(pending, tree, at):
+-                before = graph[task.id]
+-                graph[task.id] = before.union(
+-                    k for k in (pending.depends_on or []) if not tree[k].outcome
+-                )
+-                try:
+-                    TopologicalSorter(graph).prepare()
+-                except CycleError:
+-                    graph[task.id] = before
+-                    if action.kind == "join":
+-                        raise ValueError("Invalid creation tree") from None
+-                    resolve(
+-                        pending, at, result={"error": "这会造成循环等待，请调整分工。"}
+-                    )
++            if not try_wait(pending, tree, at) and not ready(
++                pending.wait_mode, pending.depends_on or [], eligible
++            ):
++                if action.kind == "join":
++                    raise ValueError("Invalid creation tree")
++                resolve(pending, at, result={"error": "这会造成循环等待，请调整分工。"})
+         session.add(pending)
+     return pid
+--- /dev/null
++++ b/apps/server/tests/test_wait_research.py
+@@ -0,0 +1,112 @@
++"""Check OR waits against the active creation tree under both arrival orders."""
++
++from contextlib import aclosing
++
++import pytest
++from conftest import authenticated
++from test_task_coordination import series
++
++from orchmesh.platform.lifecycle import advance, finish
++from orchmesh.platform.pauses import Action, pause
++from orchmesh.storage import PendingAction
++
++
++def wait(call_id, *tasks, mode="all"):
++    return Action(
++        call_id, "wait", {"task_ids": [t.task_id for t in tasks], "mode": mode}
++    )
++
++
++@pytest.mark.parametrize("first_or", [False, True])
++async def test_live_or_escape(app, first_or):
++    async with aclosing(await authenticated(app)) as client:
++        service, root, a, b, d = await series(app, client, 3)
++        begin = service.db.sessions.begin
++        pairs = [(a, wait("either", b, d, mode="any")), (b, wait("just_a", a))]
++        (x, one), (y, two) = pairs if first_or else reversed(pairs)
++        async with begin() as session:
++            p = await pause(session, x, [one])
++        async with begin() as session:
++            q = await pause(session, y, [two, wait("safe", d)])
++        async with begin() as session:
++            for key in [
++                (x.task_id, p, one.call_id),
++                (y.task_id, q, two.call_id),
++                (y.task_id, q, "safe"),
++            ]:
++                row = await session.get(PendingAction, key)
++                assert row and row.resolution is None
++            await finish(session, service, d, "succeeded", {})
++        async with begin() as session:
++            a_pause, b_pause = (p, q) if first_or else (q, p)
++            a_ready = await advance(session, service, a.task_id, a_pause)
++            assert [t["status"] for t in a_ready.results["either"]["tasks"]] == [
++                "waiting",
++                "succeeded",
++            ]
++            assert (await advance(session, service, b.task_id, b_pause)).token is None
++            await finish(session, service, a_ready.token, "succeeded", {})
++        async with begin() as session:
++            b_ready = await advance(session, service, b.task_id, b_pause)
++            assert b_ready.results["just_a"]["tasks"][0]["status"] == "succeeded"
++            await finish(session, service, b_ready.token, "succeeded", {})
++        async with begin() as session:
++            assert await finish(session, service, root, "succeeded", {}) is None
++
++
++async def test_or_escape_and_cyclic_all(app):
++    async with aclosing(await authenticated(app)) as client:
++        service, _, a, b, d = await series(app, client, 3)
++        begin = service.db.sessions.begin
++        async with begin() as session:
++            await pause(session, b, [wait("just_a", a)])
++        async with begin() as session:
++            p = await pause(
++                session, a, [wait("either", b, d, mode="any"), wait("both", b, d)]
++            )
++        async with begin() as session:
++            assert (await advance(session, service, a.task_id, p)).token is None
++            await finish(session, service, d, "failed", {"error": "failed"})
++        async with begin() as session:
++            done = await advance(session, service, a.task_id, p)
++            assert done.results["either"]["tasks"][1]["status"] == "failed"
++            assert "循环" in done.results["both"]["error"]
++
++
++async def test_all_exits_closed(app):
++    async with aclosing(await authenticated(app)) as client:
++        service, _, a, b, d = await series(app, client, 3)
++        begin = service.db.sessions.begin
++        async with begin() as session:
++            await pause(session, b, [wait("just_a", a)])
++        async with begin() as session:
++            await pause(session, d, [wait("just_b", b)])
++        async with begin() as session:
++            p = await pause(session, a, [wait("either", b, d, mode="any")])
++        async with begin() as session:
++            done = await advance(session, service, a.task_id, p)
++            assert "循环" in done.results["either"]["error"]
++
++
++async def test_already_satisfied_or(app):
++    async with aclosing(await authenticated(app)) as client:
++        service, root, a, b, d = await series(app, client, 3)
++        begin = service.db.sessions.begin
++        async with begin() as session:
++            await finish(session, service, d, "failed", {"error": "failed"})
++        async with begin() as session:
++            await pause(session, b, [wait("just_a", a)])
++        async with begin() as session:
++            p = await pause(
++                session,
++                a,
++                [
++                    wait("either", b, d, mode="any"),
++                    wait("self", a, d, mode="any"),
++                    wait("ancestor", root, d, mode="any"),
++                ],
++            )
++        async with begin() as session:
++            done = await advance(session, service, a.task_id, p)
++            for key in ("either", "self", "ancestor"):
++                assert done.results[key]["tasks"][1]["status"] == "failed"

@@ -1,0 +1,130 @@
+--- a/apps/server/src/orchmesh/platform/agent.py
++++ b/apps/server/src/orchmesh/platform/agent.py
+@@ -13,7 +13,13 @@
+     RunContext,
+     Tool,
+ )
+-from pydantic_ai.capabilities import AbstractCapability, ResolveModelId, ToolSearch
++from pydantic_ai.capabilities import (
++    AbstractCapability,
++    Capability,
++    DynamicCapability,
++    ResolveModelId,
++    ToolSearch,
++)
+ from pydantic_ai.durable_exec.dbos import DBOSDurability
+ from pydantic_ai.toolsets import DynamicToolset, FunctionToolset
+ from pydantic_ai.usage import UsageLimits
+@@ -44,6 +50,7 @@
+     timeout: int
+     request_limit: int
+     history_base: int = 0
++    preload_author: bool = False
+
+
+ def object_schema(props: dict) -> dict:
+@@ -147,6 +154,18 @@
+         0,
+         spec["run_timeout"],
+         spec["task_request_limit"],
++        preload_author=author
++        and any(
++            item["name"] == "agent-creator"
++            and item.get("kind") != "draft"
++            and any(
++                v["kind"] == "published"
++                and v["id"] == item["id"]
++                and v["revision"] == item["revision"]
++                for v in definition.get("input_capabilities", {}).get("skills", [])
++            )
++            for item in skills
++        ),
+     )
+
+
+@@ -188,7 +207,7 @@
+         except HTTPException as exc:
+             return {"error": exc.status_code, "message": str(exc.detail)}
+
+-    return Tool.from_schema(
++    registered = Tool.from_schema(
+         invoke,
+         name=name,
+         description=spec["description"],
+@@ -196,10 +215,62 @@
+         takes_ctx=True,
+         sequential=True,
+     )
++    registered.defer_loading = bool(spec.get("deferred"))
++    return registered
++
++
++FAMILIES = {
++    "authoring": "创建和修改智能体或技能，查找可绑定的技能和连接。",
++    "collaboration": "发现已发布助手，委派、等待和领取结果。",
++    "workspace": "查找、修改文件，运行命令和交付成果。",
++}
++AUTHORING = {
++    "save_skill_draft",
++    "find_skill",
++    "inspect_skill",
++    "list_mcp_servers",
++    "list_agent_drafts",
++    "save_agent_draft",
++}
++
++
++def family(spec):
++    if spec.get("connection"):
++        return None
++    if spec["name"] in AUTHORING:
++        return "authoring"
++    if spec["name"] in tools.COLLABORATION:
++        return "collaboration"
++    if spec.get("workspace") and spec["name"] != "read":
++        return "workspace"
++    return None
+
+
+ async def available(ctx: RunContext[Turn]):
+-    return FunctionToolset([tool(spec) for spec in ctx.deps.catalog], id="authorized")
++    return FunctionToolset(
++        [tool(s) for s in ctx.deps.catalog if not family(s)], id="authorized"
++    )
++
++
++def delayed(group):
++    def select(ctx: RunContext[Turn]):
++        selected = [s for s in ctx.deps.catalog if family(s) == group]
++        if not selected:
++            return None
++
++        def activate(ctx: RunContext[Turn]):
++            return FunctionToolset([tool(s) for s in selected], id=group + "_functions")
++
++        return Capability(
++            id=group,
++            description=FAMILIES[group],
++            defer_loading=not (group == "authoring" and ctx.deps.preload_author),
++            toolsets=[
++                DynamicToolset(activate, id=group + "_specs", per_run_step=False)
++            ],
++        )
++
++    return DynamicCapability(select, id=group + "_source")
+
+
+ class InspectRequest(AbstractCapability[Turn]):
+@@ -270,11 +341,8 @@
+                     "Find authorized MCP tools by purpose before calling them. "
+                     "Try English keywords and short phrases in the user's language."
+                 ),
+-                tools=lambda ctx, t: any(
+-                    spec["name"] == t.name and spec.get("deferred")
+-                    for spec in ctx.deps.catalog
+-                ),
+             ),
++            *(delayed(group) for group in FAMILIES),
+             InspectRequest(),
+         ],
+         toolsets=[DynamicToolset(available, per_run_step=False, id="catalog")],

@@ -1,0 +1,195 @@
+--- a/apps/server/src/orchmesh/platform/tools.py
++++ b/apps/server/src/orchmesh/platform/tools.py
+@@ -6,5 +6,5 @@
+ from pydantic_ai import CallDeferred
+
+-from ..storage import AgentDefinition, Memory, Operation, Preference, Task
++from ..storage import ACTIVE, AgentDefinition, Memory, Operation, Preference, Task
+ from .coordination import Claim, authorized, delegate, task_result, task_statuses
+ from .operations import check_receipt, local_receipt
+@@ -145,5 +145,5 @@
+             "description": (
+                 "Collect your own delegated or reused task's final result and files. "
+-                "Active tasks return status only. Use wait_for_tasks first. "
++                "If active, wait for the result. Start independent tasks first. "
+                 "Read delivered files at input_path or pass their IDs in input_ids."
+             ),
+@@ -442,5 +442,8 @@
+     if name == "get_task_result":
+         try:
+-            return await task_result(service, token, args["task_id"])
++            result = await task_result(service, token, args["task_id"])
++            if result["status"] in ACTIVE:
++                raise CallDeferred()
++            return result
+         except HTTPException as exc:
+             if exc.status_code != 404:
+--- a/apps/server/src/orchmesh/platform/agent.py
++++ b/apps/server/src/orchmesh/platform/agent.py
+@@ -302,4 +302,16 @@
+                 )
+             )
++        elif call.tool_name == "get_task_result":
++            pending.append(
++                Action(
++                    key,
++                    "wait",
++                    {
++                        "task_ids": [call.args_as_dict()["task_id"]],
++                        "mode": "all",
++                        "collect": True,
++                    },
++                )
++            )
+         elif call.tool_name == "wait_for_tasks":
+             args = call.args_as_dict()
+--- a/apps/server/src/orchmesh/platform/coordination.py
++++ b/apps/server/src/orchmesh/platform/coordination.py
+@@ -252,38 +252,42 @@
+     async with service.db.sessions.begin() as session:
+         actor = await authorized(session, token, collaboration=True)
+-        task = await session.scalar(same_tree(actor).where(Task.id == task_id))
+-        assignment = await session.scalar(
+-            select(Delegation)
+-            .where(Delegation.caller_id == actor.id, Delegation.target_id == task_id)
+-            .order_by(
+-                Delegation.collected_at.is_(None),
+-                Delegation.turn_id,
+-                Delegation.call_id,
+-            )
+-            .limit(1)
++        return await collect(session, actor, task_id)
++
++
++async def collect(session, actor: Task, task_id: str) -> dict:
++    task = await session.scalar(same_tree(actor).where(Task.id == task_id))
++    assignment = await session.scalar(
++        select(Delegation)
++        .where(Delegation.caller_id == actor.id, Delegation.target_id == task_id)
++        .order_by(
++            Delegation.collected_at.is_(None),
++            Delegation.turn_id,
++            Delegation.call_id,
+         )
+-        if not task or not assignment:
+-            raise HTTPException(404, "Task not found")
+-        data = status(task)
+-        if task.outcome:
+-            data["result"] = (task.resolution or {}).get("summary")
+-            data["error"] = task.error
+-            data["artifacts"] = []
+-        if task.outcome == "succeeded":
+-            if not assignment.collected_at:
+-                assignment.collected_at = now_utc()
+-            files = await session.scalars(
+-                select(Artifact)
+-                .where(
+-                    Artifact.task_id == task.id,
+-                    Artifact.owner_id == actor.owner_id,
+-                    Artifact.conversation_id == actor.conversation_id,
+-                )
+-                .order_by(Artifact.id)
++        .limit(1)
++    )
++    if not task or not assignment:
++        raise HTTPException(404, "Task not found")
++    data = status(task)
++    if task.outcome:
++        data["result"] = (task.resolution or {}).get("summary")
++        data["error"] = task.error
++        data["artifacts"] = []
++    if task.outcome == "succeeded":
++        if not assignment.collected_at:
++            assignment.collected_at = now_utc()
++        files = await session.scalars(
++            select(Artifact)
++            .where(
++                Artifact.task_id == task.id,
++                Artifact.owner_id == actor.owner_id,
++                Artifact.conversation_id == actor.conversation_id,
+             )
+-            for row in files:
+-                info = file_summary(row)
+-                if "execution" in actor.definition.get("tools", []):
+-                    info["input_path"] = f"/inputs/{row.id}/{row.name}"
+-                data["artifacts"].append(info)
+-        return data
++            .order_by(Artifact.id)
++        )
++        for row in files:
++            info = file_summary(row)
++            if "execution" in actor.definition.get("tools", []):
++                info["input_path"] = f"/inputs/{row.id}/{row.name}"
++            data["artifacts"].append(info)
++    return data
+--- a/apps/server/src/orchmesh/platform/lifecycle.py
++++ b/apps/server/src/orchmesh/platform/lifecycle.py
+@@ -11,5 +11,13 @@
+ from ..storage import PendingAction, SandboxBinding, Task, utc
+ from .artifacts import publish
+-from .coordination import Claim, NoLongerActive, claim, locked_task, same_tree
++from .coordination import (
++    Claim,
++    NoLongerActive,
++    authorized,
++    claim,
++    collect,
++    locked_task,
++    same_tree,
++)
+ from .dispatch import Dispatch
+ from .operations import outstanding
+@@ -235,7 +243,20 @@
+         )
+         return None
++    results = {r.call_id: r.resolution["result"] for r in rows}
++    reads = [
++        r
++        for r in rows
++        if r.kind == "wait"
++        and r.payload.get("collect")
++        and "tasks" in results[r.call_id]
++    ]
++    if reads:
++        await session.flush()
++        actor = await authorized(session, token, collaboration=True)
++        for row in reads:
++            results[row.call_id] = await collect(session, actor, row.depends_on[0])
+     return Next(
+         token=token,
+-        results={r.call_id: r.resolution["result"] for r in rows},
++        results=results,
+         state=state,
+     )
+--- a/scripts/acceptance/platform_recovery.py
++++ b/scripts/acceptance/platform_recovery.py
+@@ -41,7 +41,4 @@
+                 )
+             child = json.loads(seen["delegate"])["task_id"]
+-            if "wait" not in seen:
+-                return call("wait", "wait_for_tasks", task_ids=[child])
+-            assert "succeeded" in seen["wait"]
+             if "read" not in seen:
+                 return call("read", "get_task_result", task_id=child)
+@@ -159,5 +156,4 @@
+                     "READY",
+                     "delegate",
+-                    "wait",
+                     "question",
+                     "CHILD_RESULT_847",
+@@ -166,9 +162,14 @@
+                 ]
+             ), model.actions
++            assert db.execute(
++                """SELECT collected_at IS NOT NULL AS collected FROM delegation
++                   WHERE caller_id=%s AND target_id=%s""",
++                (root, child),
++            ).fetchall() == [{"collected": True}]
+             assert not db.execute(
+                 "select 1 from pending_action where resolved_at is null"
+             ).fetchall()
+-            print("PASS two PG and DBOS takeovers, 2 tasks, 7 model calls, 1 answer")
++            print("PASS two PG and DBOS takeovers, 2 tasks, 6 model calls, 1 answer")
+
+
+ if __name__ == "__main__":

@@ -1,0 +1,11 @@
+--- a/apps/server/src/orchmesh/platform/agent.py
++++ b/apps/server/src/orchmesh/platform/agent.py
+@@ -330,7 +330,7 @@
+         deferred_tool_results=DeferredToolResults(calls=answers) if answers else None,
+         deps=turn,
+         model="orchmesh:" + turn.model["key"],
+-        instructions=turn.instructions,
++        spec={"instructions": turn.instructions},
+         timeout=turn.timeout,
+         usage_limits=UsageLimits(request_limit=turn.request_limit),
+     )

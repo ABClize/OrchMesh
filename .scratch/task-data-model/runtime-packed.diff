@@ -1,0 +1,65 @@
+--- a/apps/server/src/orchmesh/platform/durable.py
++++ b/apps/server/src/orchmesh/platform/durable.py
+@@ -4,7 +4,6 @@
+ from dataclasses import dataclass, replace
+
+ from dbos import DBOS, AsyncSQLAlchemyDatasource, DBOSClient
+-from pydantic_ai import Conversation
+ from pydantic_ai.exceptions import RunTimedOut, UsageLimitExceeded
+ from pydantic_ai.messages import ModelRequest
+
+@@ -20,7 +19,7 @@
+
+ @dataclass(frozen=True)
+ class RunResult:
+-    conversation: Conversation | None = None
++    conversation: bytes | None = None
+     summary: str | None = None
+     error: str | None = None
+
+@@ -159,7 +158,7 @@
+                     runtime, app, turn, history.unpack(packed), answers
+                 )
+                 return RunResult(
+-                    history.window(result.conversation, turn.offset),
++                    history.pack(history.window(result.conversation, turn.offset)),
+                     result.output if isinstance(result.output, str) else None,
+                 )
+             except NoLongerActive:
+@@ -195,19 +194,25 @@
+         tid = token.task_id
+         try:
+             result = await run_agent_turn(token, answers)
++            conversation = (
++                history.unpack(result.conversation)
++                if result.conversation is not None
++                else None
++            )
+         except Exception as exc:
++            conversation = None
+             failure("task.run", exc, task_id=tid)
+             result = RunResult(error="执行中断，未能取得本轮结果。")
+         if result.error:
+             await seal(tid, token)
+             return await mark_failure(tid, result.error, token)
+-        if result.conversation is None:
++        if conversation is None:
+             raise NoLongerActive
+
+         # Replay can return a completed child with no stream events. Rebuild only
+         # this task's suffix. Uncommitted present receipts stay pending.
+         try:
+-            app.live[tid] = transcript.project(result.conversation.messages)
++            app.live[tid] = transcript.project(conversation.messages)
+         except Exception as exc:
+             failure("task.preview", exc, task_id=tid)
+
+@@ -219,7 +224,7 @@
+                 tid, "无法保存工作区。请检查容量或沙盒状态，原有快照未覆盖。", token
+             )
+         try:
+-            return await publish(token, result.conversation, result.summary, state)
++            return await publish(token, conversation, result.summary, state)
+         except NoLongerActive:
+             raise
+         except Exception as exc:

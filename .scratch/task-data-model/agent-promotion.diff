@@ -1,0 +1,226 @@
+--- a/apps/server/src/orchmesh/storage.py
++++ b/apps/server/src/orchmesh/storage.py
+@@ -94,6 +94,7 @@
+     name: Mapped[str] = mapped_column(String(120))
+     description: Mapped[str] = mapped_column(Text, default="")
+     draft: Mapped[dict] = mapped_column(JSON, default=dict)
++    candidate_version: Mapped[str | None] = mapped_column(String(64))
+     published_version: Mapped[str | None] = mapped_column(String(64))
+     archived: Mapped[bool] = mapped_column(default=False)
+     created_at: Mapped[str] = mapped_column(
+--- a/apps/server/src/orchmesh/platform/admission.py
++++ b/apps/server/src/orchmesh/platform/admission.py
+@@ -116,17 +116,28 @@
+     trial = selected.startswith("draft:")
+     identifier = selected.removeprefix("draft:")
+     agent = await session.get(
+-        AgentDefinition, identifier, with_for_update={"read": True}
++        AgentDefinition, identifier, with_for_update=True if trial else {"read": True}
+     )
+     if not agent or agent.archived or (trial and agent.owner_id != user.id):
+         raise HTTPException(404, "Agent not found")
+     if trial:
+-        version = AgentVersion(
+-            id=str(uuid.uuid4()),
+-            agent_id=agent.id,
+-            definition=await freeze_definition(session, agent),
++        frozen = await freeze_definition(session, agent)
++        candidate = (
++            await session.get(AgentVersion, agent.candidate_version)
++            if agent.candidate_version
++            else None
+         )
+-        session.add(version)
++        if (
++            not candidate
++            or candidate.agent_id != agent.id
++            or candidate.definition != frozen
++        ):
++            candidate = AgentVersion(
++                id=str(uuid.uuid4()), agent_id=agent.id, definition=frozen
++            )
++            session.add(candidate)
++            agent.candidate_version = candidate.id
++        version = candidate
+     else:
+         if not agent.published_version:
+             raise HTTPException(404, "Published agent not found")
+@@ -218,6 +229,11 @@
+                 session, user, selected, request.version_id
+             )
+             version_id, base = version.id, version.definition
++            if selected.startswith("draft:") and (
++                conversation.session_fork
++                or (previous and previous.version_id != version_id)
++            ):
++                raise HTTPException(409, "请新开试跑对话")
+             effective = copy.deepcopy(base)
+             servers = await bound_servers(session, agent.owner_id, base.get("mcps", []))
+         else:
+--- a/apps/server/src/orchmesh/platform/catalog.py
++++ b/apps/server/src/orchmesh/platform/catalog.py
+@@ -1,6 +1,5 @@
+ """Agent drafts, immutable publication and owner-scoped durable user context."""
+
+-import uuid
+ from typing import Annotated, Literal
+
+ from fastapi import APIRouter, Depends, HTTPException
+@@ -16,7 +15,6 @@
+     Memory,
+     Preference,
+     Task,
+-    TaskInput,
+     User,
+ )
+ from .mcp import McpBinding, agent_mcp_choices, freeze_agent_mcps
+@@ -46,6 +44,7 @@
+
+ class Publication(BaseModel):
+     confirm: bool
++    trial_task_id: str
+
+
+ class CommentBody(BaseModel):
+@@ -168,8 +167,10 @@
+     async def export_draft(session, agent):
+         return {**export(agent), **await draft_publication_state(session, agent)}
+
+-    async def editable(session, identifier, user):
+-        agent = await session.get(AgentDefinition, identifier)
++    async def editable(session, identifier, user, *, lock=False):
++        agent = await session.get(
++            AgentDefinition, identifier, with_for_update=True if lock else None
++        )
+         if not agent or (agent.owner_id != user.id and not user.is_superuser):
+             raise HTTPException(404, "Agent not found")
+         return agent
+@@ -274,7 +275,9 @@
+         user: Annotated[User, Depends(auth.current_user)],
+     ) -> dict:
+         async with db.sessions.begin() as session:
+-            agent = await editable(session, agent_id, user)
++            agent = await editable(session, agent_id, user, lock=True)
++            if agent.archived:
++                raise HTTPException(409, "已归档")
+             from .skills import freeze_skills
+
+             try:
+@@ -288,6 +291,8 @@
+                 item = await session.get(Knowledge, identifier)
+                 if not item or item.owner_id != agent.owner_id:
+                     raise HTTPException(422, "只能添加此智能体所属用户的知识。")
++            if agent.draft != body.model_dump():
++                agent.candidate_version = None
+             agent.name, agent.description, agent.draft = (
+                 body.name,
+                 body.description,
+@@ -305,41 +310,54 @@
+         if body.confirm is not True:
+             raise HTTPException(422, "请确认发布后再继续。")
+         async with db.sessions.begin() as session:
+-            agent = await editable(session, agent_id, user)
+-            frozen = await freeze_definition(session, agent)
+-            trials = (
+-                await session.scalars(
+-                    select(Task)
+-                    .join(TaskInput, TaskInput.task_id == Task.id)
+-                    .where(
+-                        TaskInput.execution_spec["agent_id"].as_string()
+-                        == "draft:" + agent.id,
+-                        Task.owner_id == agent.owner_id,
+-                        Task.outcome == "succeeded",
+-                    )
+-                )
+-            ).all()
+-            if not any(
+-                definition_with_resource_defaults(trial.definition)
+-                == definition_with_resource_defaults(frozen)
+-                for trial in trials
++            agent = await editable(session, agent_id, user, lock=True)
++            if agent.archived:
++                raise HTTPException(409, "已归档")
++            trial = await session.get(Task, body.trial_task_id)
++            if (
++                not trial
++                or trial.owner_id != agent.owner_id
++                or trial.parent_id is not None
++                or trial.outcome != "succeeded"
++                or trial.agent_id != "draft:" + agent.id
++                or not trial.version
++                or trial.version.agent_id != agent.id
++                or agent.candidate_version != trial.version_id
+             ):
+-                raise HTTPException(409, "请先完成一次当前草稿的试运行，再发布。")
+-            version = AgentVersion(
+-                id=str(uuid.uuid4()), agent_id=agent.id, definition=frozen
+-            )
+-            session.add(version)
+-            agent.published_version = version.id
++                raise HTTPException(409, "请选择当前候选版本的成功试跑")
++            frozen = await freeze_definition(session, agent)
++            if trial.version.definition != frozen:
++                raise HTTPException(409, "发布内容已改变")
++            # Trial-time skill selection may narrow the candidate, never extend it.
++            if any(item not in frozen["skills"] for item in trial.definition["skills"]):
++                raise HTTPException(409, "试跑使用了额外技能")
++            agent.published_version = trial.version_id
+             await session.flush()
+             result = await export_draft(session, agent)
+         return result
+
++    @api.post("/agents/{agent_id}/unpublish")
++    async def unpublish(
++        agent_id: str,
++        expected_version: str,
++        user: Annotated[User, Depends(auth.current_user)],
++    ) -> dict:
++        async with db.sessions.begin() as session:
++            agent = await editable(session, agent_id, user, lock=True)
++            if agent.archived or agent.published_version != expected_version:
++                raise HTTPException(409, "请刷新后再下架")
++            agent.published_version = None
++            agent.candidate_version = None
++        return {"status": "unpublished"}
++
+     @api.delete("/agents/{agent_id}")
+     async def archive(
+         agent_id: str, user: Annotated[User, Depends(auth.current_user)]
+     ) -> dict:
+         async with db.sessions.begin() as session:
+-            agent = await editable(session, agent_id, user)
++            agent = await editable(session, agent_id, user, lock=True)
++            agent.candidate_version = None
++            agent.published_version = None
+             agent.archived = True
+         return {"status": "archived"}
+
+--- a/apps/server/src/orchmesh/platform/tools.py
++++ b/apps/server/src/orchmesh/platform/tools.py
+@@ -386,6 +386,8 @@
+             id=identifier, owner_id=task.owner_id, name=definition["name"]
+         )
+         session.add(agent)
++    if agent.draft != definition:
++        agent.candidate_version = None
+     agent.name, agent.description, agent.draft = (
+         definition["name"],
+         definition["description"],
+--- /dev/null
++++ b/apps/server/migrations/platform_versions/t_lab_candidate.py
+@@ -0,0 +1,15 @@
++"""Research only. Attach the current candidate to the editable agent."""
++
++import sqlalchemy as sa
++from alembic import op
++
++revision = "pub_lab_candidate"
++down_revision = "s20261220_collect"
++
++
++def upgrade():
++    op.add_column("agent_definition", sa.Column("candidate_version", sa.String(64)))
++
++
++def downgrade():
++    op.drop_column("agent_definition", "candidate_version")

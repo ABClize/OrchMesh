@@ -1,0 +1,63 @@
+--- a/apps/server/src/orchmesh/platform/agent.py
++++ b/apps/server/src/orchmesh/platform/agent.py
+@@ -188,7 +188,7 @@
+         except HTTPException as exc:
+             return {"error": exc.status_code, "message": str(exc.detail)}
+
+-    return Tool.from_schema(
++    registered = Tool.from_schema(
+         invoke,
+         name=name,
+         description=spec["description"],
+@@ -196,6 +196,35 @@
+         takes_ctx=True,
+         sequential=True,
+     )
++    registered.defer_loading = bool(spec.get("deferred") or family(spec))
++    return registered
++
++
++FAMILIES = {
++    "authoring": "创建和修改智能体或技能，查找可绑定的技能和连接。",
++    "collaboration": "发现已发布助手，委派、等待和领取结果。",
++    "workspace": "查找、修改文件，运行命令和交付成果。",
++}
++AUTHORING = {
++    "save_skill_draft",
++    "find_skill",
++    "inspect_skill",
++    "list_mcp_servers",
++    "list_agent_drafts",
++    "save_agent_draft",
++}
++
++
++def family(spec):
++    if spec.get("connection"):
++        return None
++    if spec["name"] in AUTHORING:
++        return "authoring"
++    if spec["name"] in tools.COLLABORATION:
++        return "collaboration"
++    if spec.get("workspace") and spec["name"] != "read":
++        return "workspace"
++    return None
+
+
+ async def available(ctx: RunContext[Turn]):
+@@ -267,13 +296,10 @@
+             ToolSearch(
+                 strategy=remote_tools.search_catalog,
+                 tool_description=(
+-                    "Find authorized MCP tools by purpose before calling them. "
++                    "Find authorized tools for creating agents, skills, "
++                    "delegation, files, commands or MCP. "
+                     "Try English keywords and short phrases in the user's language."
+                 ),
+-                tools=lambda ctx, t: any(
+-                    spec["name"] == t.name and spec.get("deferred")
+-                    for spec in ctx.deps.catalog
+-                ),
+             ),
+             InspectRequest(),
+         ],

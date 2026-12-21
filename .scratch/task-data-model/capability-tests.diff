@@ -1,0 +1,92 @@
+--- a/apps/server/tests/test_agent_discovery.py
++++ b/apps/server/tests/test_agent_discovery.py
+@@ -63,7 +63,7 @@
+             task = await session.get(Task, tid)
+         result = await execute_tool(manager, task, "discover_agents", {}, "discover")
+         assert result["source"] == "published_agent_catalog"
+-        assert result["total"] == 1
++        assert result["next_offset"] is None
+         assert result["agents"] == [
+             {
+                 "id": "published",
+@@ -75,12 +75,11 @@
+         assert "private-instructions" not in str(result)
+
+
+-async def test_orchmesh_prompt_contains_current_published_catalog_on_followups(
+-    app, monkeypatch
+-):
++async def test_fresh_discovery_without_injecting_catalog_on_followups(app, monkeypatch):
+     from test_task_coordination import published
+
+     from orchmesh.platform.agent import prepare
++    from orchmesh.platform.catalog import published_agent_catalog
+     from orchmesh.platform.lifecycle import finish
+
+     manager = configure(app)
+@@ -95,10 +94,19 @@
+             async with manager.db.sessions.begin() as session:
+                 turn = await prepare(session, await session.get(Task, tid), token)
+                 await finish(session, manager, token, "succeeded", {"summary": "done"})
+-                return turn.instructions
++                for text in (
++                    "Next Helper",
++                    "Catalog Helper",
++                    "Current capability",
++                    "只提供报价",
++                    "SECRET",
++                ):
++                    assert text not in turn.instructions
++                return await published_agent_catalog(session, query="helper")
+
+         first = await request("one")
+-        assert "Catalog Helper" in first and "只提供报价" not in first
++        assert [a["name"] for a in first["agents"]] == ["Catalog Helper"]
++        assert "只提供报价" not in str(first)
+         async with manager.db.sessions.begin() as session:
+             agent = await session.get(AgentDefinition, aid)
+             updated = AgentVersion(
+@@ -113,8 +121,40 @@
+             session.add(updated)
+             agent.published_version = updated.id
+         second = await request("two")
+-        assert "Next Helper" in second and "Current capability" in second
+-        assert "Catalog Helper" not in second and "SECRET" not in second
++        assert second["agents"] == [
++            {
++                "id": aid,
++                "name": "Next Helper",
++                "version_id": "two",
++                "description": "Current capability",
++            }
++        ]
++        assert "SECRET" not in str(second)
+         async with manager.db.sessions.begin() as session:
+             (await session.get(AgentDefinition, aid)).archived = True
+-        assert "Next Helper" not in await request("three")
++        assert (await request("three"))["agents"] == []
++
++
++async def test_discovery_caps_pages_and_escapes_wildcards(app):
++    from test_task_coordination import published
++
++    from orchmesh.platform.catalog import published_agent_catalog
++
++    manager = configure(app)
++    async with aclosing(await authenticated(app)) as client:
++        owner = uuid.UUID((await client.get("/api/me")).json()["id"])
++        expected = {await published(manager, owner, name="同名") for _ in range(7)}
++        other = await published(manager, owner, name="折扣 5%_")
++        async with manager.db.sessions() as session:
++            first = await published_agent_catalog(session, query="同名")
++            assert first["next_offset"] == 5
++            second = await published_agent_catalog(
++                session, query="同名", offset=first["next_offset"]
++            )
++            assert second["next_offset"] is None
++            assert len(first["agents"]) == 5 and len(second["agents"]) == 2
++            rows = first["agents"] + second["agents"]
++            assert [a["id"] for a in rows] == sorted(expected)
++            for term in ("%", "_"):
++                result = await published_agent_catalog(session, query=term)
++                assert [a["id"] for a in result["agents"]] == [other]

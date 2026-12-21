@@ -1,0 +1,141 @@
+--- a/apps/server/src/orchmesh/platform/agent.py
++++ b/apps/server/src/orchmesh/platform/agent.py
+@@ -15,6 +15,12 @@
+ )
+ from pydantic_ai.capabilities import AbstractCapability, ResolveModelId, ToolSearch
+ from pydantic_ai.durable_exec.dbos import DBOSDurability
++from pydantic_ai.messages import (
++    DataCapabilityPart,
++    ModelRequest,
++    UserPromptPart,
++    UserSource,
++)
+ from pydantic_ai.toolsets import DynamicToolset, FunctionToolset
+ from pydantic_ai.usage import UsageLimits
+ from pydantic_ai_harness import AskUser
+@@ -45,6 +51,7 @@
+     timeout: int
+     request_limit: int
+     history_base: int = 0
++    preferences: tuple[str, ...] = ()
+
+
+ def object_schema(props: dict) -> dict:
+@@ -114,6 +121,7 @@
+         ]
+     if "collaboration" in permissions:
+         data["agents"] = await published_agent_catalog(session)
++    preferences = []
+     if memory:
+         candidates = list(
+             await session.scalars(
+@@ -127,14 +135,12 @@
+                 .limit(20)
+             )
+         )
+-        preferences = []
+         remaining = 1200
+         for content in candidates:
+             if content in preferences or len(content) > remaining:
+                 continue
+             preferences.append(content)
+             remaining -= len(content)
+-        data["preferences"] = preferences
+     instructions = "\n\n".join(
+         [
+             spec["platform_prompt"],
+@@ -158,6 +164,7 @@
+         0,
+         spec["run_timeout"],
+         spec["task_request_limit"],
++        preferences=tuple(preferences),
+     )
+
+
+@@ -213,19 +220,49 @@
+     return FunctionToolset([tool(spec) for spec in ctx.deps.catalog], id="authorized")
+
+
++@dataclass(kw_only=True)
++class PreferencesPart(DataCapabilityPart[str], namespace="orchmesh", tag="preferences"):
++    """Non-authoritative user data only in the model-facing copy."""
++
++
++def with_preferences(turn: Turn, messages):
++    if not turn.preferences:
++        return messages
++    # Keep indices on the original history. Include the existing user's turn
++    # on continuation after an answer, even though its run_id is older.
++    for i in range(turn.offset, len(messages)):
++        message = messages[i]
++        if not isinstance(message, ModelRequest):
++            continue
++        for j, part in enumerate(message.parts):
++            if isinstance(part, UserPromptPart):
++                copy = list(messages)
++                parts = list(message.parts)
++                parts.insert(
++                    j,
++                    PreferencesPart(
++                        content=json.dumps(turn.preferences, ensure_ascii=False),
++                        source=UserSource(),
++                    ),
++                )
++                copy[i] = replace(message, parts=parts)
++                return copy
++    return messages
++
++
+ class InspectRequest(AbstractCapability[Turn]):
+     async def before_model_request(self, ctx, request_context):
+-        from pydantic_ai.messages import ModelRequest
+-
+         if ctx.messages and isinstance(ctx.messages[-1], ModelRequest):
+             last = ctx.messages[-1]
+             params = request_context.model_request_parameters
+             tools_for_request = list(params.declared_function_tools)
++            visible = with_preferences(ctx.deps, request_context.messages)
+             start = fit_history(
+                 ctx.deps.model,
+-                request_context.messages,
++                visible,
+                 tools_for_request,
+                 ctx.deps.offset,
++                original=request_context.messages,
+             )
+             omitted = ctx.deps.history_base + start
+             last.metadata = {
+@@ -233,10 +270,9 @@
+                 "orchmesh_tools": [d.name for d in tools_for_request],
+                 **({"orchmesh_history_from": omitted} if omitted else {}),
+             }
+-            if start:
+-                return replace(
+-                    request_context, messages=request_context.messages[start:]
+-                )
++            if not start and visible is request_context.messages:
++                return request_context
++            return replace(request_context, messages=visible[start:])
+         return request_context
+
+     async def after_model_request(self, ctx, *, request_context, response):
+--- a/apps/server/src/orchmesh/platform/context.py
++++ b/apps/server/src/orchmesh/platform/context.py
+@@ -16,6 +16,8 @@
+     messages: list[ModelMessage],
+     tools: list[ToolDefinition],
+     inherited: int,
++    *,
++    original: list[ModelMessage] | None = None,
+ ) -> int:
+     """Select a suffix at a user boundary, with room for output and provider framing."""
+     window = model.get("context_window") or 65536
+@@ -38,7 +40,7 @@
+     # No cut between a tool request and its result is legal.
+     starts = [
+         i
+-        for i, m in enumerate(messages)
++        for i, m in enumerate(original if original is not None else messages)
+         if 0 < i <= inherited
+         and isinstance(m, ModelRequest)
+         and m.parts

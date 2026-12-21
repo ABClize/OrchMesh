@@ -1,0 +1,34 @@
+--- a/apps/server/src/orchmesh/platform/agent.py
++++ b/apps/server/src/orchmesh/platform/agent.py
+@@ -2,6 +2,7 @@
+
+ import json
+ from dataclasses import dataclass, replace
++from pathlib import Path
+
+ from fastapi import HTTPException
+ from jsonschema import Draft202012Validator
+@@ -17,8 +18,9 @@
+ from pydantic_ai.durable_exec.dbos import DBOSDurability
+ from pydantic_ai.toolsets import DynamicToolset, FunctionToolset
+ from pydantic_ai.usage import UsageLimits
+-from pydantic_ai_harness import AskUser
++from pydantic_ai_harness import AskUser, ToolOutputLimits
+ from pydantic_ai_harness.ask_user import AskUserRequest
++from pydantic_ai_harness.tool_output_limits import Band, LocalFileOverflowStore, Spill
+ from sqlalchemy import select
+
+ from ..models import resolve_provider
+@@ -267,6 +269,12 @@
+                 mcp_step_config={"retries_allowed": False, "preemptible": True},
+             ),
+             AskUser(answerer=None),
++            ToolOutputLimits(
++                tools=["get_task_result", "search_knowledge"],
++                bands=[Band(over=1200, action=Spill(preview_chars=180))],
++                # The HTTP harness sets HOME to a private disposable directory.
++                store=LocalFileOverflowStore(base_dir=Path.home() / "probe-results"),
++            ),
+             ToolSearch(
+                 strategy=remote_tools.search_catalog,
+                 tool_description=(

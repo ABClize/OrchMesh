@@ -1,0 +1,24 @@
+--- a/apps/server/src/orchmesh/platform/agent.py
++++ b/apps/server/src/orchmesh/platform/agent.py
+@@ -17,8 +17,9 @@
+ from pydantic_ai.durable_exec.dbos import DBOSDurability
+ from pydantic_ai.toolsets import DynamicToolset, FunctionToolset
+ from pydantic_ai.usage import UsageLimits
+-from pydantic_ai_harness import AskUser
++from pydantic_ai_harness import AskUser, ToolOutputLimits
+ from pydantic_ai_harness.ask_user import AskUserRequest
++from pydantic_ai_harness.tool_output_limits import Band, Truncate
+ from sqlalchemy import select
+
+ from ..models import resolve_provider
+@@ -267,6 +268,10 @@
+                 mcp_step_config={"retries_allowed": False, "preemptible": True},
+             ),
+             AskUser(answerer=None),
++            ToolOutputLimits(
++                tools=["get_task_result", "search_knowledge"],
++                bands=[Band(over=1200, action=Truncate(max_chars=1200))],
++            ),
+             ToolSearch(
+                 strategy=remote_tools.search_catalog,
+                 tool_description=(

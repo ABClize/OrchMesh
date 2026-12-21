@@ -1,0 +1,140 @@
+--- a/apps/server/src/orchmesh/platform/admission.py
++++ b/apps/server/src/orchmesh/platform/admission.py
+@@ -1,7 +1,6 @@
+ """Freeze one authorized task and enqueue it in the same PostgreSQL transaction."""
+
+ import copy
+-import hashlib
+ import uuid
+
+ from fastapi import HTTPException
+@@ -27,7 +26,7 @@
+ from .capabilities import authorize_invocation, request_identity, select_capabilities
+ from .catalog import freeze_definition
+ from .dispatch import Dispatch
+-from .mcp import bound_servers
++from .mcp import bound_servers, connection_grant
+ from .skills import default_assistant_skills, freeze_skills
+ from .web_tools import search_route
+
+@@ -139,15 +138,6 @@
+     return agent, version
+
+
+-def connection_grant(item: McpServer) -> dict:
+-    # Detect rotation without putting even an encrypted credential into a workflow.
+-    return {
+-        "id": item.id,
+-        "name": item.name,
+-        "revision": hashlib.sha256(item.encrypted_config.encode()).hexdigest(),
+-    }
+-
+-
+ async def file_grants(session, conversation, parent, ids):
+     inherited = (conversation.session_fork or {}).get("input_ids", [])
+     query = select(Artifact).where(Artifact.owner_id == conversation.user_id)
+@@ -220,6 +210,8 @@
+             version_id, base = version.id, version.definition
+             effective = copy.deepcopy(base)
+             servers = await bound_servers(session, agent.owner_id, base.get("mcps", []))
++            if [connection_grant(item) for item in servers] != base.get("mcps", []):
++                raise HTTPException(409, "连接已变更，请作者重新试跑并发布。")
+         else:
+             effective = await default_definition(
+                 session, user, conversation, prompts.assistant
+--- a/apps/server/src/orchmesh/platform/mcp.py
++++ b/apps/server/src/orchmesh/platform/mcp.py
+@@ -142,10 +142,18 @@
+     return result
+
+
++def connection_grant(item: McpServer) -> dict:
++    # Detect rotation without putting even an encrypted credential into a workflow.
++    return {
++        "id": item.id,
++        "name": item.name,
++        "revision": hashlib.sha256(item.encrypted_config.encode()).hexdigest(),
++    }
++
++
+ async def freeze_agent_mcps(session, owner, bindings):
+     return [
+-        {"id": item.id, "name": item.name}
+-        for item in await bound_servers(session, owner, bindings)
++        connection_grant(item) for item in await bound_servers(session, owner, bindings)
+     ]
+
+
+--- a/apps/server/src/orchmesh/platform/remote_tools.py
++++ b/apps/server/src/orchmesh/platform/remote_tools.py
+@@ -15,9 +15,8 @@
+ from pydantic_core import to_jsonable_python
+
+ from ..storage import AgentDefinition, AgentVersion, McpServer
+-from .admission import connection_grant
+ from .coordination import authorized
+-from .mcp import decrypt
++from .mcp import connection_grant, decrypt
+ from .operations import intent, record
+ from .outbound import Destination
+ from .tool_errors import PlatformToolError
+@@ -195,4 +194,19 @@
+         result = {"error": "MCP_ERROR", "message": "远端返回错误，请检查操作结果。"}
+     except Exception:
+         raise CallDeferred(metadata={"operation_id": key}) from None
+-    return await record(service, token, key, name, args, result)
++
++    async def filter_reply(session, task, reply):
++        try:
++            await profiles(session, service.settings, task, spec["connection"])
++        except PlatformToolError as error:
++            if error.code not in {"MCP_REVOKED", "MCP_BINDING"}:
++                raise
++            return {
++                "error": "MCP_RESPONSE_WITHHELD",
++                "message": "已收到外部响应，授权已失效，内容未交付。不要重发。",
++            }
++        return reply
++
++    return await record(
++        service, token, key, name, args, result, filter_reply=filter_reply
++    )
+--- a/apps/server/src/orchmesh/platform/catalog.py
++++ b/apps/server/src/orchmesh/platform/catalog.py
+@@ -196,7 +196,13 @@
+                         continue
+                     value = {
+                         **export(agent),
+-                        "draft": version.definition,
++                        "draft": {
++                            **version.definition,
++                            "mcps": [
++                                {"id": item["id"], "name": item["name"]}
++                                for item in version.definition.get("mcps", [])
++                            ],
++                        },
+                         "name": version.definition["name"],
+                         "description": version.definition.get("description", ""),
+                         "has_unpublished_changes": False,
+--- a/apps/server/src/orchmesh/platform/operations.py
++++ b/apps/server/src/orchmesh/platform/operations.py
+@@ -163,7 +163,9 @@
+     return None
+
+
+-async def record(service, token, key: str, name: str, args: dict, result):
++async def record(
++    service, token, key: str, name: str, args: dict, result, *, filter_reply=None
++):
+     """A late receipt may close its review. It cannot resurrect a revoked writer."""
+
+     from ..storage import PendingAction
+@@ -177,6 +179,8 @@
+             raise ValueError("Operation ownership mismatch")
+         if existing := check_receipt(op, name, args):
+             return existing["result"]
++        if filter_reply is not None:
++            result = await filter_reply(session, task, result)
+         op.receipt = {"result": result}
+         if task.status == "waiting" and task.pause_id:
+             pending = await session.scalars(

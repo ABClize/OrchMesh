@@ -1,0 +1,146 @@
+--- a/apps/server/src/orchmesh/platform/agent.py
++++ b/apps/server/src/orchmesh/platform/agent.py
+@@ -2,6 +2,7 @@
+
+ import json
+ from dataclasses import dataclass, replace
++from functools import cached_property
+ from typing import TYPE_CHECKING
+
+ from fastapi import HTTPException
+@@ -34,16 +35,54 @@
+
+
+ @dataclass(frozen=True)
++class Builtins:
++    author: bool
++    skill_author: bool
++    memory: bool
++    collaboration: bool
++    execution: bool
++    skills: bool
++    web: bool
++    search: bool
++
++
++@dataclass(frozen=True)
+ class Turn:
+     token: Claim
+     model: dict
+     instructions: str
+     prompt: str
+-    catalog: list[dict]
++    external: list[dict]
+     offset: int
+     timeout: int
+     request_limit: int
+     history_base: int = 0
++    allowed: Builtins | None = None
++
++    @cached_property
++    def catalog(self) -> list[dict]:
++        return (local_catalog(self.allowed) if self.allowed else []) + self.external
++
++
++def local_catalog(b: Builtins) -> list[dict]:
++    selected = tools.definitions(
++        skill_author=b.skill_author,
++        agent_author=b.author,
++    )
++    catalog = [
++        {
++            "name": d["name"],
++            "description": d["description"],
++            "schema": object_schema(d["parameters"]),
++        }
++        for d in selected
++        if (d["name"] not in tools.COLLABORATION or b.collaboration)
++        and (d["name"] != "remember_preference" or b.memory)
++    ]
++    catalog.extend(workspace_tools.catalog(b.execution, b.skills))
++    if b.web:
++        catalog.extend(web_tools.catalog(b.search))
++    return catalog
+
+
+ if TYPE_CHECKING:
+@@ -91,25 +130,18 @@
+     author = agent_author(task, conversation)
+     preference = await session.get(Preference, task.owner_id)
+     memory = not preference or preference.memory_enabled
+-    selected = tools.definitions(
+-        skill_author=author and bool(definition.get("skill_authoring")),
+-        agent_author=author,
+-    )
+-    catalog = [
+-        {
+-            "name": d["name"],
+-            "description": d["description"],
+-            "schema": object_schema(d["parameters"]),
+-        }
+-        for d in selected
+-        if (d["name"] not in tools.COLLABORATION or "collaboration" in permissions)
+-        and (d["name"] != "remember_preference" or memory)
+-    ]
+     skills = definition.get("skills", [])
+     execution = "execution" in permissions
+-    catalog.extend(workspace_tools.catalog(execution, bool(skills)))
+-    if "web" in permissions:
+-        catalog.extend(web_tools.catalog(bool(spec.get("search"))))
++    allowed = Builtins(
++        author=author,
++        skill_author=author and bool(definition.get("skill_authoring")),
++        memory=memory,
++        collaboration="collaboration" in permissions,
++        execution=execution,
++        skills=bool(skills),
++        web="web" in permissions,
++        search=bool(spec.get("search")),
++    )
+     data: dict = {
+         "agent_name": spec["agent_name"],
+         "files": spec["grants"],
+@@ -158,10 +190,11 @@
+         task.model,
+         instructions,
+         prompt,
+-        catalog,
++        [],
+         0,
+         spec["run_timeout"],
+         spec["task_request_limit"],
++        allowed=allowed,
+     )
+
+
+--- a/apps/server/src/orchmesh/platform/durable.py
++++ b/apps/server/src/orchmesh/platform/durable.py
+@@ -63,7 +63,7 @@
+         turn,
+         offset=size - omitted,
+         history_base=omitted,
+-        catalog=turn.catalog + catalog,
++        external=catalog,
+     )
+     return turn, history.pack(conversation)
+
+--- a/apps/server/tests/test_prompt_observation.py
++++ b/apps/server/tests/test_prompt_observation.py
+@@ -31,7 +31,7 @@
+         model={},
+         instructions="instruction",
+         prompt="text",
+-        catalog=[],
++        external=[],
+         offset=0,
+         timeout=30,
+         request_limit=2,
+@@ -59,7 +59,7 @@
+         model={"context_window": 4096},
+         instructions="",
+         prompt="current",
+-        catalog=[],
++        external=[],
+         offset=2,
+         timeout=30,
+         request_limit=2,

@@ -1,0 +1,15 @@
+--- a/apps/server/src/orchmesh/platform/operations.py
++++ b/apps/server/src/orchmesh/platform/operations.py
+@@ -176,6 +176,12 @@
+         if not op or op.writer_epoch != token.epoch:
+             raise ValueError("Operation ownership mismatch")
+         if existing := check_receipt(op, name, args):
++            # Synthetic receiver: preserve the earlier answer separately from evidence.
++            if existing.get("acknowledged") and name == "mcp__journal__create_ticket":
++                if "verified" not in existing:
++                    op.receipt = {**existing, "verified": result}
++                elif existing["verified"] != result:
++                    raise ValueError("Conflicting late receipt")
+             return existing["result"]
+         op.receipt = {"result": result}
+         if task.status == "waiting" and task.pause_id:

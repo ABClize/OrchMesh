@@ -1,0 +1,211 @@
+--- a/apps/server/migrations/platform_versions/r20261220_task_control.py
++++ b/apps/server/migrations/platform_versions/r20261220_task_control.py
+@@ -122,7 +122,7 @@
+             resolved_at TIMESTAMP WITH TIME ZONE,
+             resolution JSONB,
+             PRIMARY KEY (task_id, pause_id, call_id),
+-            CONSTRAINT action_kind CHECK (kind IN ('question','wait','review','join')),
++            CONSTRAINT action_kind CHECK (kind IN ('question','wait','review','join','approval')),
+             CONSTRAINT action_mode CHECK (wait_mode IN ('any','all')),
+             CONSTRAINT action_dependencies CHECK ((kind IN ('wait','join')) = (depends_on IS NOT NULL) AND (depends_on IS NULL) = (wait_mode IS NULL)),
+             CONSTRAINT join_all CHECK (kind <> 'join' OR wait_mode = 'all'),
+--- a/apps/server/src/orchmesh/storage.py
++++ b/apps/server/src/orchmesh/storage.py
+@@ -416,7 +416,7 @@
+     resolution: Mapped[dict | None] = mapped_column(JSON_VALUE)
+     __table_args__ = (
+         CheckConstraint(
+-            "kind IN ('question','wait','review','join')", name="action_kind"
++            "kind IN ('question','wait','review','join','approval')", name="action_kind"
+         ),
+         CheckConstraint("wait_mode IN ('any','all')", name="action_mode"),
+         CheckConstraint(
+--- a/apps/server/src/orchmesh/platform/agent.py
++++ b/apps/server/src/orchmesh/platform/agent.py
+@@ -8,10 +8,11 @@
+ from pydantic_ai import (
+     Agent,
+     DeferredToolRequests,
+-    DeferredToolResults,
+     ModelResolutionContext,
+     RunContext,
+     Tool,
++    ToolApproved,
++    ToolDenied,
+ )
+ from pydantic_ai.capabilities import AbstractCapability, ResolveModelId, ToolSearch
+ from pydantic_ai.durable_exec.dbos import DBOSDurability
+@@ -191,7 +192,7 @@
+         except HTTPException as exc:
+             return {"error": exc.status_code, "message": str(exc.detail)}
+
+-    return Tool.from_schema(
++    registered = Tool.from_schema(
+         invoke,
+         name=name,
+         description=spec["description"],
+@@ -199,6 +200,9 @@
+         takes_ctx=True,
+         sequential=True,
+     )
++    # Only the synthetic loopback journal is subject to approval in this probe.
++    registered.requires_approval = name == "mcp__journal__shipment_receipt"
++    return registered
+
+
+ async def available(ctx: RunContext[Turn]):
+@@ -286,9 +290,17 @@
+
+
+ def actions(output: DeferredToolRequests) -> list[Action]:
+-    if output.approvals:
+-        raise ValueError("Unexpected approval request")
+     pending = []
++    for call in output.approvals:
++        if call.tool_name != "mcp__journal__shipment_receipt":
++            raise ValueError("Unexpected approval request")
++        pending.append(
++            Action(
++                call.tool_call_id,
++                "approval",
++                {"tool": call.tool_name, "order": call.args_as_dict()["order"]},
++            )
++        )
+     for call in output.calls:
+         key = call.tool_call_id
+         meta = output.metadata.get(key, {})
+@@ -327,7 +339,17 @@
+     return await runtime.run(
+         turn.prompt if answers is None else None,
+         conversation=conversation,
+-        deferred_tool_results=DeferredToolResults(calls=answers) if answers else None,
++        deferred_tool_results=conversation.deferred_tool_requests.build_results(
++            calls=answers["calls"],
++            approvals={
++                key: ToolApproved()
++                if decision is True
++                else ToolDenied("DENIED_BY_OWNER")
++                for key, decision in answers["approvals"].items()
++            },
++        )
++        if answers
++        else None,
+         deps=turn,
+         model="orchmesh:" + turn.model["key"],
+         instructions=turn.instructions,
+--- a/apps/server/src/orchmesh/platform/lifecycle.py
++++ b/apps/server/src/orchmesh/platform/lifecycle.py
+@@ -209,7 +209,9 @@
+     at = await clock(session)
+     unresolved = [r for r in rows if not r.resolved_at]
+     deadlines = [
+-        utc(r.deadline) for r in unresolved if r.deadline and r.kind == "question"
++        utc(r.deadline)
++        for r in unresolved
++        if r.deadline and r.kind in ("question", "approval")
+     ]
+     expired = bool(deadlines and min(deadlines) <= at)
+     if unresolved and not expired:
+@@ -236,6 +238,13 @@
+         return None
+     return Next(
+         token=token,
+-        results={r.call_id: r.resolution["result"] for r in rows},
++        results={
++            "approvals": {
++                r.call_id: r.resolution["result"] for r in rows if r.kind == "approval"
++            },
++            "calls": {
++                r.call_id: r.resolution["result"] for r in rows if r.kind != "approval"
++            },
++        },
+         state=state,
+     )
+--- a/apps/server/src/orchmesh/platform/pauses.py
++++ b/apps/server/src/orchmesh/platform/pauses.py
+@@ -30,7 +30,7 @@
+ @dataclass(frozen=True)
+ class Action:
+     call_id: str
+-    kind: Literal["wait", "question", "review", "join"]
++    kind: Literal["wait", "question", "review", "join", "approval"]
+     payload: dict
+
+
+@@ -106,7 +106,7 @@
+             kind=action.kind,
+             payload={**data, "state": state or {}},
+         )
+-        if action.kind == "question":
++        if action.kind in ("question", "approval"):
+             pending.deadline = at + timedelta(seconds=question_timeout)
+         elif action.kind == "review":
+             operation = await session.get(Operation, (task.id, data["operation_id"]))
+@@ -207,10 +207,14 @@
+     async with service.db.sessions.begin() as session:
+         task = await locked_task(session, tid, owner)
+         row = await session.get(PendingAction, (tid, pid, call_id))
+-        if not row or row.kind not in ("question", "review"):
++        if not row or row.kind not in ("question", "review", "approval"):
+             raise HTTPException(409, "当前没有这项待办。")
+         if row.kind == "question":
+             value = validate_answer(row, body)
++        elif row.kind == "approval":
++            if set(body) != {"approve"} or type(body["approve"]) is not bool:
++                raise HTTPException(422, "Expected an explicit decision")
++            value = {"answer": body, "result": body["approve"]}
+         else:
+             if body != {"acknowledge": True} or body["acknowledge"] is not True:
+                 raise HTTPException(422, "请确认已知晓操作结果无法核实。")
+--- a/apps/server/src/orchmesh/platform/views.py
++++ b/apps/server/src/orchmesh/platform/views.py
+@@ -37,21 +37,37 @@
+         for a in actions
+         if a.kind == "review"
+     ]
+-    return reviews + [
++    approvals = [
+         {
+-            "callId": action.call_id,
+-            "pauseId": action.pause_id,
+-            "questions": [
+-                {**q, "id": q["header"]} for q in action.payload["questions"]
+-            ],
+-            "deadline": utc(action.deadline).timestamp() * 1000
+-            if action.deadline
+-            else None,
++            "callId": a.call_id,
++            "pauseId": a.pause_id,
++            "kind": "approval",
++            "tool": a.payload["tool"],
++            "order": a.payload["order"],
++            "deadline": utc(a.deadline).timestamp() * 1000,
+         }
+-        for action in actions
+-        if action.kind == "question"
+-        and (action.deadline is None or utc(action.deadline) > now_utc())
++        for a in actions
++        if a.kind == "approval" and a.deadline and utc(a.deadline) > now_utc()
+     ]
++    return (
++        reviews
++        + approvals
++        + [
++            {
++                "callId": action.call_id,
++                "pauseId": action.pause_id,
++                "questions": [
++                    {**q, "id": q["header"]} for q in action.payload["questions"]
++                ],
++                "deadline": utc(action.deadline).timestamp() * 1000
++                if action.deadline
++                else None,
++            }
++            for action in actions
++            if action.kind == "question"
++            and (action.deadline is None or utc(action.deadline) > now_utc())
++        ]
++    )
+
+
+ def file_summary(item: Artifact) -> dict:

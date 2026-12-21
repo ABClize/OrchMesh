@@ -1,0 +1,18 @@
+--- a/apps/server/src/orchmesh/platform/agent.py
++++ b/apps/server/src/orchmesh/platform/agent.py
+@@ -79,5 +79,5 @@
+     author = agent_author(task, conversation)
+     preference = await session.get(Preference, task.owner_id)
+-    memory = not preference or preference.memory_enabled
++    memory = task.parent_id is None and (not preference or preference.memory_enabled)
+     selected = tools.definitions(
+         skill_author=author and bool(definition.get("skill_authoring")),
+--- a/apps/server/src/orchmesh/platform/tools.py
++++ b/apps/server/src/orchmesh/platform/tools.py
+@@ -402,5 +402,5 @@
+ async def remember(session, task, args, key):
+     preference = await session.get(Preference, task.owner_id)
+-    if preference and not preference.memory_enabled:
++    if task.parent_id is not None or (preference and not preference.memory_enabled):
+         raise PlatformToolError(
+             "MEMORY_DISABLED",

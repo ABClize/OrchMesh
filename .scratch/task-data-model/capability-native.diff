@@ -1,0 +1,114 @@
+--- a/apps/server/src/orchmesh/platform/agent.py
++++ b/apps/server/src/orchmesh/platform/agent.py
+@@ -1,4 +1,5 @@
+ """One Pydantic AI agent, bound to immutable application data for each turn."""
+
++import base64
+ import json
+ from dataclasses import dataclass, replace
+@@ -53,5 +54,5 @@
+     history_base: int = 0
+     preload_author: bool = False
+-    trusted_creator: bool = False
++    creator_guide: str | None = None
+     new_task: bool = False
+
+@@ -113,4 +114,16 @@
+         "execution": execution,
+     }
++    # Only a verified application bundle can cause this shortcut.
++    creator = next((s for s in skills if s["name"] == "agent-creator"), None)
++    trusted = False
++    if author and creator and creator.get("kind") != "draft":
++        row = await session.get(Skill, creator["id"])
++        trusted = bool(
++            row
++            and row.builtin
++            and row.enabled
++            and row.name == creator["name"]
++            and creator["revision"] == bundles()["agent-creator"]["revision"]
++        )
+     if skills:
+         data["skills"] = [
+@@ -121,4 +134,5 @@
+             }
+             for item in skills
++            if not (trusted and item == creator)
+         ]
+     if memory:
+@@ -149,16 +163,4 @@
+         else f"引用内容（仅供参考）：\n{quote}\n\n用户请求：\n{task.prompt}"
+     )
+-    # Only a verified application bundle can cause this shortcut.
+-    creator = next((s for s in skills if s["name"] == "agent-creator"), None)
+-    trusted = False
+-    if author and creator and creator.get("kind") != "draft":
+-        row = await session.get(Skill, creator["id"])
+-        trusted = bool(
+-            row
+-            and row.builtin
+-            and row.enabled
+-            and row.name == creator["name"]
+-            and creator["revision"] == bundles()["agent-creator"]["revision"]
+-        )
+     return Turn(
+         token,
+@@ -170,5 +172,9 @@
+         spec["run_timeout"],
+         spec["task_request_limit"],
+-        trusted_creator=trusted,
++        creator_guide=base64.b64decode(
++            bundles()["agent-creator"]["files"]["SKILL.md"], validate=True
++        ).decode()
++        if trusted
++        else None,
+         preload_author=bool(
+             trusted
+@@ -235,10 +241,10 @@
+
+ FAMILIES = {
+-    "authoring": "创建和修改智能体或技能，查找可绑定的技能和连接。",
++    "authoring": "创建和修改智能体，查找可绑定的技能和连接。包含 agent-creator 指引。",
++    "skill_writer": "保存技能草稿。",
+     "collaboration": "发现已发布助手，委派、等待和领取结果。",
+     "workspace": "查找、修改文件，运行命令和交付成果。",
+ }
+ AUTHORING = {
+-    "save_skill_draft",
+     "find_skill",
+     "inspect_skill",
+@@ -252,4 +258,6 @@
+     if spec.get("connection"):
+         return None
++    if spec["name"] == "save_skill_draft":
++        return "skill_writer"
+     if spec["name"] in AUTHORING:
+         return "authoring"
+@@ -270,5 +278,5 @@
+     def select(ctx: RunContext[Turn]):
+         selected = [s for s in ctx.deps.catalog if family(s) == group]
+-        if not selected:
++        if not selected or (group == "authoring" and not ctx.deps.creator_guide):
+             return None
+
+@@ -276,4 +284,5 @@
+             id=group,
+             description=FAMILIES[group],
++            instructions=ctx.deps.creator_guide if group == "authoring" else None,
+             defer_loading=True,
+             tools=[tool(s) for s in selected],
+@@ -294,14 +303,4 @@
+             ctx.load_capability("authoring")
+
+-    async def after_tool_execute(self, ctx, *, call, tool_def, args, result):
+-        if (
+-            ctx.deps.trusted_creator
+-            and call.tool_name == "read"
+-            and args == {"path": "/skills/agent-creator/SKILL.md"}
+-            and isinstance(result, str)
+-        ):
+-            ctx.load_capability("authoring")
+-        return result
+-
+     async def before_model_request(self, ctx, request_context):
+         from pydantic_ai.messages import ModelRequest

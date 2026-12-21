@@ -1,0 +1,53 @@
+--- a/apps/server/src/orchmesh/platform/agent.py
++++ b/apps/server/src/orchmesh/platform/agent.py
+@@ -245,6 +245,26 @@
+     "collaboration": "发现已发布助手，委派、等待和领取结果。",
+     "workspace": "查找、修改文件，运行命令和交付成果。",
+ }
++INSTRUCTIONS = {
++    "collaboration": (
++        "需要其他智能体帮忙时，先查看可用的智能体和已有分工，用 "
++        "start_agent_task 安排工作并提供稳定的 "
++        "work_key。独立的任务先分别安排。等待结果用 "
++        "wait_for_tasks，获取输出用 "
++        "get_task_result。失败、已停止、"
++        "已过期也表示结束，不代表成功。"
++    ),
++    "workspace": (
++        "若有执行权限，read、glob、grep、write、"
++        "edit 和 run_command 自"
++        "动使用本任务的隔离工作区。只写 /workspace，"
++        "完成后用 present 提交文件。工作"
++        "区内已保存的文件可在同一对话后续消息中继续使用。"
++        "子任务有独立的工作区，委派时只传所需的 input_ids。"
++        "授权文件从 /inputs/文件ID/文件名 读取。"
++        "不要假设可以联网。"
++    ),
++}
+ AUTHORING = {
+     "find_skill",
+     "inspect_skill",
+@@ -283,7 +303,9 @@
+         return Capability(
+             id=group,
+             description=FAMILIES[group],
+-            instructions=ctx.deps.creator_guide if group == "authoring" else None,
++            instructions=ctx.deps.creator_guide
++            if group == "authoring"
++            else INSTRUCTIONS.get(group),
+             defer_loading=True,
+             tools=[tool(s) for s in selected],
+         )
+--- a/apps/server/src/orchmesh/prompts/platform.md
++++ b/apps/server/src/orchmesh/prompts/platform.md
+@@ -2,8 +2,6 @@
+
+ 操作有没有成功，以工具返回的信息和实际保存的内容为准。说清楚哪些已经完成，哪些还没检查，哪些只是猜测。如果操作结果无法核实，不要自动重复提交或假设成功。需要用户核实时用 ask_user_question。
+
+-只用平台为本次任务授权的技能。先用 read 阅读 /skills/技能名/SKILL.md，再按需读脚本及资料。普通智能体不安装或修改技能。管理连接和发布共享智能体须由用户在管理页面完成。
++只用平台为本次任务授权的技能。按需加载获准能力。文件形式的技能先用 read 阅读 /skills/技能名/SKILL.md，再查脚本及资料。普通智能体不安装或修改技能。管理连接和发布共享智能体须由用户在管理页面完成。
+
+-若有执行权限，read、glob、grep、write、edit 和 run_command 自动使用本任务的隔离工作区。只写 /workspace，完成后用 present 提交文件。工作区内已保存的文件可在同一对话后续消息中继续使用。子任务有独立的工作区，委派时只传所需的 input_ids。授权文件从 /inputs/文件ID/文件名 读取。不要假设可以联网。使用已授权的 MCP 工具时，可先用 search_tools 搜索相关能力。
+-
+-需要其他智能体帮忙时，先查看可用的智能体和已有分工，用 start_agent_task 安排工作并提供稳定的 work_key。独立的任务先分别安排。等待结果用 wait_for_tasks，获取输出用 get_task_result。失败、已停止、已过期也表示结束，不代表成功。
++若需要多步操作，先查看可加载的能力。使用已授权的 MCP 工具时，可先用 search_tools 搜索相关能力。

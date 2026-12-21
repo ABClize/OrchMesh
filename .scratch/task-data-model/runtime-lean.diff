@@ -1,0 +1,963 @@
+--- a/apps/server/src/orchmesh/main.py
++++ b/apps/server/src/orchmesh/main.py
+@@ -5,6 +5,7 @@
+ from collections.abc import AsyncIterable
+ from contextlib import asynccontextmanager
+ from copy import deepcopy
++from threading import Lock
+ from typing import Annotated
+
+ from fastapi import Depends, FastAPI, HTTPException, Request
+@@ -22,6 +23,8 @@
+ from .storage import Conversation, Database, User
+ from .workspace import router as workspace_router
+
++_worker = Lock()
++
+
+ class APIError(BaseModel):
+     detail: str
+@@ -124,18 +127,23 @@
+     async def lifespan(app):
+         with (settings.data_dir / "runtime.lock").open("a") as lock:
+             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+-            with application_logging(settings):
+-                try:
+-                    from .platform.builtin_skills import ensure_builtins
+-
+-                    async with db.sessions.begin() as session:
+-                        await ensure_builtins(session)
+-                    await bootstrap(db, settings)
+-                    await manager.start()
+-                    yield
+-                finally:
+-                    await manager.close()
+-                    await db.engine.dispose()
++            if not _worker.acquire(blocking=False):
++                raise RuntimeError("A worker already owns this process")
++            try:
++                with application_logging(settings):
++                    try:
++                        from .platform.builtin_skills import ensure_builtins
++
++                        async with db.sessions.begin() as session:
++                            await ensure_builtins(session)
++                        await bootstrap(db, settings)
++                        await manager.start()
++                        yield
++                    finally:
++                        await manager.close()
++                        await db.engine.dispose()
++            finally:
++                _worker.release()
+
+     app = FastAPI(title="OrchMesh", lifespan=lifespan, openapi_url="/api/openapi.json")
+     from fastapi.exceptions import RequestValidationError
+--- a/apps/server/src/orchmesh/platform/agent.py
++++ b/apps/server/src/orchmesh/platform/agent.py
+@@ -2,13 +2,13 @@
+
+ import json
+ from dataclasses import dataclass, replace
++from typing import TYPE_CHECKING
+
+ from fastapi import HTTPException
+ from jsonschema import Draft202012Validator
+ from pydantic_ai import (
+     Agent,
+     DeferredToolRequests,
+-    DeferredToolResults,
+     ModelResolutionContext,
+     RunContext,
+     Tool,
+@@ -30,7 +30,6 @@
+ from .coordination import Claim
+ from .operations import identity
+ from .pauses import Action
+-from .runtime import current
+ from .tool_errors import PlatformToolError, tool_error_message
+
+
+@@ -47,6 +46,19 @@
+     history_base: int = 0
+
+
++if TYPE_CHECKING:
++    from .tasks import Tasks
++
++
++@dataclass(frozen=True)
++class RunDeps:
++    app: "Tasks"
++    turn: Turn
++
++    def __getstate__(self):
++        raise TypeError("Never persist process dependencies")
++
++
+ def object_schema(props: dict) -> dict:
+     """Convert authoring descriptions to a strict JSON Schema at each depth."""
+     properties = {}
+@@ -153,10 +165,10 @@
+     )
+
+
+-def resolve(ctx: ModelResolutionContext[Turn], model_id: str):
+-    app = current()
+-    route = ctx.deps.model
+-    if model_id != "orchmesh:" + route["key"]:
++def resolve(ctx: ModelResolutionContext[RunDeps], model_id: str):
++    app = ctx.deps.app
++    route = ctx.deps.turn.model
++    if model_id != "orchmesh:task":
+         raise ValueError("Unexpected model")
+     profile = app.settings.resolve_model(route["key"])
+     if profile.snapshot(route["reasoning"]) != route:
+@@ -168,8 +180,8 @@
+     name = spec["name"]
+     schema = spec["schema"]
+
+-    async def invoke(ctx: RunContext[Turn], **args):
+-        token = ctx.deps.token
++    async def invoke(ctx: RunContext[RunDeps], **args):
++        token = ctx.deps.turn.token
+         if not ctx.tool_call_id:
+             raise ValueError("Missing tool call ID")
+         key = identity(token.turn_id, ctx.run_step, ctx.tool_call_id)
+@@ -180,12 +192,14 @@
+             }
+         try:
+             if spec.get("workspace"):
+-                return await workspace_tools.invoke(current(), token, name, args, key)
++                return await workspace_tools.invoke(
++                    ctx.deps.app, token, name, args, key
++                )
+             if spec.get("web"):
+-                return await web_tools.invoke(current(), token, name, args)
++                return await web_tools.invoke(ctx.deps.app, token, name, args)
+             if spec.get("connection"):
+-                return await remote_tools.invoke(current(), token, spec, args, key)
+-            return await tools.invoke(current(), token, name, args, key)
++                return await remote_tools.invoke(ctx.deps.app, token, spec, args, key)
++            return await tools.invoke(ctx.deps.app, token, name, args, key)
+         except PlatformToolError as exc:
+             return {"error": exc.code, "message": tool_error_message(exc)}
+         except HTTPException as exc:
+@@ -201,11 +215,13 @@
+     )
+
+
+-async def available(ctx: RunContext[Turn]):
+-    return FunctionToolset([tool(spec) for spec in ctx.deps.catalog], id="authorized")
++async def available(ctx: RunContext[RunDeps]):
++    return FunctionToolset(
++        [tool(spec) for spec in ctx.deps.turn.catalog], id="authorized"
++    )
+
+
+-class InspectRequest(AbstractCapability[Turn]):
++class InspectRequest(AbstractCapability[RunDeps]):
+     async def before_model_request(self, ctx, request_context):
+         from pydantic_ai.messages import ModelRequest
+
+@@ -214,12 +230,12 @@
+             params = request_context.model_request_parameters
+             tools_for_request = list(params.declared_function_tools)
+             start = fit_history(
+-                ctx.deps.model,
++                ctx.deps.turn.model,
+                 request_context.messages,
+                 tools_for_request,
+-                ctx.deps.offset,
++                ctx.deps.turn.offset,
+             )
+-            omitted = ctx.deps.history_base + start
++            omitted = ctx.deps.turn.history_base + start
+             last.metadata = {
+                 **(last.metadata or {}),
+                 "orchmesh_tools": [d.name for d in tools_for_request],
+@@ -234,7 +250,7 @@
+     async def after_model_request(self, ctx, *, request_context, response):
+         # The public stream omits private reasoning. Only use its first visible
+         # event if it falls inside this response's recorded request interval.
+-        live = current().live.get(ctx.deps.token.task_id)
++        live = ctx.deps.app.live.get(ctx.deps.turn.token.task_id)
+         if live and response.request_timestamp:
+             seen = live[-1].get("timestamp")
+             if type(seen) is int and seen >= transcript.milliseconds(
+@@ -248,16 +264,10 @@
+
+
+ def build():
+-    # DBOS binds a model shape before launch. Routes are resolved by ID per run.
+-    from pydantic_ai.models.function import FunctionModel
+-
+-    def unconfigured(messages, info):
+-        raise ValueError("This task has no authorized model binding")
+-
+     return Agent(
+-        model=FunctionModel(unconfigured),
++        model="orchmesh:task",
+         name="orchmesh_assistant",
+-        deps_type=Turn,
++        deps_type=RunDeps,
+         capabilities=[
+             ResolveModelId(resolve),
+             DBOSDurability(
+@@ -275,7 +285,7 @@
+                 ),
+                 tools=lambda ctx, t: any(
+                     spec["name"] == t.name and spec.get("deferred")
+-                    for spec in ctx.deps.catalog
++                    for spec in ctx.deps.turn.catalog
+                 ),
+             ),
+             InspectRequest(),
+@@ -323,13 +333,22 @@
+     return pending
+
+
+-async def run(runtime, turn: Turn, conversation, answers):
++async def run(runtime, app, turn: Turn, conversation, answers):
++    results = None
++    if answers is not None:
++        pending = conversation.deferred_tool_requests
++        if (
++            not pending
++            or pending.approvals
++            or set(answers) != {c.tool_call_id for c in pending.calls}
++        ):
++            raise ValueError("Incomplete or unexpected answers")
++        results = pending.build_results(calls=answers)
+     return await runtime.run(
+         turn.prompt if answers is None else None,
+         conversation=conversation,
+-        deferred_tool_results=DeferredToolResults(calls=answers) if answers else None,
+-        deps=turn,
+-        model="orchmesh:" + turn.model["key"],
++        deferred_tool_results=results,
++        deps=RunDeps(app, turn),
+         instructions=turn.instructions,
+         timeout=turn.timeout,
+         usage_limits=UsageLimits(request_limit=turn.request_limit),
+--- a/apps/server/src/orchmesh/platform/durable.py
++++ b/apps/server/src/orchmesh/platform/durable.py
+@@ -2,10 +2,9 @@
+
+ import asyncio
+ from dataclasses import dataclass, replace
+-from typing import Any
+
+ from dbos import DBOS, AsyncSQLAlchemyDatasource, DBOSClient
+-from pydantic_ai import Conversation, DeferredToolRequests
++from pydantic_ai import Conversation
+ from pydantic_ai.exceptions import RunTimedOut, UsageLimitExceeded
+ from pydantic_ai.messages import ModelRequest
+
+@@ -16,29 +15,18 @@
+ from .coordination import Claim, NoLongerActive, authorized, claim, locked_task
+ from .dispatch import QUEUE, VERSION
+ from .pauses import pause
+-from .runtime import bind, current
+ from .tasks import Tasks
+
+-ds: AsyncSQLAlchemyDatasource
+-runtime: Any
+-begin: Any
+-publish: Any
+-resume: Any
+-retire: Any
+-mark_failure: Any
+-
+-
+-async def begin_task(tid: str) -> Claim:
+-    session = ds.sql_session()
+-    token = await claim(session, tid)
+-    await session.flush()
+-    await history.open_branch(session, await locked_task(session, tid))
+-    return token
+-
+-
+-@DBOS.step()
+-async def read_turn(token: Claim, resuming: bool):
+-    async with current().db.sessions.begin() as session:
++
++@dataclass(frozen=True)
++class RunResult:
++    conversation: Conversation | None = None
++    summary: str | None = None
++    error: str | None = None
++
++
++async def prepare_input(app: Tasks, token: Claim, resuming: bool):
++    async with app.db.sessions.begin() as session:
+         task = await authorized(session, token)
+         turn = await agent.prepare(session, task, token)
+         conversation = await history.load(session, task, resuming=resuming)
+@@ -50,7 +38,7 @@
+                 size -= len(await transcript.entries(session, task))
+                 if size < 0:
+                     raise ValueError("Invalid history prefix")
+-        connections = await remote_tools.profiles(session, current().settings, task)
++        connections = await remote_tools.profiles(session, app.settings, task)
+     # Bound the replay snapshot before DBOS persists it. InspectRequest will
+     # further narrow this window using the actual tools for each model request.
+     omitted = 0
+@@ -64,7 +52,7 @@
+             )
+         omitted = fit_history(turn.model, candidate, [], size)
+         conversation = history.window(conversation, omitted)
+-    catalog, failed = await remote_tools.discover(connections, current().settings)
++    catalog, failed = await remote_tools.discover(connections, app.settings)
+     if failed:
+         turn = replace(
+             turn,
+@@ -81,228 +69,219 @@
+     return turn, history.pack(conversation)
+
+
+-async def publish_turn(token: Claim, conversation, output, state: dict) -> str | None:
+-    session = ds.sql_session()
+-    task = await locked_task(session, token.task_id)
+-    token.verify(task)
+-    cursor = await history.save(session, task, conversation)
+-    if isinstance(output, DeferredToolRequests):
+-        return await pause(
+-            session,
+-            token,
+-            agent.actions(output),
+-            question_timeout=current().settings.question_timeout,
+-            state={**state, **cursor},
+-        )
+-    return await lifecycle.finish(
+-        session, current(), token, "succeeded", {"summary": output, **state, **cursor}
+-    )
+-
+-
+-async def read_pause(tid: str, pid: str):
+-    return await lifecycle.advance(ds.sql_session(), current(), tid, pid)
+-
+-
+-async def record_failure(
+-    tid: str, message: str, token: Claim | None = None, pid: str | None = None
+-):
+-    return await lifecycle.fail_boundary(
+-        ds.sql_session(), current(), tid, message, token, pid
+-    )
+-
+-
+-async def finalize_stop(tid: str):
+-    await lifecycle.confirm_stop(ds.sql_session(), current(), tid)
+-
+-
+-@DBOS.step()
+-async def seal_once(tid: str, token: Claim | None, save: bool) -> dict | None:
+-    try:
+-        return await current().sandboxes.release(tid, token, save=save)
+-    except NoLongerActive:
+-        raise
+-    except Exception as exc:
+-        failure("workspace.stop", exc, task_id=tid)
+-        return None
+-
+-
+-async def seal(tid: str, token: Claim | None, *, save: bool = False) -> dict:
+-    backoff = 1
+-    while True:
+-        state = await seal_once(tid, token, save)
+-        if state is not None:
+-            return state
+-        await DBOS.sleep_async(backoff)
+-        backoff = min(60, backoff * 2)
+-
+-
+-@dataclass(frozen=True)
+-class RunResult:
+-    conversation: Conversation | None = None
+-    output: str | DeferredToolRequests | None = None
+-    error: str | None = None
+-
++def register(app: Tasks, ds: AsyncSQLAlchemyDatasource):
++    runtime = agent.build()
++    transaction = ds.transaction(isolation_level="READ COMMITTED")
+
+-@DBOS.workflow()
+-async def run_agent_turn(token: Claim, answers: dict | None) -> RunResult:
+-    """Isolate a timed model run from replay of the long-lived parent.
+-
+-    Pydantic AI recovers the original run deadline. Once a turn has finished,
+-    DBOS must return that result rather than re-enter an expired run to replay
+-    earlier steps on the way to a user answer.
+-    """
+-    app = current()
+-    tid = token.task_id
+-    async with app.model_slots:
+-        app.active_runs.add(tid)
+-        try:
+-            turn, packed = await read_turn(token, answers is not None)
+-            result = await agent.run(runtime, turn, history.unpack(packed), answers)
+-            return RunResult(
+-                history.window(result.conversation, turn.offset), result.output
+-            )
+-        except NoLongerActive:
+-            return RunResult()
+-        except InputTooLarge:
+-            return RunResult(
+-                error="本任务内容超过模型上下文窗口，请减少输入、工具或单次读取内容，或选择更大窗口的模型。"
+-            )
+-        except UsageLimitExceeded:
+-            return RunResult(
+-                error="本任务已达到模型调用次数上限，请缩小任务范围后重试。"
+-            )
+-        except Exception as exc:
+-            failure("agent.turn", exc, task_id=tid)
+-            return RunResult(
+-                error="智能体本轮执行超时。"
+-                if isinstance(exc, RunTimedOut)
+-                else "智能体执行失败，请检查模型和工具状态。"
++    @transaction
++    async def begin(tid: str) -> Claim:
++        session = ds.sql_session()
++        token = await claim(session, tid)
++        await session.flush()
++        await history.open_branch(session, await locked_task(session, tid))
++        return token
++
++    @DBOS.step(name="read_turn")
++    async def read_turn(token: Claim, resuming: bool):
++        return await prepare_input(app, token, resuming)
++
++    @transaction
++    async def publish(
++        token: Claim, conversation, summary: str | None, state: dict
++    ) -> str | None:
++        session = ds.sql_session()
++        task = await locked_task(session, token.task_id)
++        token.verify(task)
++        cursor = await history.save(session, task, conversation)
++        pending = conversation.deferred_tool_requests
++        if (pending is None) == (summary is None):
++            raise ValueError("Expected either text or a pending batch")
++        if pending is not None:
++            return await pause(
++                session,
++                token,
++                agent.actions(pending),
++                question_timeout=app.settings.question_timeout,
+             )
+-        finally:
+-            app.active_runs.discard(tid)
+-
++        return await lifecycle.finish(
++            session, app, token, "succeeded", {"summary": summary, **state, **cursor}
++        )
+
+-async def one_turn(token: Claim, answers: dict | None, state: dict) -> str | None:
+-    # A preview lives through disk sealing and SQL commit. It must never
+-    # determine whether an agent or a tool is still executing.
+-    app = current()
+-    app.live[token.task_id] = []
+-    try:
+-        return await run_and_publish(token, answers, state)
+-    finally:
+-        app.live.pop(token.task_id, None)
+-
+-
+-async def run_and_publish(
+-    token: Claim, answers: dict | None, state: dict
+-) -> str | None:
+-    tid = token.task_id
+-    try:
+-        result = await run_agent_turn(token, answers)
+-    except Exception as exc:
+-        failure("task.run", exc, task_id=tid)
+-        result = RunResult(error="执行中断，未能取得本轮结果。")
+-    if result.error:
+-        await seal(tid, token)
+-        return await mark_failure(tid, result.error, token)
+-    if result.conversation is None or result.output is None:
+-        raise NoLongerActive
+-
+-    # Replay can return a completed child with no stream events. Rebuild only
+-    # this task's suffix. Uncommitted present receipts stay pending.
+-    try:
+-        current().live[tid] = transcript.project(result.conversation.messages)
+-    except Exception as exc:
+-        failure("task.preview", exc, task_id=tid)
+-
+-    # Limit capacity for model runs. A provider that is slow to confirm
+-    # VM exit must not monopolize a slot needed by unrelated agents.
+-    state = {**state, **(await seal(tid, token, save=True))}
+-    if state.get("workspace_error"):
+-        return await mark_failure(
+-            tid, "无法保存工作区。请检查容量或沙盒状态，原有快照未覆盖。", token
++    @transaction
++    async def resume(tid: str, pid: str):
++        return await lifecycle.advance(ds.sql_session(), app, tid, pid)
++
++    @transaction
++    async def mark_failure(
++        tid: str, message: str, token: Claim | None = None, pid: str | None = None
++    ):
++        return await lifecycle.fail_boundary(
++            ds.sql_session(), app, tid, message, token, pid
+         )
+-    try:
+-        return await publish(token, result.conversation, result.output, state)
+-    except NoLongerActive:
+-        raise
+-    except Exception as exc:
+-        failure("task.publish", exc, task_id=tid)
+-        return await mark_failure(tid, "结果保存失败，未发布本轮输出。", token)
+
++    @transaction
++    async def retire(tid: str):
++        await lifecycle.confirm_stop(ds.sql_session(), app, tid)
+
+-@DBOS.workflow()
+-async def execute_task(tid: str):
+-    try:
++    @DBOS.step(name="seal_once")
++    async def seal_once(tid: str, token: Claim | None, save: bool) -> dict | None:
+         try:
+-            token = await begin(tid)
++            return await app.sandboxes.release(tid, token, save=save)
+         except NoLongerActive:
+             raise
+         except Exception as exc:
+-            failure("task.start", exc, task_id=tid)
+-            await mark_failure(tid, "任务启动失败，请核对历史会话是否完整。")
+-            return
+-        pid = await one_turn(token, None, {})
+-        while pid:
++            failure("workspace.stop", exc, task_id=tid)
++            return None
++
++    async def seal(tid: str, token: Claim | None, *, save: bool = False) -> dict:
++        backoff = 1
++        while True:
++            state = await seal_once(tid, token, save)
++            if state is not None:
++                return state
++            await DBOS.sleep_async(backoff)
++            backoff = min(60, backoff * 2)
++
++    @DBOS.workflow(name="run_agent_turn")
++    async def run_agent_turn(token: Claim, answers: dict | None) -> RunResult:
++        """Isolate a timed model run from replay of the long-lived parent.
++
++        Pydantic AI recovers the original run deadline. Once a turn has finished,
++        DBOS must return that result rather than re-enter an expired run to replay
++        earlier steps on the way to a user answer.
++        """
++        tid = token.task_id
++        async with app.model_slots:
++            app.active_runs.add(tid)
+             try:
+-                decision = await resume(tid, pid)
++                turn, packed = await read_turn(token, answers is not None)
++                result = await agent.run(
++                    runtime, app, turn, history.unpack(packed), answers
++                )
++                return RunResult(
++                    history.window(result.conversation, turn.offset),
++                    result.output if isinstance(result.output, str) else None,
++                )
+             except NoLongerActive:
+-                raise
+-            except Exception as exc:
+-                failure("task.continue", exc, task_id=tid)
+-                pid = await mark_failure(tid, "无法恢复这轮等待，任务已中止。", pid=pid)
+-                continue
+-            if decision is None:
+-                break
+-            if decision.token:
+-                pid = await one_turn(
+-                    decision.token, decision.results, decision.state or {}
++                return RunResult()
++            except InputTooLarge:
++                return RunResult(
++                    error="本任务内容超过模型上下文窗口，请减少输入、工具或单次读取内容，或选择更大窗口的模型。"
++                )
++            except UsageLimitExceeded:
++                return RunResult(
++                    error="本任务已达到模型调用次数上限，请缩小任务范围后重试。"
+                 )
+-            elif (decision.state or {}).get("join"):
+-                pid = decision.state["join"]
+-            else:
+-                # The authoritative answers are read in read_pause. No DB connection,
+-                # agent slot, or VM is required while awaiting a user or another task.
+-                await DBOS.recv_async(
+-                    topic=f"pause/{pid}", timeout_seconds=decision.timeout or 86400
++            except Exception as exc:
++                failure("agent.turn", exc, task_id=tid)
++                return RunResult(
++                    error="智能体本轮执行超时。"
++                    if isinstance(exc, RunTimedOut)
++                    else "智能体执行失败，请检查模型和工具状态。"
+                 )
+-    except NoLongerActive:
+-        return
++            finally:
++                app.active_runs.discard(tid)
+
++    async def one_turn(token: Claim, answers: dict | None) -> str | None:
++        # A preview lives through disk sealing and SQL commit. It must never
++        # determine whether an agent or a tool is still executing.
++        app.live[token.task_id] = []
++        try:
++            return await run_and_publish(token, answers)
++        finally:
++            app.live.pop(token.task_id, None)
+
+-@DBOS.step()
+-async def cancel_workers(tids: list[str]):
+-    await DBOS.cancel_workflows_async(tids, cancel_children=True)
++    async def run_and_publish(token: Claim, answers: dict | None) -> str | None:
++        tid = token.task_id
++        try:
++            result = await run_agent_turn(token, answers)
++        except Exception as exc:
++            failure("task.run", exc, task_id=tid)
++            result = RunResult(error="执行中断，未能取得本轮结果。")
++        if result.error:
++            await seal(tid, token)
++            return await mark_failure(tid, result.error, token)
++        if result.conversation is None:
++            raise NoLongerActive
+
++        # Replay can return a completed child with no stream events. Rebuild only
++        # this task's suffix. Uncommitted present receipts stay pending.
++        try:
++            app.live[tid] = transcript.project(result.conversation.messages)
++        except Exception as exc:
++            failure("task.preview", exc, task_id=tid)
+
+-@DBOS.step()
+-async def drained(tid: str) -> bool:
+-    return tid not in current().active_runs
++        # Limit capacity for model runs. A provider that is slow to confirm
++        # VM exit must not monopolize a slot needed by unrelated agents.
++        state = await seal(tid, token, save=True)
++        if state.get("workspace_error"):
++            return await mark_failure(
++                tid, "无法保存工作区。请检查容量或沙盒状态，原有快照未覆盖。", token
++            )
++        try:
++            return await publish(token, result.conversation, result.summary, state)
++        except NoLongerActive:
++            raise
++        except Exception as exc:
++            failure("task.publish", exc, task_id=tid)
++            return await mark_failure(tid, "结果保存失败，未发布本轮输出。", token)
+
++    @DBOS.workflow(name="execute_task")
++    async def execute_task(tid: str):
++        try:
++            try:
++                token = await begin(tid)
++            except NoLongerActive:
++                raise
++            except Exception as exc:
++                failure("task.start", exc, task_id=tid)
++                await mark_failure(tid, "任务启动失败，请核对历史会话是否完整。")
++                return
++            pid = await one_turn(token, None)
++            while pid:
++                try:
++                    decision = await resume(tid, pid)
++                except NoLongerActive:
++                    raise
++                except Exception as exc:
++                    failure("task.continue", exc, task_id=tid)
++                    pid = await mark_failure(
++                        tid, "无法恢复这轮等待，任务已中止。", pid=pid
++                    )
++                    continue
++                if decision is None:
++                    break
++                if decision.token:
++                    pid = await one_turn(decision.token, decision.results)
++                elif decision.join:
++                    pid = decision.join
++                else:
++                    # A wake-up prompts a fresh transactional read of answers.
++                    await DBOS.recv_async(
++                        topic=f"pause/{pid}", timeout_seconds=decision.timeout or 86400
++                    )
++        except NoLongerActive:
++            return
+
+-@DBOS.workflow()
+-async def close_tasks(tids: list[str]):
+-    await cancel_workers(tids)
+-    for tid in tids:
+-        while not await drained(tid):
+-            await DBOS.sleep_async(1)
+-        await seal(tid, None)
+-        await retire(tid)
++    @DBOS.step(name="drained")
++    async def drained(tid: str) -> bool:
++        return tid not in app.active_runs
++
++    @DBOS.workflow(name="close_tasks")
++    async def close_tasks(tids: list[str]):
++        await DBOS.cancel_workflows_async(tids, cancel_children=True)
++        for tid in tids:
++            while not await drained(tid):
++                await DBOS.sleep_async(1)
++            await seal(tid, None)
++            await retire(tid)
+
+
+ async def start(service: Tasks) -> None:
+-    global ds, runtime, begin, publish, resume, retire, mark_failure
+-    bind(service)
+     url = service.settings.database_url
+     service.http = http_client(service.settings)
+     await history.initialize(service.db)
+     ds = await AsyncSQLAlchemyDatasource.create(url, engine=service.db.engine)
+-    transaction = ds.transaction(isolation_level="READ COMMITTED")
+-    begin = transaction(begin_task)
+-    publish = transaction(publish_turn)
+-    resume = transaction(read_pause)
+-    retire = transaction(finalize_stop)
+-    mark_failure = transaction(record_failure)
+     DBOS(
+         config={
+             "name": "orchmesh",
+@@ -312,20 +291,19 @@
+             "log_level": "ERROR",
+         }
+     )
+-    runtime = agent.build()
++    register(service, ds)
+     DBOS.launch()
+     service.client = DBOSClient(system_database_url=url, application_name="orchmesh")
+     await DBOS.register_queue_async(QUEUE, polling_interval_sec=0.2)
+
+
+ async def close(service: Tasks) -> None:
+-    try:
+-        await asyncio.to_thread(DBOS.destroy, workflow_completion_timeout_sec=0)
+-        await service.sandboxes.boxes.shutdown()
+-        if service.client:
+-            service.client.destroy()
+-            service.client = None
+-        if service.http:
+-            await service.http.aclose()
+-    finally:
+-        bind(None)
++    await asyncio.to_thread(
++        DBOS.destroy, destroy_registry=True, workflow_completion_timeout_sec=0
++    )
++    await service.sandboxes.boxes.shutdown()
++    if service.client:
++        service.client.destroy()
++        service.client = None
++    if service.http:
++        await service.http.aclose()
+--- a/apps/server/src/orchmesh/platform/runtime.py
++++ /dev/null
+@@ -1,22 +0,0 @@
+-"""The running application's services. Never serialized as part of a DBOS step."""
+-
+-from typing import TYPE_CHECKING
+-
+-if TYPE_CHECKING:
+-    from .tasks import Tasks
+-
+-
+-_service: "Tasks | None" = None
+-
+-
+-def bind(service: "Tasks|None") -> None:
+-    global _service
+-    if _service and service:
+-        raise RuntimeError("A worker already owns this process")
+-    _service = service
+-
+-
+-def current() -> "Tasks":
+-    if not _service:
+-        raise RuntimeError("Worker unavailable")
+-    return _service
+--- a/apps/server/src/orchmesh/platform/transcript.py
++++ b/apps/server/src/orchmesh/platform/transcript.py
+@@ -20,7 +20,6 @@
+
+ from ..storage import Task, now_utc, utc
+ from .history import store
+-from .runtime import current
+
+
+ def milliseconds(stamp: datetime) -> int:
+@@ -222,11 +221,11 @@
+
+ async def stream(ctx, events):
+     """Optional live text, replaceable after disconnect or replay."""
+-    app = current()
+-    tid = ctx.deps.token.task_id
++    app = ctx.deps.app
++    tid = ctx.deps.turn.token.task_id
+     stamp = None
+     parts = {}
+-    base = project(ctx.messages[ctx.deps.offset :])
++    base = project(ctx.messages[ctx.deps.turn.offset :])
+     async for event in events:
+         if tid not in app.live:
+             continue
+--- a/apps/server/src/orchmesh/platform/pauses.py
++++ b/apps/server/src/orchmesh/platform/pauses.py
+@@ -86,7 +86,6 @@
+     actions: list[Action],
+     *,
+     question_timeout: int = 86400,
+-    state: dict | None = None,
+ ) -> str:
+     if not actions or len({a.call_id for a in actions}) != len(actions):
+         raise ValueError("Expected a non-empty set of distinct deferred calls")
+@@ -104,7 +103,7 @@
+             pause_id=pid,
+             call_id=action.call_id,
+             kind=action.kind,
+-            payload={**data, "state": state or {}},
++            payload=data,
+         )
+         if action.kind == "question":
+             pending.deadline = at + timedelta(seconds=question_timeout)
+--- a/apps/server/src/orchmesh/platform/lifecycle.py
++++ b/apps/server/src/orchmesh/platform/lifecycle.py
+@@ -23,7 +23,7 @@
+     token: Claim | None = None
+     results: dict | None = None
+     timeout: float | None = None
+-    state: dict | None = None
++    join: str | None = None
+
+
+ async def actions(session, task):
+@@ -219,7 +219,6 @@
+     task.pause_id = None
+     task.writer_epoch += 1
+     token = Claim.current(task)
+-    state = rows[0].payload.get("state", {})
+     if expired:
+         for row in unresolved:
+             resolve(row, at, closed="expired")
+@@ -227,7 +226,7 @@
+         join = await finish(
+             session, dispatch, token, "expired", {"error": "提问已超时。"}
+         )
+-        return Next(state={"join": join}) if join else None
++        return Next(join=join) if join else None
+     if rows[0].kind == "join":
+         candidate = rows[0].payload
+         await _settle(
+@@ -237,5 +236,4 @@
+     return Next(
+         token=token,
+         results={r.call_id: r.resolution["result"] for r in rows},
+-        state=state,
+     )
+--- a/apps/server/tests/test_runtime_policies.py
++++ b/apps/server/tests/test_runtime_policies.py
+@@ -6,11 +6,13 @@
+
+ import pytest
+ from conftest import authenticated
++from pydantic_ai import DeferredToolRequests
++from pydantic_ai.messages import ToolCallPart
+ from scenarios import admit, configure, start
+ from test_models import profiles
+
+ from orchmesh.models import http_client, resolve_provider
+-from orchmesh.platform import agent, runtime
++from orchmesh.platform import agent
+ from orchmesh.platform.operations import identity
+ from orchmesh.storage import Task
+
+@@ -50,17 +52,20 @@
+
+
+ async def test_changed_model_endpoint_cannot_take_over_an_admitted_request(
+-    app, monkeypatch
++    app,
+ ):
+     service = configure(app)
+-    monkeypatch.setattr(runtime, "_service", service)
+     model = service.settings.models[0]
+-    ctx = SimpleNamespace(deps=SimpleNamespace(model=model.snapshot("default")))
++    ctx = SimpleNamespace(
++        deps=SimpleNamespace(
++            app=service, turn=SimpleNamespace(model=model.snapshot("default"))
++        )
++    )
+     service.settings.models = [
+         model.model_copy(update={"base_url": "https://other.invalid"})
+     ]
+     with pytest.raises(ValueError, match="changed"):
+-        agent.resolve(ctx, "orchmesh:unit")
++        agent.resolve(ctx, "orchmesh:task")
+     with pytest.raises(ValueError, match="Unexpected"):
+         agent.resolve(ctx, "orchmesh:other")
+
+@@ -77,12 +82,23 @@
+         async with service.db.sessions() as session:
+             turn = await agent.prepare(session, await session.get(Task, tid), token)
+     engine = SimpleNamespace(run=AsyncMock())
+-    await agent.run(engine, turn, None, None)
++    await agent.run(engine, service, turn, None, None)
+     assert engine.run.await_args.kwargs["timeout"] == 42
+     assert engine.run.await_args.args == (turn.prompt,)
+     service.settings.run_timeout = 120
+     service.settings.task_request_limit = 19
+-    await agent.run(engine, turn, None, {"question": "yes"})
++    pending = DeferredToolRequests(
++        calls=[ToolCallPart("ask_user_question", {}, tool_call_id="question")]
++    )
++    conversation = SimpleNamespace(deferred_tool_requests=pending)
++    for answers in ({}, {"wrong": "answer"}):
++        with pytest.raises(ValueError, match="Incomplete"):
++            await agent.run(engine, service, turn, conversation, answers)
++    assert engine.run.await_count == 1
++    await agent.run(engine, service, turn, conversation, {"question": "yes"})
++    assert engine.run.await_args.kwargs["deferred_tool_results"].calls == {
++        "question": "yes"
++    }
+     assert engine.run.await_args.kwargs["timeout"] == 42
+     assert engine.run.await_args.args == (None,)
+     assert engine.run.await_args.kwargs["usage_limits"].request_limit == 6
+--- a/apps/server/tests/test_prompt_observation.py
++++ b/apps/server/tests/test_prompt_observation.py
+@@ -36,7 +36,7 @@
+         timeout=30,
+         request_limit=2,
+     )
+-    ctx = SimpleNamespace(messages=[req], deps=turn)
++    ctx = SimpleNamespace(messages=[req], deps=SimpleNamespace(turn=turn))
+     spec = SimpleNamespace(
+         name="lookup", description=None, parameters_json_schema={}, secret="private"
+     )
+@@ -74,7 +74,7 @@
+         streaming=True,
+     )
+     sent = await InspectRequest().before_model_request(
+-        SimpleNamespace(messages=messages, deps=turn), value
++        SimpleNamespace(messages=messages, deps=SimpleNamespace(turn=turn)), value
+     )
+     assert sent.streaming and sent.model_id == value.model_id
+     assert sent.messages == [req] and len(messages) == 3
+--- a/apps/server/tests/test_task_coordination.py
++++ b/apps/server/tests/test_task_coordination.py
+@@ -292,7 +292,8 @@
+             )
+         ).status_code == 409
+         async with begin() as session:
+-            join = (await advance(session, service, root.task_id, pid)).state["join"]
++            join = (await advance(session, service, root.task_id, pid)).join
++            assert join is not None
+         url = f"/api/conversations/{root.conversation_id}/tasks"
+         assert [t["status"] for t in (await client.get(url)).json()] == [
+             "waiting",

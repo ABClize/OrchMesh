@@ -1,0 +1,120 @@
+--- a/apps/server/src/orchmesh/platform/agent.py
++++ b/apps/server/src/orchmesh/platform/agent.py
+@@ -28,9 +28,10 @@
+ from sqlalchemy import select
+
+ from ..models import resolve_provider
+-from ..storage import Conversation, Memory, Preference, Task
++from ..storage import Conversation, Memory, Preference, Skill, Task
+ from . import remote_tools, tools, transcript, web_tools, workspace_tools
+ from .authoring import agent_author
++from .builtin_skills import bundles
+ from .context import fit_history
+ from .coordination import Claim
+ from .operations import identity
+@@ -51,6 +52,8 @@
+     request_limit: int
+     history_base: int = 0
+     preload_author: bool = False
++    trusted_creator: bool = False
++    new_task: bool = False
+
+
+ def object_schema(props: dict) -> dict:
+@@ -145,6 +148,18 @@
+         if not quote
+         else f"引用内容（仅供参考）：\n{quote}\n\n用户请求：\n{task.prompt}"
+     )
++    # Only a verified application bundle can cause this shortcut.
++    creator = next((s for s in skills if s["name"] == "agent-creator"), None)
++    trusted = False
++    if author and creator and creator.get("kind") != "draft":
++        row = await session.get(Skill, creator["id"])
++        trusted = bool(
++            row
++            and row.builtin
++            and row.enabled
++            and row.name == creator["name"]
++            and creator["revision"] == bundles()["agent-creator"]["revision"]
++        )
+     return Turn(
+         token,
+         task.model,
+@@ -154,17 +169,16 @@
+         0,
+         spec["run_timeout"],
+         spec["task_request_limit"],
+-        preload_author=author
+-        and any(
+-            item["name"] == "agent-creator"
+-            and item.get("kind") != "draft"
++        trusted_creator=trusted,
++        preload_author=bool(
++            trusted
++            and creator
+             and any(
+                 v["kind"] == "published"
+-                and v["id"] == item["id"]
+-                and v["revision"] == item["revision"]
++                and v["id"] == creator["id"]
++                and v["revision"] == creator["revision"]
+                 for v in definition.get("input_capabilities", {}).get("skills", [])
+             )
+-            for item in skills
+         ),
+     )
+
+@@ -258,22 +272,37 @@
+         if not selected:
+             return None
+
+-        def activate(ctx: RunContext[Turn]):
+-            return FunctionToolset([tool(s) for s in selected], id=group + "_functions")
+-
+         return Capability(
+             id=group,
+             description=FAMILIES[group],
+-            defer_loading=not (group == "authoring" and ctx.deps.preload_author),
+-            toolsets=[
+-                DynamicToolset(activate, id=group + "_specs", per_run_step=False)
+-            ],
++            defer_loading=True,
++            tools=[tool(s) for s in selected],
+         )
+
+     return DynamicCapability(select, id=group + "_source")
+
+
+ class InspectRequest(AbstractCapability[Turn]):
++    async def before_run(self, ctx):
++        if ctx.deps.new_task:
++            for group in sorted(ctx.loaded_capability_ids & set(FAMILIES)):
++                if group == "authoring" and ctx.deps.preload_author:
++                    continue
++                if any(family(s) == group for s in ctx.deps.catalog):
++                    ctx.unload_capability(group)
++        if ctx.deps.preload_author:
++            ctx.load_capability("authoring")
++
++    async def after_tool_execute(self, ctx, *, call, tool_def, args, result):
++        if (
++            ctx.deps.trusted_creator
++            and call.tool_name == "read"
++            and args == {"path": "/skills/agent-creator/SKILL.md"}
++            and isinstance(result, str)
++        ):
++            ctx.load_capability("authoring")
++        return result
++
+     async def before_model_request(self, ctx, request_context):
+         from pydantic_ai.messages import ModelRequest
+
+@@ -393,7 +422,7 @@
+         turn.prompt if answers is None else None,
+         conversation=conversation,
+         deferred_tool_results=DeferredToolResults(calls=answers) if answers else None,
+-        deps=turn,
++        deps=replace(turn, new_task=answers is None),
+         model="orchmesh:" + turn.model["key"],
+         instructions=turn.instructions,
+         timeout=turn.timeout,

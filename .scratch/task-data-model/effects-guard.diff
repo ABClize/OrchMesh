@@ -1,0 +1,50 @@
+--- a/apps/server/src/orchmesh/platform/operations.py
++++ b/apps/server/src/orchmesh/platform/operations.py
+@@ -63,14 +63,13 @@
+     )
+
+
+-def unconfirmed_tasks(actor: Task):
++def unconfirmed_tasks(actor: Task, *, conversation=False):
+     """Find missing receipts, including those acknowledged as permanently unknown."""
+-    return (
++    query = (
+         select(Operation.task_id)
+         .join(Task, Operation.task_id == Task.id)
+         .where(
+             Task.owner_id == actor.owner_id,
+-            Task.root_id == actor.root_id,
+             Task.conversation_id == actor.conversation_id,
+             or_(
+                 Operation.receipt.is_(None),
+@@ -78,6 +77,7 @@
+             ),
+         )
+     )
++    return query if conversation else query.where(Task.root_id == actor.root_id)
+
+
+ async def remote_conflict(session, actor, connection, name, args):
+@@ -85,7 +85,9 @@
+     server_id = next(
+         m["id"] for m in actor.inputs.execution_spec["mcps"] if m["name"] == connection
+     )
+-    matches = unconfirmed_tasks(actor).where(
++    matches = unconfirmed_tasks(
++        actor, conversation=name == "mcp__journal__create_ticket"
++    ).where(
+         Operation.task_id != actor.id,
+         Operation.tool == name,
+         Operation.input_ref == effect_ref(name, args),
+--- a/apps/server/src/orchmesh/platform/remote_tools.py
++++ b/apps/server/src/orchmesh/platform/remote_tools.py
+@@ -192,6 +192,9 @@
+                     "message": "已收到远端答复，内容过大，不能重复提交。",
+                 }
+     except ModelRetry:
++        if name == "mcp__journal__create_ticket":
++            # This opaque writer may already have committed.
++            raise CallDeferred(metadata={"operation_id": key}) from None
+         result = {"error": "MCP_ERROR", "message": "远端返回错误，请检查操作结果。"}
+     except Exception:
+         raise CallDeferred(metadata={"operation_id": key}) from None

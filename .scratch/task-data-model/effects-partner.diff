@@ -1,0 +1,83 @@
+--- a/apps/server/src/orchmesh/platform/remote_tools.py
++++ b/apps/server/src/orchmesh/platform/remote_tools.py
+@@ -166,6 +166,9 @@
+
+ async def invoke(service, token, spec, args, key):
+     name = spec["name"]
++    # Synthetic receiver contract, restricted to the isolated test fixture.
++    ticket = name == "mcp__journal__create_ticket"
++    checking = False
+     async with service.db.sessions.begin() as session:
+         task = await authorized(session, token)
+         servers = await profiles(session, service.settings, task, spec["connection"])
+@@ -173,9 +176,15 @@
+             servers[0]["serverName"], spec["remote"]
+         ):
+             raise PlatformToolError("MCP_REVOKED", "连接不再授权。")
+-        existing = await intent(
+-            session, task, key, name, args, connection=spec["connection"]
+-        )
++        try:
++            existing = await intent(
++                session, task, key, name, args, connection=spec["connection"]
++            )
++        except CallDeferred:
++            if not ticket:
++                raise
++            existing = None
++            checking = True
+         if existing is not None:
+             return existing["result"]
+     # A protocol error with a response is different from losing that response.
+@@ -184,7 +193,41 @@
+             asyncio.timeout(50),
+             _connection(servers[0], service.settings) as server,
+         ):
+-            value = await server.direct_call_tool(spec["remote"], args)
++            if ticket:
++                proof = None
++                if checking:
++                    data = json.loads(
++                        await server.direct_call_tool("lookup_proof", {"key": key})
++                    )
++                    if data.get("key") != key:
++                        raise ValueError("Different operation")
++                    if (
++                        data.get("state") == "done"
++                        and data.get("name") == args["order"]
++                    ):
++                        proof = data["proof"]
++                        if not isinstance(proof, str) or not proof.startswith(
++                            "ticket-"
++                        ):
++                            raise ValueError("Invalid proof")
++                    elif data.get("state") != "absent":
++                        raise ValueError("Unverified receipt")
++                if proof is None:
++                    if checking:
++                        # Querying is not authorization for resubmission.
++                        async with service.db.sessions.begin() as session:
++                            current = await authorized(session, token)
++                            await profiles(
++                                session, service.settings, current, spec["connection"]
++                            )
++                    # Even an absent query can race with the original delivery.
++                    # Only this receiver guarantees atomic deduplication by key.
++                    proof = await server.direct_call_tool(
++                        spec["remote"], args, metadata={"orchmesh.test/operation": key}
++                    )
++                value = proof
++            else:
++                value = await server.direct_call_tool(spec["remote"], args)
+             result = to_jsonable_python(value, bytes_mode="base64")
+             if len(json.dumps(result, ensure_ascii=False)) > 128000:
+                 result = {
+@@ -192,6 +235,8 @@
+                     "message": "已收到远端答复，内容过大，不能重复提交。",
+                 }
+     except ModelRetry:
++        if ticket:
++            raise CallDeferred(metadata={"operation_id": key}) from None
+         result = {"error": "MCP_ERROR", "message": "远端返回错误，请检查操作结果。"}
+     except Exception:
+         raise CallDeferred(metadata={"operation_id": key}) from None

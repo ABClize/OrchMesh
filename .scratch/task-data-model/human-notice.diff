@@ -1,0 +1,48 @@
+--- a/apps/server/src/orchmesh/main.py
++++ b/apps/server/src/orchmesh/main.py
+@@ -11,5 +11,5 @@
+ from fastapi.sse import EventSourceResponse, ServerSentEvent
+ from pydantic import BaseModel, ConfigDict, Field
+-from sqlalchemy import select
++from sqlalchemy import func, or_, select
+
+ from .accounts import UserRead
+@@ -101,4 +101,5 @@
+     run_id: str | None
+     cursor: int
++    unknown_operations: int = 0
+     pending_questions: list[PendingTaskQuestions] = Field(default_factory=list)
+     read_only: bool = False
+@@ -113,5 +114,5 @@
+     from .platform.tasks import Tasks
+     from .prompt_settings import router as prompt_settings_router
+-    from .storage import ACTIVE, Project, Task
++    from .storage import ACTIVE, Operation, Project, Task
+
+     settings = settings or Settings()
+@@ -469,4 +470,19 @@
+                 query = query.where(Task.root_id == run_id)
+             tasks = list(await session.scalars(query.where(Task.parent_id.is_(None))))
++            # A terminal task can still have an unknown external outcome.
++            unknown_operations = await session.scalar(
++                select(func.count())
++                .select_from(Operation)
++                .join(Task, Task.id == Operation.task_id)
++                .where(
++                    Task.owner_id == conversation.user_id,
++                    Task.conversation_id == conversation.id,
++                    Task.outcome.is_not(None),
++                    or_(
++                        Operation.receipt.is_(None),
++                        Operation.receipt["acknowledged"].as_boolean().is_(True),
++                    ),
++                )
++            )
+             last = tasks[-1] if tasks else None
+             pending = []
+@@ -501,4 +517,5 @@
+             "run_id": last.id if last else None,
+             "pending_questions": pending,
++            "unknown_operations": unknown_operations,
+             "read_only": conversation.legacy,
+             "history_notice": conversation.history_notice,

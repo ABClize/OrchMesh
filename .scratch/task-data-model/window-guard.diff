@@ -1,0 +1,84 @@
+--- a/apps/server/src/orchmesh/platform/durable.py
++++ b/apps/server/src/orchmesh/platform/durable.py
+@@ -7,7 +7,12 @@
+ from dbos import DBOS, AsyncSQLAlchemyDatasource, DBOSClient
+ from pydantic_ai import Conversation, DeferredToolRequests
+ from pydantic_ai.exceptions import RunTimedOut, UsageLimitExceeded
+-from pydantic_ai.messages import ModelRequest
++from pydantic_ai.messages import (
++    ModelRequest,
++    ModelResponse,
++    ToolCallPart,
++    ToolReturnPart,
++)
+
+ from ..logging import failure
+ from ..models import http_client
+@@ -36,6 +41,30 @@
+     return token
+
+
++def inherited_view(conversation, size):
++    """Remove selected payloads only on the copy of completed earlier turns."""
++    messages = list(conversation.messages)
++    private = {"search_knowledge": "query", "remember_preference": "content"}
++    for i, message in enumerate(messages[:size]):
++        if isinstance(message, ModelResponse):
++            parts = [
++                replace(part, args={private[part.tool_name]: "[omitted]"})
++                if isinstance(part, ToolCallPart) and part.tool_name in private
++                else part
++                for part in message.parts
++            ]
++            messages[i] = replace(message, parts=parts)
++        elif isinstance(message, ModelRequest):
++            visible = [
++                replace(part, content="Prior private payload omitted.")
++                if isinstance(part, ToolReturnPart) and part.tool_name in private
++                else part
++                for part in message.parts
++            ]
++            messages[i] = replace(message, parts=visible)
++    return replace(conversation, messages=messages)
++
++
+ @DBOS.step()
+ async def read_turn(token: Claim, resuming: bool):
+     async with current().db.sessions.begin() as session:
+@@ -55,6 +84,7 @@
+     # further narrow this window using the actual tools for each model request.
+     omitted = 0
+     if size:
++        conversation = inherited_view(conversation, size)
+         candidate = list(conversation.messages)
+         if not resuming:
+             candidate.append(
+--- a/apps/server/src/orchmesh/platform/tools.py
++++ b/apps/server/src/orchmesh/platform/tools.py
+@@ -146,6 +146,7 @@
+             "description": (
+                 "Collect your own delegated or reused task's final result and files. "
+                 "Active tasks return status only. Use wait_for_tasks first. "
++                "Long answers show a head and tail. "
+                 "Use next_offset to read the next result page. "
+                 "Offset is in characters. "
+                 "Read delivered files at input_path or pass their IDs in input_ids."
+@@ -449,7 +450,17 @@
+         try:
+             data = await task_result(service, token, args["task_id"])
+             if isinstance(body := data.get("result"), str) and len(body) > 480:
+-                start = args.get("offset", 0)
++                if "offset" not in args:
++                    data.update(
++                        result=body[:240],
++                        tail=body[-240:],
++                        result_chars=len(body),
++                        offset=0,
++                        tail_offset=len(body) - 240,
++                        next_offset=240,
++                    )
++                    return data
++                start = args["offset"]
+                 if start >= len(body):
+                     raise PlatformToolError(
+                         "INVALID_OFFSET", "Result offset outside the document."

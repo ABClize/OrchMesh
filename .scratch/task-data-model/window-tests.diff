@@ -1,0 +1,56 @@
+--- a/apps/server/tests/test_prompt_observation.py
++++ b/apps/server/tests/test_prompt_observation.py
+@@ -82,4 +82,39 @@
+
+
++async def test_preferences_are_counted_without_losing_original_turn_boundaries():
++    req = ModelRequest.user_text_prompt("current")
++    original = [
++        ModelRequest.user_text_prompt("old " * 12000),
++        ModelResponse([TextPart("done")]),
++        req,
++    ]
++    turn = Turn(
++        token=Claim.current(task_row(uuid.uuid4(), "chat")),
++        model={"context_window": 4096},
++        instructions="",
++        prompt="current",
++        catalog=[],
++        offset=2,
++        timeout=30,
++        request_limit=2,
++        preferences=("my-style",),
++    )
++    value = ModelRequestContext(
++        model=object(),
++        model_settings=None,
++        messages=original,
++        model_request_parameters=SimpleNamespace(declared_function_tools=[]),
++        model_id="orchmesh:unit",
++        streaming=True,
++    )
++    sent = await InspectRequest().before_model_request(
++        SimpleNamespace(messages=original, deps=turn), value
++    )
++    assert sent.streaming and len(sent.messages) == 1
++    assert "my-style" in str(sent.messages) and "my-style" not in str(original)
++    assert sent.messages[0].parts[-1].content == "current"
++    assert req.metadata["orchmesh_history_from"] == 2
++
++
+ async def test_prompt_needs_current_request_and_excludes_private_reasoning(
+     monkeypatch,
+@@ -141,5 +176,6 @@
+
+         prepared = await read()
+-        assert "my-style" in prepared.instructions
++        assert "my-style" not in prepared.instructions
++        assert prepared.preferences == ("my-style",)
+         assert "reference" in prepared.prompt and prepared.prompt.endswith("do work")
+         assert not any(
+@@ -150,4 +186,5 @@
+             session.add(Preference(owner_id=owner, memory_enabled=False))
+         refreshed = await read()
++        assert not refreshed.preferences
+         assert "my-style" not in refreshed.instructions
+         assert not any(t["name"] == "remember_preference" for t in refreshed.catalog)
