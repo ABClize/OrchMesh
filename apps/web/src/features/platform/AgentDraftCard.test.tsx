@@ -148,6 +148,7 @@ test("the owner edits the sample and answers the separate trial, then confirms t
               actions: [
                 {
                   kind: "question",
+                  shared: false,
                   pause_id: "pause",
                   call_id: "call",
                   deadline: Date.now() + 60000,
@@ -214,6 +215,7 @@ test("the owner edits the sample and answers the separate trial, then confirms t
     call_id: "call",
     answer: {
       kind: "question",
+      share_answer: false,
       answers: [{ id: "paid", custom: "90", selected: [] }],
     },
   });

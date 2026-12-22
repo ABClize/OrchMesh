@@ -116,7 +116,7 @@ test("publication discloses what other agents can claim from a shared task", asy
   fireEvent.click(await screen.findByRole("menuitem", { name: "发布新版本" }));
   const dialog = await screen.findByRole("dialog");
   expect(dialog).toHaveTextContent(
-    /share_as.*同一主任务.*获授权.*全部交付物.*后续回答/,
+    /share_as.*同一主任务.*获授权.*全部交付物.*后续回答默认只交给原委派方/,
   );
   expect(platformRequest).not.toHaveBeenCalledWith(
     expect.stringMatching(/publish/),

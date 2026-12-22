@@ -56,6 +56,7 @@ export function Chat({
   reasoning = "default",
   modelId,
   trial = false,
+  canDelegate = true,
   versionBlocked = false,
   expectedVersion,
 }: {
@@ -67,11 +68,13 @@ export function Chat({
   reasoning?: string;
   modelId?: string | null;
   trial?: boolean;
+  canDelegate?: boolean;
   versionBlocked?: boolean;
   expectedVersion?: string | null;
 }) {
   const capabilities = useCapabilityChoices(id);
   const [skillSelection, setSkillSelection] = useSkillSelection(ownerId, id);
+  const [delegableIds, setDelegableIds] = useState<string[]>([]);
   const { draft, storageError, setStorageError } = useComposerDraft(
     ownerId,
     id,
@@ -197,12 +200,14 @@ export function Chat({
             }),
             messageQuote(message.metadata),
             expectedVersion,
+            canDelegate ? delegableIds : [],
           ),
         );
         const taskId = await admission.current;
         if (!mounted.current) return;
         useChat.setState({ run_id: taskId });
         setSkillSelection([]);
+        setDelegableIds([]);
         if (trial) void query.invalidateQueries({ queryKey: ["agents"] });
         void query.invalidateQueries({ queryKey: ["conversations", ownerId] });
         subscribe();
@@ -324,6 +329,8 @@ export function Chat({
                       <TaskInputs
                         id={id}
                         disabled={loading || state.status === "running"}
+                        selected={canDelegate ? delegableIds : []}
+                        onSelect={canDelegate ? setDelegableIds : undefined}
                       />
                       <ReasoningSettings
                         id={id}

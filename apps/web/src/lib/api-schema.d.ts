@@ -1337,6 +1337,11 @@ export interface components {
       kind: "question";
       /** Answers */
       answers: components["schemas"]["Choice"][];
+      /**
+       * Share Answer
+       * @default false
+       */
+      share_answer: boolean;
     };
     /** Approval */
     Approval: {
@@ -1809,6 +1814,8 @@ export interface components {
       text: string;
       /** Quote */
       quote?: string | null;
+      /** Delegable File Ids */
+      delegable_file_ids?: string[];
       /** Skills */
       skills?: components["schemas"]["ExplicitSkill"][];
     };
@@ -1854,6 +1861,11 @@ export interface components {
       questions: components["schemas"]["QuestionItem"][];
       /** Deadline */
       deadline: number;
+      /**
+       * Shared
+       * @default false
+       */
+      shared: boolean;
     };
     /** QuestionItem */
     QuestionItem: {
@@ -4241,7 +4253,9 @@ export interface operations {
   };
   listing_api_conversations__conversation_id__inputs_get: {
     parameters: {
-      query?: never;
+      query?: {
+        delegable?: boolean;
+      };
       header?: never;
       path: {
         conversation_id: string;

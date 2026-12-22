@@ -93,7 +93,7 @@ test.each([false, true])(
     });
     expect(control).toHaveAttribute("aria-checked", String(enabled));
     expect(control).toHaveAccessibleDescription(
-      /share_as.*全部交付物.*后续回答/,
+      /share_as.*全部交付物.*后续回答默认只交给原委派方/,
     );
     fireEvent.click(control);
     const saveButton = screen.getByRole("button", { name: "保存草稿" });

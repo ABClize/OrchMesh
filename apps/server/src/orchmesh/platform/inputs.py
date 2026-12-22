@@ -11,6 +11,8 @@ from sqlalchemy import select
 
 from ..storage import Artifact, Conversation, Task, User
 from ..workspace import MAX_FILE
+from .admission import conversation_files
+from .views import file_summary
 from .workfiles import install_blob, workspace_path
 
 
@@ -29,10 +31,19 @@ def router(auth, db, settings):
 
     @api.get("/{conversation_id}/inputs")
     async def listing(
-        conversation_id: str, user: Annotated[User, Depends(auth.current_user)]
+        conversation_id: str,
+        user: Annotated[User, Depends(auth.current_user)],
+        delegable: bool = False,
     ) -> list[dict]:
         async with db.sessions() as session:
-            await owned(session, conversation_id, user)
+            conversation = await owned(session, conversation_id, user)
+            if delegable:
+                if conversation.legacy or conversation.archived:
+                    return []
+                return [
+                    file_summary(row)
+                    for row in await conversation_files(session, conversation)
+                ]
             rows = (
                 await session.scalars(
                     select(Artifact).where(
@@ -42,15 +53,7 @@ def router(auth, db, settings):
                     )
                 )
             ).all()
-        return [
-            {
-                "id": row.id,
-                "name": row.name,
-                "size": row.size,
-                "path": f"@artifacts/{row.id}/{row.name}",
-            }
-            for row in rows
-        ]
+        return [file_summary(row) for row in rows]
 
     @api.post("/{conversation_id}/inputs", status_code=201)
     async def upload(

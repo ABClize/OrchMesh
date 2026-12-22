@@ -34,6 +34,7 @@ test("question requires explicit input and preserves official question ids", () 
   fireEvent.click(screen.getByRole("button", { name: "提交回答" }));
   expect(act).toHaveBeenCalledWith({
     kind: "question",
+    share_answer: false,
     answers: [{ id: "q", selected: ["Chinese"], custom: undefined }],
   });
 });
@@ -68,6 +69,7 @@ test("custom text and multi-select answers are mutually exclusive", () => {
   fireEvent.click(screen.getByRole("button"));
   expect(act).toHaveBeenLastCalledWith({
     kind: "question",
+    share_answer: false,
     answers: [{ id: "tags", selected: [], custom: "丙" }],
   });
   fireEvent.click(first);
@@ -76,6 +78,7 @@ test("custom text and multi-select answers are mutually exclusive", () => {
   fireEvent.click(screen.getByRole("button"));
   expect(act).toHaveBeenLastCalledWith({
     kind: "question",
+    share_answer: false,
     answers: [{ id: "tags", selected: ["甲", "乙"] }],
   });
 });

@@ -3040,6 +3040,16 @@
               "type": "string",
               "title": "Conversation Id"
             }
+          },
+          {
+            "name": "delegable",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Delegable"
+            }
           }
         ],
         "responses": {
@@ -5361,6 +5371,11 @@
             "maxItems": 32,
             "minItems": 1,
             "title": "Answers"
+          },
+          "share_answer": {
+            "type": "boolean",
+            "title": "Share Answer",
+            "default": false
           }
         },
         "additionalProperties": false,
@@ -6731,6 +6746,15 @@
             ],
             "title": "Quote"
           },
+          "delegable_file_ids": {
+            "items": {
+              "type": "string",
+              "pattern": "^[a-zA-Z0-9_-]{1,64}$"
+            },
+            "type": "array",
+            "maxItems": 100,
+            "title": "Delegable File Ids"
+          },
           "skills": {
             "items": {
               "$ref": "#/components/schemas/ExplicitSkill"
@@ -6856,6 +6880,11 @@
           "deadline": {
             "type": "number",
             "title": "Deadline"
+          },
+          "shared": {
+            "type": "boolean",
+            "title": "Shared",
+            "default": false
           }
         },
         "type": "object",

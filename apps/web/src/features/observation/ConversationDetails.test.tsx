@@ -1143,6 +1143,7 @@ test("header actions control only the details pane and content has keyboard scro
 const question = {
   pause_id: "batch-a",
   kind: "question" as const,
+  shared: false,
   deadline: Date.now() + 60000,
   call_id: "question-call",
   questions: [
@@ -1173,6 +1174,7 @@ test("the owner can answer the selected child Task question through its authorit
       call_id: "question-call",
       answer: {
         kind: "question",
+        share_answer: false,
         answers: [{ id: "language", selected: ["中文"], custom: undefined }],
       },
     },
@@ -1201,6 +1203,7 @@ test("a denial is addressed to the selected child and a failed decision preserve
   const input = await screen.findByRole("textbox", { name: /拒绝原因/ });
   expect(input).toHaveAttribute("maxlength", "1000");
   fireEvent.change(input, { target: { value: " 先复核内容 " } });
+  expect(screen.getByText(/附上拒绝原因会停止/)).toBeVisible();
   expect(screen.getByRole("button", { name: "允许这一次" })).toBeDisabled();
   vi.mocked(platformRequest).mockRejectedValueOnce(new Error("操作已过期"));
   fireEvent.click(screen.getByRole("button", { name: "拒绝" }));

@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ..config import Settings
 
 QUEUE = "orchmesh-tasks-v2"
-VERSION = "orchmesh-v2.20"
+VERSION = "orchmesh-v2.21"
 
 
 class Dispatch:

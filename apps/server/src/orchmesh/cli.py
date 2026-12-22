@@ -98,6 +98,65 @@ def build_image(settings: Settings):
         print(f"Installed BoxLite image {digest} at {target}")
 
 
+async def finalize_restore(settings: Settings, database: str) -> None:
+    """Reset grants before opening an offline backup to traffic or DBOS recovery."""
+    from cryptography.fernet import InvalidToken
+    from dbos import DBOSClient
+    from sqlalchemy import func, select
+
+    from .platform.mcp import reset_restored_connections
+    from .platform.worker import runtime_lock
+    from .storage import SandboxBinding, Task
+
+    if not (settings.data_dir / "jwt-secret").is_file():
+        raise SystemExit("Restore the original data directory and jwt-secret first")
+    db = Database(settings)
+    try:
+        with runtime_lock(settings):
+            async with db.sessions.begin() as session:
+                if db.engine.dialect.name != "postgresql" or (
+                    await session.scalar(select(func.current_database())) != database
+                ):
+                    raise SystemExit("Configured database is not the restore target")
+                active = await session.scalar(
+                    select(Task.id).where(Task.outcome.is_(None)).limit(1)
+                )
+                guest = await session.scalar(
+                    select(SandboxBinding.task_id)
+                    .where(SandboxBinding.released_at.is_(None))
+                    .limit(1)
+                )
+                if active or guest:
+                    raise SystemExit(
+                        "Backup contains unfinished tasks or sandbox slots"
+                    )
+                client = DBOSClient(
+                    system_database_url=settings.database_url,
+                    lazy=True,
+                    retry_connection_errors=False,
+                )
+                try:
+                    if await client.list_workflows_async(
+                        status=["ENQUEUED", "PENDING", "SUSPENDED", "DELAYED"],
+                        limit=1,
+                        load_input=False,
+                        load_output=False,
+                    ):
+                        raise SystemExit("Backup contains unfinished DBOS workflows")
+                finally:
+                    client.destroy()
+                await reset_restored_connections(session, settings)
+    except BlockingIOError:
+        raise SystemExit(
+            "Stop the OrchMesh service before finalizing a restore"
+        ) from None
+    except InvalidToken:
+        raise SystemExit("Restored MCP connection or original key is invalid") from None
+    finally:
+        await db.engine.dispose()
+    print("Restored MCP connections disabled. Review and authorize them again.")
+
+
 def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description="OrchMesh local administration")
@@ -109,6 +168,12 @@ def main():
     create.add_argument("email")
     sub.add_parser("setup")
     sub.add_parser("import-legacy")
+    restore = sub.add_parser(
+        "finalize-restore", help="Reset offline restored MCP grants"
+    )
+    restore.add_argument(
+        "database", help="Expected name of the configured PostgreSQL database"
+    )
     args = parser.parse_args()
     if args.command in ("run", "dev"):
         from .serve import serve
@@ -124,3 +189,5 @@ def main():
         from .import_legacy import migrate
 
         print(asyncio.run(migrate(Settings())))
+    elif args.command == "finalize-restore":
+        asyncio.run(finalize_restore(Settings(), args.database))

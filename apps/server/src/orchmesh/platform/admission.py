@@ -30,7 +30,7 @@ from ..storage import (
     TaskInput,
     User,
 )
-from .artifacts import collected_outputs
+from .artifacts import collected_outputs, revoked_root_files
 from .authoring import interrupted_draft
 from .capabilities import authorize_invocation, request_identity, select_capabilities
 from .delivery import Delivery, available_deliveries
@@ -56,7 +56,7 @@ class Submission(BaseModel):
     quote: str | None = None
     skills: list[dict] = Field(default_factory=list)
     agent_id: str | None = None
-    # Only explicitly granted inputs may cross a delegation.
+    # Root: the user's selection for this request. Child: the actual subset received.
     input_ids: list[str] = Field(default_factory=list)
     version_id: str | None = None
 
@@ -189,16 +189,18 @@ async def delegable_files(session, parent: Task, ids: set[str]) -> dict[str, dic
     """Intersect frozen inputs and collected outputs with their current manifests."""
     if not ids:
         return {}
-    # Inputs are a one-hop read grant. Only a root can delegate its conversation
-    # files. A child can delegate results it has explicitly collected itself.
-    fixed = (
-        {}
-        if parent.parent_id
-        else {x["id"]: x for x in parent.inputs.execution_spec["grants"]}
-    )
+    selected = parent.delegable_input_ids & ids
+    selected -= await revoked_root_files(session, parent.owner_id, selected)
+    fixed = {
+        x["id"]: x
+        for x in parent.inputs.execution_spec["grants"]
+        if x["id"] in selected
+    }
     delivered = await collected_outputs(
         session, parent.owner_id, parent.conversation_id, [parent.id]
     )
+    # A delivery containing a private answer stays with its original caller.
+    delivered = delivered.where(Task.sharing_closed_at.is_(None))
     rows = await session.scalars(
         select(Artifact).where(
             Artifact.owner_id == parent.owner_id,
@@ -224,7 +226,16 @@ async def file_grants(session, conversation, parent, ids):
         if len(available) != len(ids):
             raise HTTPException(404, "Input unavailable")
         return [available[key] for key in sorted(available)]
-    inherited = (conversation.session_fork or {}).get("input_ids", [])
+    rows = await conversation_files(session, conversation)
+    if not set(ids).issubset(row.id for row in rows):
+        raise HTTPException(404, "选中的协作文件不可用，请重新选择。")
+    return [{"id": row.id, "name": row.name, "digest": row.digest} for row in rows]
+
+
+async def conversation_files(session: AsyncSession, conversation: Conversation):
+    """The same owned, immutable files are used for the picker and admission."""
+    inherited = set((conversation.session_fork or {}).get("input_ids", []))
+    inherited -= await revoked_root_files(session, conversation.user_id, inherited)
     query = select(Artifact).where(Artifact.owner_id == conversation.user_id)
     # Other branches and subagents' scratch files are never shared implicitly.
     roots = select(Task.id).where(
@@ -247,9 +258,7 @@ async def file_grants(session, conversation, parent, ids):
             Artifact.id.in_(inherited),
         )
     )
-    rows = list(await session.scalars(query.order_by(Artifact.id)))
-    grants = [{"id": row.id, "name": row.name, "digest": row.digest} for row in rows]
-    return grants
+    return (await session.scalars(query.order_by(Artifact.id))).all()
 
 
 async def create_task(
@@ -497,6 +506,7 @@ async def admit_root(
     request_id,
     *,
     skills=None,
+    delegable_file_ids: list[str] | None = None,
     quote=None,
     expected_published_version=None,
 ) -> str:
@@ -509,6 +519,7 @@ async def admit_root(
             prompt=prompt,
             quote=quote,
             skills=request_identity(skills or [])["skills"],
+            input_ids=sorted(set(delegable_file_ids or [])),
         )
         existing = await admitted(session, owner, request_id, request, cid)
         if existing:

@@ -14,6 +14,7 @@ import { useDetails } from "@/features/observation/detailsStore";
 import { useChat, type Snapshot } from "./store";
 import { Chat } from "./Chat";
 import type { connectEvents } from "@/lib/events";
+import { platformRequest } from "@/lib/platform";
 
 const { get, post, connect, send, mounts } = vi.hoisted(() => ({
   get: vi.fn(),
@@ -26,7 +27,7 @@ vi.mock("@/lib/api", () => ({ api: { GET: get, POST: post } }));
 vi.mock("@/lib/events", () => ({ connectEvents: connect }));
 vi.mock("./commands", () => ({ sendPrompt: send }));
 vi.mock("./ReasoningSettings", () => ({ ReasoningSettings: () => null }));
-vi.mock("../platform/TaskInputs", () => ({ TaskInputs: () => null }));
+vi.mock("@/lib/platform", () => ({ platformRequest: vi.fn() }));
 vi.mock("@/features/observation/hooks", () => ({
   useAgentGraph: () => ({
     data: { nodes: [], edges: [], calls: [] },
@@ -76,9 +77,11 @@ vi.mock("@/components/assistant-ui/elements/thread.aui", async () => {
   return {
     Thread: ({
       components,
+      composerActions,
       readOnly,
     }: {
       components: { AssistantMessageFooter?: Footer };
+      composerActions: React.ReactNode;
       readOnly: boolean;
     }) => {
       useEffect(() => {
@@ -91,6 +94,7 @@ vi.mock("@/components/assistant-ui/elements/thread.aui", async () => {
           </ThreadPrimitive.Messages>
           {!readOnly && (
             <ComposerPrimitive.Root>
+              {composerActions}
               <QuoteForTest />
               <ComposerPrimitive.Quote>
                 <ComposerPrimitive.QuoteText />
@@ -152,6 +156,15 @@ beforeEach(() => {
     response: new Response(null, { status: 200 }),
   }));
   post.mockResolvedValue({});
+  vi.mocked(platformRequest).mockImplementation(async (path) =>
+    path.includes("/inputs?delegable=true")
+      ? [
+          { id: "first", name: "报价.csv", size: 128 },
+          { id: "second", name: "报价.csv", size: 17 },
+          { id: "private", name: "底价.csv", size: 1024 },
+        ]
+      : { skills: [] },
+  );
   send.mockResolvedValue("task-new");
   connect.mockImplementation(
     (_url: string, callbacks: Parameters<typeof connectEvents>[1]) => {
@@ -169,7 +182,7 @@ afterEach(() => {
   localStorage.clear();
   vi.clearAllMocks();
 });
-function page(archived = false, expectedVersion?: string) {
+function page(archived = false, expectedVersion?: string, canDelegate = true) {
   const query = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
@@ -191,6 +204,7 @@ function page(archived = false, expectedVersion?: string) {
           onUnauthorized={vi.fn()}
           archived={archived}
           expectedVersion={expectedVersion}
+          canDelegate={canDelegate}
         />
         {open && <aside aria-label="详情测试">详情已打开</aside>}
       </>
@@ -272,6 +286,7 @@ test("sending another request keeps details open and the chat mounted", async ()
       { skills: [] },
       undefined,
       undefined,
+      [],
     ),
   );
   expect(useDetails.getState().target?.conversationId).toBe("conversation");
@@ -297,6 +312,7 @@ test("the native composer quote is included when asking a follow-up", async () =
       { skills: [] },
       "引用原文",
       undefined,
+      [],
     ),
   );
 });
@@ -319,6 +335,7 @@ test("dismissing a quote sends the question without the discarded context", asyn
       { skills: [] },
       undefined,
       undefined,
+      [],
     ),
   );
 });
@@ -382,6 +399,97 @@ test("a rejected stale version invalidates the market without replaying the prom
     { skills: [] },
     undefined,
     "v1",
+    [],
   );
   expect(send).toHaveBeenCalledOnce();
+});
+
+test("a file grant survives a rejected send and resets on task admission", async () => {
+  snapshot = { ...snapshot, status: "succeeded", run_id: null };
+  send.mockRejectedValueOnce(new Error("请重试"));
+  page();
+  await screen.findByText("历史回复");
+  fireEvent.click(screen.getByRole("button", { name: "添加附件" }));
+  const files = await screen.findAllByRole("checkbox", { name: /报价.csv/ });
+  expect(files).toHaveLength(2);
+  expect(files[0]).toHaveAccessibleName(/#first/);
+  expect(files[1]).toHaveAccessibleName(/#second/);
+  for (const file of files) expect(file).not.toBeChecked();
+  fireEvent.click(files[1]);
+  expect(files[0]).not.toBeChecked();
+  fireEvent.keyDown(files[1], { key: "Escape" });
+  const button = () => screen.getByRole("button", { name: "发送测试" });
+  fireEvent.change(screen.getByRole("textbox", { name: "草稿" }), {
+    target: { value: "询价" },
+  });
+  fireEvent.click(button());
+  await screen.findByText("请重试");
+  expect(
+    screen.getByRole("button", { name: /本次可转交 1 个文件/ }),
+  ).toBeVisible();
+  fireEvent.click(button());
+  await waitFor(() => expect(send).toHaveBeenCalledTimes(2));
+  expect(send.mock.calls.map((args) => args[5])).toEqual([
+    ["second"],
+    ["second"],
+  ]);
+  await waitFor(() =>
+    expect(screen.getByRole("button", { name: "添加附件" })).toBeVisible(),
+  );
+});
+
+test("upload refreshes the list without granting access and selections stay in this chat only", async () => {
+  snapshot = { ...snapshot, status: "succeeded", run_id: null };
+  const uploaded = {
+    id: "quote",
+    name: "报价.csv",
+    size: 2,
+    path: "@artifacts/quote/报价.csv",
+  };
+  let received = false;
+  vi.mocked(platformRequest).mockImplementation(async (path, method, body) => {
+    if (path === "/conversations/conversation/inputs" && method === "POST") {
+      received = body instanceof FormData && body.has("file");
+      return uploaded;
+    }
+    if (path.endsWith("/inputs?delegable=true"))
+      return received ? [uploaded] : [];
+    return { skills: [] };
+  });
+  page();
+  await screen.findByText("历史回复");
+  fireEvent.click(screen.getByRole("button", { name: "添加附件" }));
+  fireEvent.change(await screen.findByLabelText(/上传任务附件/), {
+    target: { files: [new File(["42"], uploaded.name)] },
+  });
+  const file = await screen.findByRole("checkbox", {
+    name: /报价.csv.*刚上传/,
+  });
+  expect(file).not.toBeChecked();
+  fireEvent.click(file);
+  expect(file).toBeChecked();
+  fireEvent.click(screen.getByRole("button", { name: "清空" }));
+  expect(file).not.toBeChecked();
+  fireEvent.click(file);
+  cleanup();
+  page();
+  await screen.findByText("历史回复");
+  fireEvent.click(screen.getByRole("button", { name: "添加附件" }));
+  expect(
+    await screen.findByRole("checkbox", { name: /报价.csv/ }),
+  ).not.toBeChecked();
+});
+
+test("assistants without collaboration only list uploads", async () => {
+  snapshot = { ...snapshot, status: "succeeded" };
+  vi.mocked(platformRequest).mockImplementation(async (path) =>
+    path.endsWith("/inputs")
+      ? [{ id: "upload", name: "私有.csv" }]
+      : { skills: [] },
+  );
+  page(false, "version", false);
+  await screen.findByText("历史回复");
+  fireEvent.click(screen.getByRole("button", { name: "添加附件" }));
+  await screen.findByText(/私有.csv/);
+  expect(screen.queryByRole("checkbox")).toBeNull();
 });

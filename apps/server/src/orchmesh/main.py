@@ -89,6 +89,9 @@ class Prompt(BaseModel, extra="forbid"):
     request_id: str = Field(default_factory=lambda: str(uuid.uuid4()), max_length=128)
     text: str = Field(min_length=1, max_length=32000)
     quote: str | None = Field(default=None, min_length=1, max_length=32000)
+    delegable_file_ids: list[
+        Annotated[str, Field(pattern=r"^[a-zA-Z0-9_-]{1,64}$")]
+    ] = Field(default_factory=list, max_length=100)
     skills: list[ExplicitSkill] = Field(
         default_factory=list, max_length=MAX_EXPLICIT_SKILLS
     )
@@ -574,6 +577,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             body.text,
             body.request_id,
             skills=[item.model_dump() for item in body.skills],
+            delegable_file_ids=body.delegable_file_ids,
             quote=body.quote,
             expected_published_version=body.expected_published_version,
         )

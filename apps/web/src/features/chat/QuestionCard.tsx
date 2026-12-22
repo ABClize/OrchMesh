@@ -12,7 +12,7 @@ export function QuestionCard({
   disabled,
   act,
 }: {
-  request: { id: string; questions: Question[] };
+  request: { id: string; questions: Question[]; shared?: boolean };
   actor: string;
   disabled: boolean;
   act: (body: components["schemas"]["Answers"]) => Promise<void>;
@@ -20,6 +20,7 @@ export function QuestionCard({
   const [answers, setAnswers] = useState<Answer[]>(() =>
     request.questions.map(({ id }) => ({ id, selected: [] })),
   );
+  const [share, setShare] = useState(false);
   function update(answer: Answer) {
     setAnswers((prev) =>
       prev.map((item) => (item.id === answer.id ? answer : item)),
@@ -31,7 +32,11 @@ export function QuestionCard({
       aria-label="等待你的回答"
       onSubmit={(e) => {
         e.preventDefault();
-        void act({ kind: "question", answers });
+        void act({
+          kind: "question",
+          answers,
+          share_answer: !!request.shared && share,
+        });
       }}
     >
       <p className="font-medium">{actor} 等待你的回答</p>
@@ -83,6 +88,23 @@ export function QuestionCard({
           </fieldset>
         );
       })}
+      {request.shared && (
+        <div className="rounded-lg bg-muted/60 p-3 text-sm">
+          <label className="flex items-start gap-2 font-medium">
+            <input
+              type="checkbox"
+              className="mt-1 shrink-0"
+              checked={share}
+              disabled={disabled}
+              onChange={(event) => setShare(event.target.checked)}
+            />
+            允许其他协作者领取可能包含本次回答的成果
+          </label>
+          <p className="mt-1 text-xs text-muted-foreground">
+            默认只交给原委派方。若不勾选，本任务及上级任务将停止向其他分支共享成果。勾选后，后续加入的协作者也可能看到回答。
+          </p>
+        </div>
+      )}
       <Button
         size="sm"
         disabled={

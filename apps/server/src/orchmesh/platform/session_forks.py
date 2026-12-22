@@ -4,7 +4,7 @@ from fastapi import HTTPException
 from sqlalchemy import or_, select
 
 from ..storage import Artifact, Conversation, Task
-from .artifacts import collected_outputs
+from .artifacts import collected_outputs, revoked_root_files
 from .transcript import display
 
 
@@ -31,6 +31,8 @@ async def freeze_fork(settings, session, source: Conversation, task_id: str | No
     allowed = [t.id for t in rows if t.outcome == "succeeded" or t.legacy]
     # A historical fork cannot acquire files uploaded or produced after that turn.
     grants = selected.inputs.execution_spec.get("grants", []) if selected else []
+    fixed = set(inherited.get("input_ids", [])) | {g["id"] for g in grants}
+    fixed -= await revoked_root_files(session, source.user_id, fixed)
     owned = Artifact.conversation_id == source.id
     files = or_(
         owned & Artifact.task_id.in_(allowed),
@@ -38,8 +40,7 @@ async def freeze_fork(settings, session, source: Conversation, task_id: str | No
         & Artifact.task_id.in_(
             await collected_outputs(session, source.user_id, source.id, allowed)
         ),
-        Artifact.id.in_(inherited.get("input_ids", [])),
-        Artifact.id.in_([g["id"] for g in grants]),
+        Artifact.id.in_(fixed),
     )
     if not task_id or source.legacy:
         files = or_(files, owned & (Artifact.task_id == "input"))

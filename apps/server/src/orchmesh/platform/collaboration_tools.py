@@ -71,8 +71,8 @@ async def start_agent_task(
             pattern), boolean, integer or number (minimum, maximum, exclusive
             bounds, multipleOf). Scalars allow enum or const. Declare every
             field and rule needed by the caller. No refs or combinators.
-        input_ids: Root conversation files or collected deliveries. A child
-            cannot forward files received from its parent.
+        input_ids: Only files marked can_delegate=true. Never forward private
+            answers or a parent's inputs.
         version_id: Optional published version from discover_agents.
         retry_of: ID of your failed, expired or cancelled assignment to redo.
         share_as: Short public title. Only for shareable versions when the title
@@ -178,7 +178,8 @@ async def get_task_result(
     directly from the verified original when attached. Use it as is.
     Automatically wait for completion. For long answers without a selector,
     next_offset continues the preview, limit counts characters. Continue
-    the file list via next_file_offset. Pass IDs as input_ids to delegate.
+    the file list via next_file_offset. Only can_delegate=true permits
+    forwarding a file's ID as input_ids.
     """
     selectors = {
         "line": line,

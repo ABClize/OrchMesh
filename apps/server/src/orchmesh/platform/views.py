@@ -76,6 +76,7 @@ def human_actions(actions: list[PendingAction]) -> list[HumanAction]:
                         {
                             **ids,
                             "kind": "question",
+                            "shared": data.get("shared", False),
                             "deadline": deadline,
                             "questions": [
                                 {"multi_select": False, **q, "id": q["header"]}

@@ -156,7 +156,9 @@ def capabilities() -> list[AbstractCapability[RunDeps]]:
             "JSON 数据用 structured，分析、总结或撰写用 report。"
             "结构化时按用户的字段名和规则传 result_schema。例如数量为非负整数，"
             '{"type":"object","properties":{"quantity":{"type":"integer","minimum":0}}}。'
-            "只转交必要的 input_ids。"
+            "只传必要的 input_ids。对话文件仅可转交标有 can_delegate=true 的文件，"
+            "不得将其他文件原文、文件名或内容写入委派说明、共享标题或另存后转交。"
+            "标有 private_to_caller 的结果只沿原委派链返回，不得转发给其他协作者。"
             "get_task_result 自动等待并领取，可直接传 line、query 或 json_path。"
             "只需多项进度时用 wait_for_tasks。"
             "目标行已校验时直接使用，无需打开工作区或再次翻页。",

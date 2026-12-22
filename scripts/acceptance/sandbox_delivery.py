@@ -19,6 +19,8 @@ from orchmesh.platform.boxes import image_path
 class Delivery:
     agent = None
     path = None
+    allowed: str
+    private: str
 
     def __init__(self):
         self.occupied = threading.Event()
@@ -52,6 +54,44 @@ class Delivery:
             return {"content": "independent"}
         if "TRIAL" in user:
             return {"content": "READY"}
+        if "CHECK_PRIVATE_SCOPE" in user:
+            assert self.allowed in user and self.private not in str(body)
+            assert "cost.txt" not in str(body)
+            if "workspace" not in seen:
+                return call("workspace", "load_capability", id="workspace")
+            if "check-files" not in seen:
+                return call(
+                    "check-files",
+                    "run_command",
+                    command=(
+                        'test "$(ls -A /inputs)" = '
+                        + shlex.quote(self.allowed)
+                        + f" && cat /inputs/{self.allowed}/quote.txt"
+                    ),
+                )
+            assert "approved-quote" in seen["check-files"]
+            return {"content": "selected only"}
+        if "DELEGATE_FILES" in user:
+            assert self.allowed in user and self.private in user
+            if "collaboration" not in seen:
+                return call("collaboration", "load_capability", id="collaboration")
+            if "delegate-files" not in seen:
+                return call(
+                    "delegate-files",
+                    "start_agent_task",
+                    agent_id=self.agent,
+                    task="CHECK_PRIVATE_SCOPE",
+                    delivery="report",
+                    input_ids=[self.allowed],
+                )
+            if "collect-files" not in seen:
+                return call(
+                    "collect-files",
+                    "get_task_result",
+                    task_id=json.loads(seen["delegate-files"])["task_id"],
+                )
+            assert "selected only" in seen["collect-files"]
+            return {"content": "scope confirmed"}
         if "FOLLOW" in user:
             if "read-again" not in seen:
                 return call("read-again", "read", path=self.path)
@@ -159,6 +199,28 @@ def check(app, db, model):
         assert app.wait(branch, tid)["result"] == "preserved"
         guest(db, tid)
     print("PASS only collected files follow the parent into the next task and fork")
+
+    cid = app("conversations")["id"]
+
+    def upload(name, value):
+        return (
+            app.client.post(
+                f"conversations/{cid}/inputs", files={"file": (name, value)}
+            )
+            .raise_for_status()
+            .json()["id"]
+        )
+
+    model.scenario.allowed = upload("quote.txt", b"approved-quote")
+    model.scenario.private = upload("cost.txt", b"private-cost")
+    tid = app(
+        f"conversations/{cid}/runs",
+        text="DELEGATE_FILES",
+        request_id="scope",
+        delegable_file_ids=[model.scenario.allowed],
+    )["id"]
+    assert app.wait(cid, tid, seconds=90)["result"] == "scope confirmed"
+    print("PASS only the selected upload reached the child model and VM")
 
 
 def one_slot(app, db, scenario):

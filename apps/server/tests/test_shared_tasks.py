@@ -14,7 +14,7 @@ from sqlalchemy import select
 from test_agent_mcp import authorize_mcp, connection, probe, publish_trial
 from test_model_settings import admin
 from test_skill_installations import public_skill
-from test_task_coordination import published, series, start
+from test_task_coordination import answer_for, published, question, series, start
 from toolkit import all_tools, invoke
 
 from orchmesh.platform.admission import delegable_files
@@ -30,7 +30,7 @@ from orchmesh.platform.coordination import (
     task_statuses,
 )
 from orchmesh.platform.dependencies import RunDeps
-from orchmesh.platform.lifecycle import advance, confirm_stop, finish, stop_tree
+from orchmesh.platform.lifecycle import Wait, advance, confirm_stop, finish, stop_tree
 from orchmesh.platform.operations import begin_effect
 from orchmesh.platform.pauses import Action, pause
 from orchmesh.platform.tool_errors import PlatformToolError
@@ -150,6 +150,210 @@ async def collect_later(service, caller, target):
         return await pause(session, caller, [Action("read", "wait", wait)])
 
 
+@pytest.mark.parametrize("share_answer", [False, True])
+async def test_answer_controls_borrowers_and_future_joins(app, share_answer):
+    async with aclosing(await authenticated(app)) as client:
+        service, root, child, peer, later = await series(
+            app, client, 3, share_as="报价"
+        )
+        begin = service.db.sessions.begin
+        tid = child.task_id
+        await reuse(service, peer, "join", tid)
+        reading = await collect_later(service, peer, child)
+        async with begin() as session:
+            pid = await pause(session, child, [question()])
+        snapshot = (
+            await client.get(f"/api/conversations/{root.conversation_id}")
+        ).json()
+        [prompt] = snapshot["pending_actions"]
+        assert prompt["actions"][0]["shared"] is True
+        url = f"/api/tasks/{tid}/answers"
+        body = answer_for(pid)
+        if share_answer:
+            body["answer"]["share_answer"] = True
+        # An in-flight delivery and the scope change must roll back with DBOS.
+        send = service.client.send_bulk_in_transaction
+        send.side_effect = RuntimeError("wake failed")
+        assert (await client.post(url, json=body)).status_code == 500
+        send.side_effect = None
+        async with begin() as session:
+            assert (await session.get(Task, tid)).sharing_closed_at is None
+            assert isinstance(
+                await advance(session, service, peer.task_id, reading), Wait
+            )
+        for _ in range(2):
+            assert (await client.post(url, json=body)).status_code == 200
+        body["answer"]["share_answer"] = not share_answer
+        assert (await client.post(url, json=body)).status_code == 409
+        async with begin() as session:
+            resumed = await advance(session, service, tid, pid)
+            assert resumed.results == {"ask": {"地区": ["华东"]}}
+            read = await advance(session, service, peer.task_id, reading)
+        if share_answer:
+            assert isinstance(read, Wait)
+        else:
+            assert read.results["read"]["error"] == "TASK_UNAVAILABLE"
+            assert "华东" not in str(read.results)
+        directory = service.settings.data_dir
+        item = await store(directory, tid, "receipt", 0, "region.txt", b"East")
+        async with begin() as session:
+            await finish(
+                session, service, resumed.token, "succeeded", {"summary": "华东"}
+            )
+            publish_item(session, directory, await session.get(Task, tid), item)
+        result = await task_result(service, root, tid)
+        assert result["result"] == "华东"
+        assert result["artifacts"][0]["can_delegate"] is share_answer
+        async with begin() as session:
+            caller = await session.get(Task, root.task_id)
+            files = await delegable_files(session, caller, {item["id"]})
+            assert (item["id"] in files) is share_answer
+        offer = next(
+            t for t in await task_statuses(service, later) if t["task_id"] == tid
+        )
+        assert offer["can_reuse"] is share_answer
+        assert ("share_as" in offer) is share_answer
+        if share_answer:
+            async with begin() as session:
+                read = await advance(session, service, peer.task_id, reading)
+            assert read.results["read"]["result"] == "华东"
+            await reuse(service, later, "later", tid)
+            assert (await task_result(service, later, tid))["result"] == "华东"
+        else:
+            with pytest.raises(HTTPException):
+                await reuse(service, later, "later", tid)
+            with pytest.raises(HTTPException):
+                await task_result(service, read.token, tid)
+
+
+async def test_private_answer_closes_shared_ancestors_but_keeps_original_chain(app):
+    async with aclosing(await authenticated(app)) as client:
+        service, root, top, peer = await series(app, client, share_as="报价")
+        begin = service.db.sessions.begin
+        agent = (await task_result(service, root, top.task_id))["agent_id"]
+        joined = await reuse(service, peer, "join", top.task_id)
+        # An authorized call can be deferred before privacy changes but only
+        # persist its wait afterwards. The caller must not become stranded.
+        with pytest.raises(CallDeferred) as deferred:
+            await invoke(service, peer, "get_task_result", {"task_id": top.task_id})
+        wait = deferred.value.metadata["wait"]
+        chain = [top]
+        for key in ("middle", "leaf"):
+            receipt = await delegate(
+                service, chain[-1], key, agent, key, delivery="report"
+            )
+            async with begin() as session:
+                chain.append(await claim(session, receipt["task_id"]))
+        leaf = chain[-1]
+        async with begin() as session:
+            pid = await pause(
+                session,
+                leaf,
+                [question(), Action("second", "question", question().payload)],
+            )
+        task_url = f"/api/tasks/{leaf.task_id}"
+        actions = (await client.get(task_url)).json()["actions"]
+        assert len(actions) == 2 and all(a["shared"] for a in actions)
+        url = f"{task_url}/answers"
+        assert (await client.post(url, json=answer_for(pid))).status_code == 200
+        [remaining] = (await client.get(task_url)).json()["actions"]
+        assert remaining["shared"] is False
+        second = {**answer_for(pid), "call_id": "second"}
+        second["answer"]["share_answer"] = True
+        assert (await client.post(url, json=second)).status_code == 409
+        second["answer"]["share_answer"] = False
+        assert (await client.post(url, json=second)).status_code == 200
+        assert await reuse(service, peer, "join", top.task_id) == joined
+        async with begin() as session:
+            reading = await pause(session, peer, [Action("read", "wait", wait)])
+        async with begin() as session:
+            read = await advance(session, service, peer.task_id, reading)
+            assert read.results["read"]["error"] == "TASK_UNAVAILABLE"
+            chain[-1] = (await advance(session, service, leaf.task_id, pid)).token
+            assert all(
+                t.sharing_closed_at
+                for t in await session.scalars(
+                    select(Task).where(Task.id.in_([t.task_id for t in chain]))
+                )
+            )
+        for token, caller in zip(
+            reversed(chain), reversed([root, *chain[:-1]]), strict=True
+        ):
+            with pytest.raises(HTTPException):
+                await delegate(
+                    service,
+                    token,
+                    "leak",
+                    agent,
+                    "answer",
+                    delivery="report",
+                    share_as="公开结果",
+                )
+            async with begin() as session:
+                await finish(session, service, token, "succeeded", {"summary": "华东"})
+            result = await task_result(service, caller, token.task_id)
+            assert result["result"] == "华东"
+            assert result["private_to_caller"] is True
+        with pytest.raises(HTTPException):
+            await task_result(service, read.token, top.task_id)
+
+
+async def test_answer_in_private_task_never_opens_sharing_or_file_forwarding(app):
+    async with aclosing(await authenticated(app)) as client:
+        service, root, child = await series(app, client, 1)
+        begin = service.db.sessions.begin
+        tid = child.task_id
+        async with begin() as session:
+            pid = await pause(session, child, [question()])
+        url = f"/api/tasks/{tid}"
+        assert not (await client.get(url)).json()["actions"][0]["shared"]
+        body = answer_for(pid)
+        body["answer"]["share_answer"] = True
+        assert (await client.post(url + "/answers", json=body)).status_code == 409
+        assert (
+            await client.post(url + "/answers", json=answer_for(pid))
+        ).status_code == 200
+        async with begin() as session:
+            assert (await session.get(Task, tid)).sharing_closed_at
+            assert (await session.get(Task, root.task_id)).sharing_closed_at is None
+
+
+@pytest.mark.parametrize("reason", [None, "内部预算不足"])
+async def test_denial_text_is_private_even_after_approval_replay(app, reason):
+    async with aclosing(await authenticated(app)) as client:
+        service, _, child = await series(app, client, 1, share_as="报价")
+        begin = service.db.sessions.begin
+        proposal = {
+            "operation_id": "op",
+            "fingerprint": "fp",
+            "tool": "mcp__shop__order",
+            "connection": "shop",
+            "host": "example.com",
+            "arguments": "{}",
+        }
+        async with begin() as session:
+            pid = await pause(session, child, [Action("buy", "approval", proposal)])
+        url = f"/api/tasks/{child.task_id}/answers"
+        body = {
+            "pause_id": pid,
+            "call_id": "buy",
+            "answer": {"kind": "approval", "approved": False, "reason": reason},
+        }
+        assert (await client.post(url, json=body)).status_code == 200
+        async with begin() as session:
+            resumed = await advance(session, service, child.task_id, pid)
+            decision = resumed.results["buy"]
+            assert not decision.approved
+            if reason:
+                assert decision.reason == reason
+        assert (await client.post(url, json=body)).status_code == 200
+        body["answer"] = {"kind": "approval", "approved": True}
+        assert (await client.post(url, json=body)).status_code == 409
+        async with begin() as session:
+            task = await session.get(Task, child.task_id)
+            assert bool(task.sharing_closed_at) is bool(reason)
+
+
 @pytest.mark.parametrize("withdraw", ["before_resume", "after_collection"])
 async def test_withdrawal_closes_borrowed_reads_and_file_grants(app, withdraw):
     async with aclosing(await authenticated(app)) as client:
@@ -204,6 +408,58 @@ async def test_withdrawal_closes_borrowed_reads_and_file_grants(app, withdraw):
             await model.request(messages, None, ModelRequestParameters())
         async with begin() as session:
             await require_resources(session, await session.get(Task, root.task_id))
+
+
+async def test_borrowed_file_in_a_fork_still_needs_the_original_share(app):
+    async with aclosing(await authenticated(app)) as client:
+        service, root, parent = await series(app, client, 1)
+        agent = await published(service, root.owner, shareable=True)
+        tid = (
+            await delegate(
+                service,
+                parent,
+                "report",
+                agent,
+                "查询",
+                delivery="report",
+                share_as="库存",
+            )
+        )["task_id"]
+        await reuse(service, root, "join", tid)
+        directory = service.settings.data_dir
+        item = await store(directory, tid, "report", 0, "stock.txt", b"stock")
+        begin = service.db.sessions.begin
+        async with begin() as session:
+            child = await claim(session, tid)
+            publish_item(session, directory, await session.get(Task, tid), item)
+            await finish(session, service, child, "succeeded", {"summary": "库存"})
+        await task_result(service, root, tid)
+        for token in (parent, root):
+            async with begin() as session:
+                await finish(session, service, token, "succeeded", {"summary": "完成"})
+
+        source = f"/api/conversations/{root.conversation_id}"
+        cid = (await client.post(source + "/fork")).raise_for_status().json()["id"]
+        folder = f"/api/conversations/{cid}"
+        files = folder + "/inputs?delegable=true"
+        assert [r["id"] for r in (await client.get(files)).json()] == [item["id"]]
+        next_id = await service.admit(
+            root.owner, cid, "继续", "next", delegable_file_ids=[item["id"]]
+        )
+        async with begin() as session:
+            token = await claim(session, next_id)
+            actor = await session.get(Task, next_id)
+            assert await delegable_files(session, actor, {item["id"]})
+            (await session.get(AgentDefinition, agent)).archived = True
+        assert (await client.get(files)).json() == []
+        async with begin() as session:
+            actor = await session.get(Task, next_id)
+            assert not await delegable_files(session, actor, {item["id"]})
+        mounted = SimpleNamespace(
+            instance_id="running", evidence={"inputs": [item["id"]]}
+        )
+        with pytest.raises(PlatformToolError, match="INPUT_REVOKED"):
+            await service.sandboxes.prepare(token, mounted, directory)
 
 
 @pytest.mark.parametrize("change", ["skill", "connection", "catalog", "consent"])

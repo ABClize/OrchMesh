@@ -110,6 +110,15 @@ def try_wait(row: PendingAction, tree: dict[str, Task], at: datetime) -> bool:
     if row.task_id in ids or ancestors(tree[row.task_id], tree).intersection(ids):
         resolve(row, at, result={"error": "不能等待自己或上级任务，以免循环等待。"})
         return True
+    if "collect" in row.payload:
+        target = tree[ids[0]]
+        if target.sharing_closed_at and target.parent_id != row.task_id:
+            resolve(
+                row,
+                at,
+                result={"error": "TASK_UNAVAILABLE", "message": "交付或授权已不可用。"},
+            )
+            return True
     done = {tid for tid in ids if tree[tid].outcome}
     if not _satisfied(row.wait_mode, ids, done):
         return False
@@ -153,6 +162,15 @@ async def _can_finish_before(
         possible.update(more)
 
 
+def _shared_question(task: Task, tree: dict[str, Task]) -> bool:
+    # A private subtask can still feed an ancestor's shared delivery.
+    return any(
+        not tree[tid].sharing_closed_at
+        and tree[tid].inputs.request_body.get("share_as")
+        for tid in {task.id, *ancestors(task, tree)}
+    )
+
+
 async def pause(
     session: AsyncSession,
     token: Claim,
@@ -181,6 +199,7 @@ async def pause(
             payload=data,
         )
         if action.kind == "question":
+            pending.payload = {**data, "shared": _shared_question(task, tree)}
             pending.deadline = at + timedelta(seconds=question_timeout)
         elif action.kind == "approval":
             pending.deadline = at + timedelta(seconds=approval_timeout)
@@ -242,6 +261,44 @@ async def notify_waiters(
     await dispatch.wake(session, recipients, f"ended/{task.id}")
 
 
+async def _close_sharing(
+    session: AsyncSession, task: Task, at: datetime
+) -> set[tuple[str, str]]:
+    """Keep the creator chain, release borrowers waiting to collect its work."""
+    tree = {t.id: t for t in await session.scalars(same_tree(task))}
+    restricted = {task.id, *ancestors(task, tree)} - {task.root_id}
+    for tid in restricted:
+        if not tree[tid].sharing_closed_at:
+            tree[tid].sharing_closed_at = at
+
+    # The root lock also serializes admission of new waiters. A collection
+    # registered later meets the same denial in try_wait at pause time.
+    rows = await session.scalars(
+        select(PendingAction).where(
+            PendingAction.task_id.in_(tree),
+            PendingAction.resolved_at.is_(None),
+            PendingAction.kind.in_(("question", "wait")),
+        )
+    )
+    wake = set()
+    for row in rows:
+        caller = tree[row.task_id]
+        if caller.pause_id != row.pause_id or caller.status != "waiting":
+            continue
+        if row.kind == "question":
+            if row.payload.get("shared") and not _shared_question(caller, tree):
+                row.payload = {**row.payload, "shared": False}
+                caller.revision += 1
+        elif (
+            "collect" in row.payload
+            and restricted.intersection(row.depends_on or ())
+            and try_wait(row, tree, at)
+        ):
+            wake.add((caller.id, row.pause_id))
+            caller.revision += 1
+    return wake
+
+
 def question_result(row: PendingAction, answers: Answers):
     try:
         request = AskUserRequest(
@@ -291,6 +348,8 @@ async def answer_action(
         decision: dict = {"answer": answer, "answered_by": str(owner)}
         if isinstance(body, Answers):
             decision["result"] = question_result(row, body)
+            if body.share_answer and not row.payload.get("shared", False):
+                raise HTTPException(409, "此问题不再共享，请刷新后重新作答。")
         elif isinstance(body, Acknowledgement):
             op = await session.get(Operation, (tid, row.payload["operation_id"]))
             if not op or op.receipt is not None or op.acknowledged_at is not None:
@@ -299,4 +358,11 @@ async def answer_action(
             decision["result"] = unknown_result()
         resolve(row, at, **decision)
         task.revision += 1
-        await service.wake(session, [(tid, pid)], f"answer/{call_id}")
+        recipients = {(tid, pid)}
+        # A denial reason is also user text delivered to the model.
+        private = (isinstance(body, Answers) and not body.share_answer) or (
+            isinstance(body, Approval) and bool(body.reason)
+        )
+        if task.parent_id and private:
+            recipients.update(await _close_sharing(session, task, at))
+        await service.wake(session, recipients, f"answer/{tid}/{pid}/{call_id}")

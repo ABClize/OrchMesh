@@ -30,6 +30,7 @@ class Choice(StrictInput):
 class Answers(StrictInput):
     kind: Literal["question"]
     answers: list[Choice] = Field(min_length=1, max_length=32)
+    share_answer: StrictBool = False
 
 
 class Approval(StrictInput):
@@ -77,6 +78,7 @@ class QuestionCard(Card):
     kind: Literal["question"]
     questions: list[QuestionItem]
     deadline: float
+    shared: bool = False
 
 
 class ApprovalCard(Card):

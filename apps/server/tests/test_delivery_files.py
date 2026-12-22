@@ -128,7 +128,8 @@ async def test_forwarding_a_fork_grant_rejects_a_new_revision(app, tmp_path, fie
     row = upload(tmp_path)
     grant = {"id": row.id, "name": row.name, "digest": row.digest}
     branch = SimpleNamespace(id="fork", user_id=row.owner_id, session_fork={})
-    parent = task_row(row.owner_id, branch.id, grants=[grant])
+    parent = task_row(row.owner_id, branch.id, grants=[grant], tools=["collaboration"])
+    parent.inputs.request_body["input_ids"] = [row.id]
     async with app.state.db.sessions.begin() as session:
         session.add(row)
         await session.flush()

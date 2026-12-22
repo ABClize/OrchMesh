@@ -64,6 +64,11 @@ function Approval({
         disabled={disabled}
         onChange={(event) => setReason(event.target.value)}
       />
+      {!!reason.trim() && (
+        <p className="text-xs text-muted-foreground">
+          如果这是协作任务，附上拒绝原因会停止向其他分支共享这项工作及上级任务的成果。
+        </p>
+      )}
       <div className="flex flex-wrap justify-end gap-2">
         <Button
           variant="outline"
@@ -168,6 +173,7 @@ function ActionCard({
           request={{
             id: JSON.stringify([taskId, action.pause_id, action.call_id]),
             questions: action.questions,
+            shared: action.shared,
           }}
           actor={name}
           disabled={disabled}

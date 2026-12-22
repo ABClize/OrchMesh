@@ -9,6 +9,7 @@ from pathlib import Path
 from harness import api, batch, call, model_server
 from platform_recovery import identities
 from postgres import connect, database, until
+from runtime_recovery import ask, submit
 
 EVIDENCE = "运费凭证 847"
 ANSWER = "OK_SHARED" + "甲" * 1100 + EVIDENCE + "乙" * 1100 + "已复核"
@@ -23,6 +24,7 @@ class Scenario:
         self.release = threading.Event()
         self.saved = None
         self.race = None
+        self.share_answer = None
 
     def delegate(self, key, **options):
         return call(
@@ -90,6 +92,9 @@ class Scenario:
                 sorted(row["status"] for row in json.loads(seen[key])["tasks"])
                 for key in ("first", "both")
             ]
+            if self.share_answer is not None:
+                assert snapshots[1] == ["succeeded", "succeeded"]
+                return {"content": "VERIFIED"}
             assert snapshots[1] == ["cancelled", "succeeded"]
             if not self.race:
                 assert snapshots[0] == ["cancelled", "waiting"]
@@ -102,6 +107,12 @@ class Scenario:
                 return self.assign(seen)
             child = json.loads(seen["shared"])["task_id"]
             preview = json.loads(seen["result"])
+            if self.share_answer is not None:
+                if not self.share_answer and preview.get("error") == "TASK_UNAVAILABLE":
+                    assert "ACK_SHARED" not in str(body)
+                    return {"content": "UNAVAILABLE"}
+                assert preview["result"] == "ACK_SHARED"
+                return {"content": "RECEIVED"}
             assert preview["task_id"] == child
             if self.race:
                 assert preview["status"] == "cancelled"
@@ -129,6 +140,10 @@ class Scenario:
         if "SHARED" in user:
             if "choice" in seen:
                 assert "ACK_SHARED" in seen["choice"]
+                if self.share_answer is False and "followup" not in seen:
+                    return ask("followup")
+                if self.share_answer is not None:
+                    return {"content": "ACK_SHARED"}
                 return {"content": ANSWER}
             return call(
                 "choice",
@@ -155,6 +170,7 @@ def diamond(app, db, request_id):
 
     tasks = until(all_waiting, "diamond paused")
     (leaf,) = [t for t in tasks if t["actions"]]
+    assert leaf["actions"][0]["shared"] is True
     owner = leaf["parent_id"]
     links = db.execute(
         """SELECT caller_id, reused, collected_at FROM delegation
@@ -287,6 +303,51 @@ def run(data, model, pg):
         print(
             "PASS concurrent starts shared one task, owner stop woke surviving caller"
         )
+
+    # A private answer closes a waiting borrower's read immediately. Restart
+    # with a second question still pending, then deliver only to the creator.
+    env["ORCHMESH_MAX_ACTIVE_RUNS"] = "1"
+    model.scenario.race = None
+    dsn, db = connect(*pg)
+    with db, api(data, model, admin, dsn, overrides=env) as app:
+        for share in (True, False):
+            model.scenario.share_answer = share
+            cid, root, leaf, owner, other = diamond(app, db, f"answer-{share}")
+            question = leaf["actions"][0]
+            app(
+                f"tasks/{leaf['id']}/answers",
+                pause_id=question["pause_id"],
+                call_id=question["call_id"],
+                answer={
+                    "kind": "question",
+                    "answers": [{"id": "code", "custom": "ACK_SHARED"}],
+                    **({"share_answer": True} if share else {}),
+                },
+            )
+            if share:
+                assert app.wait(cid, root)["result"] == "VERIFIED"
+                assert app.wait(cid, other)["result"] == "RECEIVED"
+                assert len(db.execute(collection, (leaf["id"],)).fetchall()) == 2
+                print("PASS explicit sharing keeps both collections")
+        assert app.wait(cid, other)["result"] == "UNAVAILABLE"
+
+        def second_question():
+            item = app.get(f"tasks/{leaf['id']}")
+            return next(
+                (a for a in item["actions"] if a["call_id"] == "followup"), None
+            )
+
+        followup = until(second_question, "waiting privately")
+        assert not followup["shared"]
+    dsn, db = connect(*pg)
+    with db, api(data, model, admin, dsn, overrides=env) as app:
+        assert app.wait(cid, leaf["id"], "waiting")["actions"] == [followup]
+        assert submit(app, leaf["id"], followup, "East") == 200
+        assert app.wait(cid, root)["result"] == "VERIFIED"
+        assert app.wait(cid, owner)["result"] == "RECEIVED"
+        (creator,) = db.execute(collection, (leaf["id"],)).fetchall()
+        assert creator["caller_id"] == owner
+        print("PASS private answer released borrower, only creator read after restart")
 
 
 if __name__ == "__main__":

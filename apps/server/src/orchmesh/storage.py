@@ -294,6 +294,7 @@ class Task(Base):
     )
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     stop_requested_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    sharing_closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     outcome: Mapped[str | None] = mapped_column(String(16))
     resolution: Mapped[dict | None] = mapped_column(JSON_VALUE)
@@ -401,6 +402,13 @@ class Task(Base):
     @property
     def agent_id(self) -> str | None:
         return self.inputs.execution_spec.get("agent_id")
+
+    @property
+    def delegable_input_ids(self) -> set[str]:
+        """Only a root may forward its inputs. A child receives read access."""
+        if self.parent_id or "collaboration" not in self.definition.get("tools", []):
+            return set()
+        return set(self.inputs.request_body.get("input_ids", []))
 
     @property
     def trial(self) -> bool:

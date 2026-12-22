@@ -603,13 +603,14 @@ function Workspace() {
                         (!currentConversation || needsUpgrade) && !running
                       }
                       expectedVersion={live?.agent_version}
-                      key={
-                        id +
-                        String(
-                          conversations.data?.find((c) => c.id === id)
-                            ?.archived,
-                        )
+                      canDelegate={
+                        !live || !!published?.tools?.includes("collaboration")
                       }
+                      key={JSON.stringify([
+                        id,
+                        currentConversation?.archived,
+                        live?.agent_version,
+                      ])}
                       id={id}
                       ownerId={me.data.id}
                       reasoning={currentConversation?.reasoning ?? "default"}

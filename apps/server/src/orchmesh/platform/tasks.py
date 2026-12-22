@@ -59,6 +59,7 @@ class Tasks(Dispatch):
         request_id: str,
         *,
         skills: list[dict] | None = None,
+        delegable_file_ids: list[str] | None = None,
         quote: str | None = None,
         expected_published_version: str | None = None,
     ) -> str:
@@ -69,6 +70,7 @@ class Tasks(Dispatch):
             prompt,
             request_id,
             skills=skills,
+            delegable_file_ids=delegable_file_ids,
             quote=quote,
             expected_published_version=expected_published_version,
         )

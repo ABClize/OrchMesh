@@ -47,6 +47,7 @@ async def current_shares(session: AsyncSession, targets) -> list[str]:
         .where(
             Task.id.in_(targets),
             Task.parent_id.is_not(None),
+            Task.sharing_closed_at.is_(None),
             TaskInput.request_body["share_as"].as_string().is_not(None),
             TaskInput.execution_spec["agent_id"].as_string() == AgentDefinition.id,
             AgentDefinition.archived.is_(False),
@@ -103,6 +104,33 @@ async def collected_outputs(session: AsyncSession, owner, cid, callers):
         targets = targets.where(Task.conversation_id == cid)
     borrowed = await current_shares(session, targets.where(Task.parent_id != caller.id))
     return targets.where((Task.parent_id == caller.id) | Task.id.in_(borrowed))
+
+
+async def revoked_root_files(session: AsyncSession, owner, ids) -> set[str]:
+    """A fork or a later root may hold a snapshot of another branch's delivery."""
+    if not ids:
+        return set()
+    # Uploads, root outputs and a root's own children's deliveries are not loans.
+    loans = (
+        await session.execute(
+            select(Artifact.id, Task.id, Task.root_id)
+            .join(Task, Task.id == Artifact.task_id)
+            .where(
+                Artifact.id.in_(ids),
+                Artifact.owner_id == owner,
+                Task.owner_id == owner,
+                Task.conversation_id == Artifact.conversation_id,
+                Task.parent_id != Task.root_id,
+            )
+        )
+    ).all()
+    if not loans:
+        return set()
+    collected = await collected_outputs(
+        session, owner, None, {root for _, _, root in loans}
+    )
+    live = set(await session.scalars(collected))
+    return {file_id for file_id, source, _ in loans if source not in live}
 
 
 def _relative_path(task_id: str, identifier: str, name: str) -> str:

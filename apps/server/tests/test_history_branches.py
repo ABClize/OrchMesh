@@ -1,5 +1,6 @@
 """HTTP-level tests of authorized task forks. Real Harness fork tests use PostgreSQL."""
 
+import json
 import uuid
 from contextlib import aclosing
 
@@ -10,7 +11,9 @@ from scenarios import complete, configure, start
 from test_agent_mcp import connection
 from test_task_coordination import published
 
+from orchmesh.platform.admission import delegable_files
 from orchmesh.platform.coordination import delegate
+from orchmesh.platform.turn import prepare
 from orchmesh.storage import Conversation, Task
 
 
@@ -29,7 +32,7 @@ async def test_fork_freezes_selected_prefix_files_without_mutating_source(app):
         cid = (await client.post("/api/conversations")).json()["id"]
         source = f"/api/conversations/{cid}"
         grant = await upload(client, cid)
-        first = await service.admit(owner, cid, "v1", "one")
+        first = await service.admit(owner, cid, "v1", "one", delegable_file_ids=[grant])
         assert (await client.post(source + "/fork")).status_code == 409
         await complete(service, first)
         second_grant = await upload(client, cid, "after.txt")
@@ -49,6 +52,10 @@ async def test_fork_freezes_selected_prefix_files_without_mutating_source(app):
         assert (await client.get(source)).json() == previous
         nested = (await client.post(dest + "/fork")).json()["id"]
         for branch in (fork, nested):
+            choices = await client.get(
+                f"/api/conversations/{branch}/inputs?delegable=true"
+            )
+            assert [row["id"] for row in choices.json()] == [grant]
             assert (await client.get(f"/api/conversations/{branch}")).json()[
                 "history_notice"
             ]
@@ -56,6 +63,7 @@ async def test_fork_freezes_selected_prefix_files_without_mutating_source(app):
             async with service.db.sessions() as session:
                 row = await session.get(Task, next_task)
                 assert [g["id"] for g in row.inputs.execution_spec["grants"]] == [grant]
+                assert not await delegable_files(session, row, {grant})
                 assert not row.inputs.start_after_entry
                 assert second_grant not in str(row.inputs.execution_spec)
                 assert row.prompt == "continue"
@@ -69,6 +77,7 @@ async def test_child_files_must_be_explicit_and_from_authorized_parent_scope(app
             (await client.post("/api/conversations")).json()["id"] for _ in range(2)
         ]
         grant = await upload(client, cid)
+        private = await upload(client, cid, "bottom-price.csv")
         outside = await upload(client, other)
         personal = await connection(client, "parent-only")
         (
@@ -77,8 +86,19 @@ async def test_child_files_must_be_explicit_and_from_authorized_parent_scope(app
                 json={"id": personal["id"], "enabled": True},
             )
         ).raise_for_status()
-        tid = await service.admit(owner, cid, "main", "one")
+        tid = await service.admit(owner, cid, "main", "one", delegable_file_ids=[grant])
         root = await start(service, tid)
+        async with service.db.sessions.begin() as session:
+            parent = await session.get(Task, tid)
+            turn = await prepare(session, parent, root)
+            files = json.loads(turn.material)["files"]
+            assert {f["id"]: f["can_delegate"] for f in files} == {
+                grant: True,
+                private: False,
+            }
+            assert set(await delegable_files(session, parent, {grant, private})) == {
+                grant
+            }
         agent = await published(service, owner)
         denied = await client.post(
             f"/api/conversations/{cid}/inputs", files={"file": ("late", b"late")}
@@ -92,9 +112,19 @@ async def test_child_files_must_be_explicit_and_from_authorized_parent_scope(app
                 agent,
                 "work",
                 delivery="report",
-                input_ids=[grant, outside],
+                input_ids=[grant, private],
             )
         assert exc.value.status_code == 404
+        with pytest.raises(HTTPException):
+            await delegate(
+                service,
+                root,
+                "outside",
+                agent,
+                "work",
+                delivery="report",
+                input_ids=[outside],
+            )
         for key, ids in [("public", [grant]), ("independent", [])]:
             task = await delegate(
                 service, root, key, agent, "work", delivery="report", input_ids=ids
@@ -111,6 +141,14 @@ async def test_child_files_must_be_explicit_and_from_authorized_parent_scope(app
                 assert not child.inputs.execution_spec["mcps"]
             if ids:
                 worker = await start(service, child.id)
+                async with service.db.sessions() as session:
+                    turn = await prepare(
+                        session, await session.get(Task, child.id), worker
+                    )
+                    files = json.loads(turn.material)["files"]
+                    assert [(f["id"], f["can_delegate"]) for f in files] == [
+                        (grant, False)
+                    ]
                 another = await published(service, owner, name="helper")
                 with pytest.raises(HTTPException) as denied_forward:
                     await delegate(
@@ -126,6 +164,39 @@ async def test_child_files_must_be_explicit_and_from_authorized_parent_scope(app
                 await delegate(
                     service, worker, "safe", another, "no files", delivery="report"
                 )
+
+
+async def test_file_consent_is_per_request_and_does_not_change_read_access(app):
+    service = configure(app)
+    async with aclosing(await authenticated(app)) as client:
+        cid, other = [
+            (await client.post("/api/conversations")).json()["id"] for _ in range(2)
+        ]
+        first, second = await upload(client, cid), await upload(client, cid)
+        foreign = await upload(client, other)
+        base = f"/api/conversations/{cid}"
+        path = base + "/runs"
+        body = {"request_id": "one", "text": "read this"}
+
+        async def post(ids):
+            return await client.post(path, json={**body, "delegable_file_ids": ids})
+
+        assert (await post([first, foreign])).status_code == 404
+        assert (await post([first] * 101)).status_code == 422
+        assert service.client.enqueue_in_transaction.call_count == 0
+        result = (await post([second, first])).raise_for_status().json()
+        assert (await post([first, second, first])).json() == result
+        assert (await post([first])).status_code == 409
+        assert service.client.enqueue_in_transaction.call_count == 1
+        await complete(service, result["id"])
+        next_task = (await client.post(path, json={"text": "continue"})).json()["id"]
+        async with service.db.sessions() as session:
+            row = await session.get(Task, next_task)
+            assert {f["id"] for f in row.inputs.execution_spec["grants"]} == {
+                first,
+                second,
+            }
+            assert not await delegable_files(session, row, {first, second})
 
 
 async def test_request_identity_is_owner_scoped_across_conversations(app):

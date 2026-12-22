@@ -1,4 +1,5 @@
 .DEFAULT_GOAL := help
+.PHONY: benchmark-reuse
 .PHONY: help setup dev run check test test-db-upgrade test-sandbox test-restore test-sandbox-network test-platform-recovery benchmark-history benchmark-mcp test-live-collaboration test-live-access
 
 help:
@@ -16,6 +17,7 @@ help:
 	  'make test-live-collaboration  真实模型委派与重启、KVM 文件交付（产生模型用量）' \
 	  'make benchmark-history  用临时 PostgreSQL 和本地模拟模型测量 52 轮对话的恢复数据量' \
 	  'make benchmark-mcp  使用真实模型对照 MCP 加载方式（产生模型用量）' \
+	  'make benchmark-reuse  对照真实模型的任务发现、复用和私有回答（产生模型用量）' \
 	  'make test   构建并运行确定性测试（真实模型验收另见文档）' \
 	  '端口、初始账号和模型配置统一编辑根目录 .env。'
 
@@ -98,3 +100,9 @@ test-live-collaboration:
 
 test-live-access:
 	$(ACCEPT)/live_access.py --live
+
+benchmark-reuse:
+	$(ACCEPT)/live_reuse.py --live --cases same independent
+	$(ACCEPT)/live_reuse.py --live --guide --cases same independent
+	$(ACCEPT)/live_reuse.py --live --cases other private natural
+	$(ACCEPT)/live_reuse.py --live --guide --cases other private natural

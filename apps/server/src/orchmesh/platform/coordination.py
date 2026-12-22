@@ -15,7 +15,7 @@ from .admission import (
     delegable_files,
     owned_conversation,
 )
-from .artifacts import current_shares
+from .artifacts import current_shares, revoked_root_files
 from .delivery import Delivery, original, requirement
 from .operations import (
     OperationConflict,
@@ -136,7 +136,11 @@ async def require_resources(session: AsyncSession, task: Task) -> None:
         )
         if borrowed and borrowed != set(await current_shares(session, borrowed)):
             raise PlatformToolError("SHARE_REVOKED", "已领取的共享结果授权已失效。")
-    if task.parent_id and spec.get("grants"):
+    if not task.parent_id and spec.get("grants"):
+        ids = {g["id"] for g in spec["grants"]}
+        if await revoked_root_files(session, task.owner_id, ids):
+            raise PlatformToolError("INPUT_REVOKED", "已借用的文件授权已失效。")
+    elif task.parent_id and spec.get("grants"):
         # A borrowed delivery can be withdrawn after it was delegated.
         parent = await session.scalar(same_tree(task).where(Task.id == task.parent_id))
         expected = {g["id"]: g for g in spec["grants"]}
@@ -355,6 +359,8 @@ async def _assign(
             ):
                 raise HTTPException(404, "Shared task unavailable")
         elif request.share_as:
+            if actor.sharing_closed_at is not None:
+                raise HTTPException(409, "本任务包含私有答复，不能再发起共享委派。")
             shared = await _offers(session, actor, tree)
             selected, candidates = _match(
                 tree, shared, request, retry_of, reviewed or []
@@ -495,6 +501,8 @@ async def collect_result(
         return pending_result()
     data = status(task)
     if task.outcome:
+        if task.sharing_closed_at:
+            data["private_to_caller"] = True
         resolution = task.resolution or {}
         text = resolution.get("summary") if task.outcome == "succeeded" else None
         source = resolution.get("delivery") if task.outcome == "succeeded" else None
@@ -564,6 +572,7 @@ async def collect_result(
             )
         for row in rows[:file_limit]:
             info = file_summary(row)
+            info["can_delegate"] = task.sharing_closed_at is None
             if "execution" in actor.definition.get("tools", []):
                 info["input_path"] = f"/inputs/{row.id}/{row.name}"
             data["artifacts"].append(info)

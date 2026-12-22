@@ -15,6 +15,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ..config import Settings
 from ..storage import AgentMcpAccess, McpServer, User
 from .mcp_grants import connection_grant, owned_servers, reviewed_servers
 
@@ -80,6 +81,26 @@ def decrypt(settings, item):
     config.setdefault("transport", "streamable-http")
     config.setdefault("toolLoading", "eager")
     return config
+
+
+def revoke_personal_access(access: AgentMcpAccess) -> None:
+    # Invalidate even an outstanding confirmation for a different version.
+    access.grant_id = str(uuid.uuid4())
+    access.bindings = []
+
+
+async def reset_restored_connections(session: AsyncSession, settings: Settings) -> None:
+    """Only for a drained offline restore. Keep secrets, renew every revision."""
+    for grant in await session.scalars(select(AgentMcpAccess).with_for_update()):
+        revoke_personal_access(grant)
+    # Revision is the digest of the ciphertext. Fresh Fernet encryption also
+    # invalidates previews with no grant row and previously tested author bindings.
+    codec = cipher(settings)
+    for server in await session.scalars(select(McpServer).with_for_update()):
+        payload = codec.decrypt(server.encrypted_config.encode())
+        server.encrypted_config = codec.encrypt(payload).decode()
+        server.enabled = False
+        server.last_probe = None
 
 
 async def owner_server(session, owner, identifier, *, lock=False):

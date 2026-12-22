@@ -1,6 +1,6 @@
 # V2 运行、升级与验收
 
-2026-12-22 · 适用于 `orchmesh-v2.20` · [执行架构](../architecture/agent-platform-v2.md) · [安装入口](../../README.md) · [环境变量](../../.env.example)
+2026-12-22 · 适用于 `orchmesh-v2.21` · [执行架构](../architecture/agent-platform-v2.md) · [安装入口](../../README.md) · [环境变量](../../.env.example)
 
 **范围**　单台 Linux 主机，一个 FastAPI 服务进程，PostgreSQL 保存业务、DBOS 与 Harness 数据，本机目录保存密钥、文件和虚拟机状态。代码推送不会迁移已有服务。启动 `make dev` 或 `make run` 会先运行 `alembic upgrade head`。
 
@@ -83,11 +83,25 @@ docker compose exec -T db pg_restore -U orchmesh --single-transaction \
   --no-owner -d orchmesh_restore < "$backup/platform.dump"
 ```
 
-只恢复可信来源的备份。[`pg_restore`](https://www.postgresql.org/docs/16/app-pgrestore.html) 还原后分别检查用户、历史和文件，再让原代码指向恢复库。没有自动降级脚本。回退会丢失备份之后的数据库写入，不能撤销已发到外部的操作。若切换后已放开流量，先核对新增数据和效果回执。
+### 离线还原后重置 MCP 授权
+
+**恢复旧备份会把已经撤销的授权也恢复出来。** 只恢复可信来源的备份。`pg_restore` 完成后先保持服务关闭。用恢复实例的专用配置将 `ORCHMESH_DATABASE_URL` 指向目标库，将 `ORCHMESH_DATA_DIR` 指向恢复的文件目录，确认其中包含原有 `jwt-secret`。以下命令适用于已有 `agent_mcp_access` 表的 V2 备份，使用包含此命令的修订。更早的备份先在隔离环境完成[离线升级](#从旧版切换)。
+
+```bash
+uv run --directory apps/server --locked orchmesh finalize-restore orchmesh_restore
+```
+
+参数用来核对已配置的数据库名，不会切换连接。命令复用运行目录锁，并检查未结算任务、未释放的虚拟机和 DBOS 未结束的工作流。任一检查失败或连接无法解密时，不提交授权变更。先解决错误再重试。**普通重启和同库故障接管不运行此命令。** 启动服务不能自动识别旧备份，绕过这一步会带回备份时的权限。
+
+- [离线处理](../../apps/server/src/orchmesh/cli.py)在一个事务中关闭主助手的 MCP 连接，清空个人版本授权并更换授权编号。使用原密钥重新加密每个连接，保留配置和凭据，更新连接修订并清空检测结果。备份前的待确认预览、旧授权和作者的旧绑定均不能继续使用。已发布版本、草稿和历史仍保留。
+- 核对恢复出的账号与停用状态、下架记录、外部凭据、服务地址和免审配置，再开放访问。此步骤不会使已有登录令牌失效，也不会撤销外部服务的令牌。需按备份后的变更另行核实。个人在 MCP 页面复核后自行启用主助手连接。绑定 MCP 的智能体需作者重新检测、试运行并发布，使用者再授权新版。
+- 分别检查用户、历史和文件，参考[双账号及工作区还原验收](../../scripts/acceptance/restore.py)。没有自动降级脚本。回退会丢失备份之后的数据库写入，无法撤销已发到外部的操作。若切换后已放开流量，先核对新增数据和效果回执。
+
+### 跨版本升级
 
 **区分 DBOS 库升级与工作流协议升级。** DBOS 3.3.0 → 3.9.0 的实验沿用相同工作流代码和应用版本，验证已保存步骤和等待可接管。V1 → V2 更换了 Agent 和业务工作流，必须离线排空。
 
-本次执行版本为 [`orchmesh-v2.20`](../../apps/server/src/orchmesh/platform/dispatch.py)，继续使用 `orchmesh-tasks-v2` 队列。先用旧服务把上面三项 V2 检查排空，再停旧服务、备份、同步切换前后端。启动入口会执行 `alembic upgrade head`。不要改写存量工作流的版本号来强制重放。
+本次执行版本为 [`orchmesh-v2.21`](../../apps/server/src/orchmesh/platform/dispatch.py)，继续使用 `orchmesh-tasks-v2` 队列。先用旧服务把上面三项 V2 检查排空，再停旧服务、备份、同步切换前后端。启动入口会执行 `alembic upgrade head`。不要改写存量工作流的版本号来强制重放。
 
 - [v2.14 委派迁移](../../apps/server/migrations/platform_versions/t20261222_task_discovery.py)移除子任务工作键索引，保留根请求唯一性。原有发布版本默认关闭共享，需要作者显式开启并发布。
 - [v2.15 人工介入迁移](../../apps/server/migrations/platform_versions/u20261222_human_actions.py)增加单次审批，将旧的已知悉标记迁到独立时间字段，保留真实回执。回退需恢复切换前备份。旧客户端的问答格式已移除，打开中的页面需刷新。
@@ -96,6 +110,32 @@ docker compose exec -T db pg_restore -U orchmesh --single-transaction \
 - [v2.18 创建流程迁移](../../apps/server/migrations/platform_versions/x20261222_trial_card.py)只增加可空的 `conversation.trial_card_id`，不追溯关联旧卡。新稿的 `tools` 默认空列表，已有显式配置和发布版本保持原样。v2.19 启动时加载内置 `agent-creator` v11，保留历史绑定，无新增数据库迁移。创建能力引导仅在默认助手有可信创建权限时加入，不覆盖管理员自定义提示词。
 
 **从未固定 MCP 修订的早期版本升级时，涉及的旧发布会下架。** 旧版本没有固定获准的连接与工具目录，迁移保留草稿、历史和配置，不替作者确认当前服务。作者需测试连接，核对账号与可调用工具，重新试运行并发布。全量与按需两种模式均须检测成功且目录非空才可绑定。若凭据、地址或工具定义改变，先重新检测，再试跑和发布。默认助手仍支持未检测的个人全量连接。管理员已保存的提示词继续生效，请检查自定义的改稿和发布说明。
+
+## v2.21 备份撤权与协作信息共享
+
+[迁移](../../apps/server/migrations/platform_versions/z20261222_sharing_closed.py)只增加可空的 `task.sharing_closed_at`。切换前排空任务，切换后刷新浏览器。普通升级保留现有 MCP 授权。还原旧备份请先按[恢复流程](#离线还原后重置-mcp-授权)处理。
+
+| 操作 | 客户端与服务端约定 |
+| --- | --- |
+| 选择文件 | `GET /api/conversations/{id}/inputs?delegable=true` 返回可选的上传和已获权的历史文件。缺省仍只列上传。选择只控制原文件的转交，主助手仍可读取本对话文件 |
+| 发送消息 | `POST /api/conversations/{id}/runs` 可带 `delegable_file_ids`，最多 100 项，缺省不允许转交对话文件。按集合核对重发，沿用请求号但改变范围返回 409。出现不可用文件整次拒绝，不启动任务 |
+| 交付与续聊 | 子任务收到的文件编号不可继续转交。本次新领取的成果按 `can_delegate` 判断。续聊或创建分支后，重新选择允许转交的文件。若借用的来源失效，旧分支和已受理任务也要复核原始领取关系 |
+| 提交回答 | `POST /api/tasks/{id}/answers` 保留原 `pause_id` 和 `call_id`。只有带 `shared: true` 的问题卡才接受 `answer.share_answer: true`，缺省为私有。共享状态变化后，旧确认返回 409，请刷新后作答 |
+
+回答内容仍交给 Harness 的 `ask_user_result` 校验，Pydantic AI 的 `DeferredToolRequests.build_results` 按调用号恢复。共享选择留在本地业务事务中。私有答复和带文字的审批拒绝会关闭对其他分支的交付。等待领取的协作者收到 `TASK_UNAVAILABLE`，原委派方仍可领取。关闭的任务无法再发起共享委派。平台无法撤回已发出的文字、下载或重新生成的副本。
+
+### 验收方法
+
+- [旧备份还原](../../scripts/acceptance/restore.py)用两个账号验证普通重启保留授权，备份后撤权再还原，旧确认与旧授权编号均不可用。重新检测、试跑、发布和授权后只派发一次。[回滚测试](../../apps/server/tests/test_restore_access.py)另覆盖备份前已撤权、只有预览未确认以及连接解密失败。
+- [分支与文件](../../apps/server/tests/test_history_branches.py)覆盖跨对话混选、请求重发、续聊和历史分支。[共享结果](../../apps/server/tests/test_shared_tasks.py)验证撤权后旧分支不得再次转交借用件。[BoxLite 验收](../../scripts/acceptance/sandbox_delivery.py)把报价单和底价表放在同一对话，只转交报价单，分别核对子模型请求和虚拟机的 `/inputs`。
+- [协作恢复](../../scripts/acceptance/collaboration.py)让两条分支等待同一份报告，分别验证允许共享和默认私有。重启服务后，原委派方仍可领取，其他分支遵循用户的选择。另测回答事务回滚、重复提交、迟到的领取、私有下级和审批拒绝理由。
+
+### 2026-12-22 本地复验记录
+
+- [真实模型自主协作对照](live-reuse-20261222.md)单独使用 `deepseek-flash` 完成两轮共 18 场测量。检验助手在决策前是否看到已有工作、实际复用与查询次数、独立复核和私有答复。执行 `make benchmark-reuse` 会产生真实模型用量。
+- `make check`、前端生产构建、后端 634 项测试和前端 502 项测试通过。补强模型可见文件标记断言后，48 项专项测试通过。三个改动的服务验收脚本另行通过 Pyright。
+- 使用临时 PostgreSQL，分组跑完 `make test-platform-recovery` 中的两项升级检查和 18 份服务验收脚本。协作验收六个场景均通过。使用本机镜像和 KVM 跑完 `make test-sandbox` 的 18 个场景及 `make test-restore` 的双账号还原，旧授权无法继续派发。
+- 使用构建后的前端、两个临时账号和脚本模型做浏览器验收。首轮只勾选报价单，保留默认私有回答，子任务收到一个文件且关闭共享。第二轮不选文件，明确允许共享回答，子任务收到零个文件且保留共享。两轮原委派方都成功领取。未调用付费模型，未对现有业务数据执行还原。
 
 ## v2.20 个人连接与委派边界
 
@@ -250,7 +290,7 @@ def request_hash(args: dict) -> str:
 - **代码与接口**　`make check` 通过。后端全量运行通过 558 项，随后补充了相同共享任务失败后的重做限制，以及[跨任务回读时重新核对授权](../../apps/server/tests/test_evidence.py)两项测试，均通过定向复验。最终收集到 560 项。前端生产构建以及 77 个测试文件的 460 项用例通过。
 - **服务与沙盒**　`make test-platform-recovery`、`make test-sandbox` 和 `make test-restore` 通过。补充的过大字段场景单独重跑交付恢复脚本，通过了同批等待和领取、重启后按原调用号请求缩小读取范围、外部调用只派发一次的检查。
 - **浏览器**　使用本机 Chromium、临时管理员与独立数据库。两条分支共享同一项等待用户回答的工作。在创建方打开停止预览，列出该分支和共享子任务。退出预览，改为停止复用方。页面与服务查询均显示只有复用方已停止，根任务、创建方和共享子任务继续等待。另核对编辑页的共享说明，以及任务详情和时间线的等待标签。
-- **未覆盖**　本轮未调用付费模型。脚本模型按指定流程发起工具请求，无法判断真实模型会不会误选候选、漏掉可复用任务或在共享说明中写入敏感内容。
+- **后续补测**　本轮使用脚本模型。v2.21 另做了[真实模型的任务发现、复用和隐私检查](live-reuse-20261222.md)。
 
 ## 工具执行与故障恢复验收
 

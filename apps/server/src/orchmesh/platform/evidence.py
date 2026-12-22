@@ -18,7 +18,7 @@ from ..storage import (
     TaskInput,
 )
 from . import delivery, history
-from .artifacts import collected_outputs
+from .artifacts import collected_outputs, revoked_root_files
 from .mcp_grants import bound_connection, connections
 from .operations import UNKNOWN_RECEIPT, identity
 from .skills import available_skills
@@ -111,6 +111,8 @@ async def _commands(session, task, roots):
         return set()
     skills = await available_skills(session, task, historical=True)
     fixed = {g["id"]: g for g in task.inputs.execution_spec["grants"]}
+    for key in await revoked_root_files(session, task.owner_id, fixed.keys()):
+        del fixed[key]
     live = {}
     if fixed:
         files = await session.execute(

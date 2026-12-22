@@ -110,6 +110,7 @@ beforeEach(() => {
         actions: [
           {
             kind: "question" as const,
+            shared: false,
             deadline: Date.now() + 60000,
             pause_id: "batch-a",
             call_id: "question-call",
@@ -222,6 +223,7 @@ test("a pending question is answerable inside the real chat without opening deta
         call_id: "question-call",
         answer: {
           kind: "question",
+          share_answer: false,
           answers: [{ id: "language", selected: ["中文"], custom: undefined }],
         },
       },
@@ -260,6 +262,7 @@ test("child questions with reused call IDs are separately answerable in chat", a
     actions: [
       {
         kind: "question",
+        shared: false,
         deadline: Date.now() + 60000,
         pause_id: "batch-a",
         call_id: "question-call",
@@ -294,6 +297,7 @@ test("child questions with reused call IDs are separately answerable in chat", a
         call_id: "question-call",
         answer: {
           kind: "question",
+          share_answer: false,
           answers: [{ id: "scope", selected: [], custom: "全部" }],
         },
       },
@@ -318,6 +322,7 @@ test("live questions appear before their tool message and stay answerable withou
         actions: [
           {
             kind: "question" as const,
+            shared: false,
             deadline: Date.now() + 60000,
             pause_id: "batch-a",
             call_id: "question-call",

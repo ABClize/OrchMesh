@@ -95,6 +95,36 @@ test("invalid chip references never submit a run", async () => {
   expect(post).not.toHaveBeenCalled();
 });
 
+test("retry identity includes the exact file sharing scope in any order", async () => {
+  const post = vi.spyOn(api, "POST").mockResolvedValue({
+    error: { detail: "offline" },
+    response: new Response(null, { status: 503 }),
+  } as never);
+  for (const ids of [["b", "a"], ["a", "b"], ["b"], []]) {
+    await expect(
+      sendPrompt(
+        "delegate-retry",
+        "分工",
+        { skills: [] },
+        undefined,
+        undefined,
+        ids,
+      ),
+    ).rejects.toThrow();
+  }
+  const calls = post.mock.calls.map((call) => {
+    const request: {
+      body: { request_id: string; delegable_file_ids?: string[] };
+    } = call[1];
+    return request.body;
+  });
+  expect(calls[0].delegable_file_ids).toEqual(["a", "b"]);
+  expect(calls[1]).toEqual(calls[0]);
+  expect(calls[2].delegable_file_ids).toEqual(["b"]);
+  expect(calls[3].delegable_file_ids).toBeUndefined();
+  expect(new Set(calls.map((body) => body.request_id)).size).toBe(3);
+});
+
 test("a failed first send retains the created conversation for explicit retry", async () => {
   const post = vi.spyOn(api, "POST");
   post.mockResolvedValueOnce({

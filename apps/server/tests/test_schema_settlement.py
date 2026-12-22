@@ -88,6 +88,10 @@ async def test_invalid_business_row_rolls_back_every_source(family, tmp_path, so
             session.add(row)
             grant = {"id": row.id, "name": row.name, "digest": row.digest}
             parent = await session.get(Task, root.task_id)
+            parent.inputs.request_body = {
+                **parent.inputs.request_body,
+                "input_ids": [row.id],
+            }
             for authorized in (parent, task):
                 authorized.inputs.execution_spec = {
                     **authorized.inputs.execution_spec,

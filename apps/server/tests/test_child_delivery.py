@@ -235,6 +235,10 @@ async def test_input_copy_requires_grant_and_preserves_bom_crlf_and_binary(
             await settle(session, service, child, "input", row.id)
     async with service.db.sessions.begin() as session:
         parent = await session.get(Task, root.task_id)
+        parent.inputs.request_body = {
+            **parent.inputs.request_body,
+            "input_ids": [row.id],
+        }
         parent.inputs.execution_spec = {
             **parent.inputs.execution_spec,
             "grants": [grant],

@@ -1,6 +1,5 @@
 """Agent drafts, immutable publication and owner-scoped durable user context."""
 
-import uuid
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -21,7 +20,7 @@ from ..storage import (
 from . import preferences
 from .admission import TrialRequest, TrialStarted, admit_trial
 from .delivery import available_deliveries
-from .mcp import McpConsent, agent_mcp_choices, personal_access
+from .mcp import McpConsent, agent_mcp_choices, personal_access, revoke_personal_access
 from .publication import (
     AgentDraftInput,
     EditDraft,
@@ -295,9 +294,7 @@ def router(auth, manager):
             )
             if not access or access.grant_id != grant_id:
                 raise HTTPException(409, "授权已变化，请刷新。")
-            # Invalidate even a pending confirmation for a different version.
-            access.grant_id = str(uuid.uuid4())
-            access.bindings = []
+            revoke_personal_access(access)
             return {"granted": False}
 
     @api.get("/agents/{agent_id}")

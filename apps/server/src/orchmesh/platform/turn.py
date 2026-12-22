@@ -91,7 +91,11 @@ async def prepare(session: AsyncSession, task: Task, token: Claim) -> Turn:
     if task.agent_id:
         data["agent_name"] = spec["agent_name"]
     if files := spec["grants"]:
-        data["files"] = [{"id": f["id"], "name": f["name"]} for f in files]
+        delegable = task.delegable_input_ids
+        data["files"] = [
+            {"id": f["id"], "name": f["name"], "can_delegate": f["id"] in delegable}
+            for f in files
+        ]
     # The two trusted creator guides are discoverable with their tool groups.
     # Ordinary bindings, including private drafts, remain untrusted file data.
     visible = [

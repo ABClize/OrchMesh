@@ -86,6 +86,7 @@ export function AgentTrial({
         id={conversationId}
         ownerId={ownerId}
         trial
+        canDelegate={!!current?.draft?.tools?.includes("collaboration")}
         versionBlocked={(!current || detail.isError || stale) && !running}
         onUnauthorized={onUnauthorized}
         reasoning={conversation?.reasoning ?? "default"}

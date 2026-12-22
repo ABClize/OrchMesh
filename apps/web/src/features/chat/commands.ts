@@ -43,17 +43,20 @@ export async function sendPrompt(
   capabilities: CapabilitySelection = { skills: [] },
   quote?: string,
   expectedVersion?: string | null,
+  delegableIds: string[] = [],
 ) {
+  const skills = selectedCapabilities(text, capabilities).skills.map(
+    ({ id, revision, kind }) => ({ id, revision, kind }),
+  );
   const selected = {
-    skills: selectedCapabilities(text, capabilities).skills.map(
-      ({ id, revision, kind }) => ({
-        id,
-        revision,
-        kind,
-      }),
-    ),
+    ...(skills.length ? { skills } : {}),
+    ...(delegableIds.length
+      ? { delegable_file_ids: [...new Set(delegableIds)].sort() }
+      : {}),
+    ...(quote ? { quote } : {}),
+    ...(expectedVersion ? { expected_published_version: expectedVersion } : {}),
   };
-  const identity = JSON.stringify({ ...selected, ...(quote ? { quote } : {}) });
+  const identity = JSON.stringify(selected);
   const previous = pending.get(id);
   const requestId =
     previous?.text === text && previous.identity === identity
@@ -66,11 +69,7 @@ export async function sendPrompt(
       params: { path: { conversation_id: id } },
       body: {
         text: nativeSkillText(text),
-        ...(quote ? { quote } : {}),
-        ...(expectedVersion
-          ? { expected_published_version: expectedVersion }
-          : {}),
-        ...(selected.skills.length ? selected : {}),
+        ...selected,
         request_id: requestId,
       },
     },

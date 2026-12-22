@@ -11,6 +11,7 @@ from threading import Lock
 from dbos import DBOS, AsyncSQLAlchemyDatasource, DBOSClient
 
 from ..bootstrap import bootstrap
+from ..config import Settings
 from ..logging import application_logging
 from ..models import http_client
 from . import durable, history
@@ -22,13 +23,13 @@ _owner = Lock()
 
 
 @contextmanager
-def _ownership(app: Tasks) -> Iterator[None]:
+def runtime_lock(settings: Settings) -> Iterator[None]:
     # DBOS is process-wide even when applications use different data directories.
     # A rejected launch must never enter another application's shutdown path.
     if not _owner.acquire(blocking=False):
         raise RuntimeError("A worker already owns this process")
     try:
-        with (app.settings.data_dir / "runtime.lock").open("a") as lock:
+        with (settings.data_dir / "runtime.lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             yield
     finally:
@@ -76,7 +77,7 @@ async def _dbos(app: Tasks) -> AsyncIterator[None]:
 @asynccontextmanager
 async def worker(app: Tasks) -> AsyncIterator[None]:
     settings = app.settings
-    with _ownership(app), application_logging(settings):
+    with runtime_lock(settings), application_logging(settings):
         async with AsyncExitStack() as resources:
             resources.push_async_callback(app.db.engine.dispose)
             # Reject an incompatible SDK default before recovering or admitting work.
