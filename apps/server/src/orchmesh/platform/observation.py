@@ -27,7 +27,13 @@ from ..storage import (
 )
 from . import transcript
 from .interactions import HumanAction, OperationNotice
-from .views import file_summary, human_actions, open_actions, operation_notices
+from .views import (
+    file_summary,
+    human_actions,
+    open_actions,
+    operation_notices,
+    task_activity,
+)
 
 
 class TaskNode(BaseModel):
@@ -348,30 +354,6 @@ class Observation:
         waits = sorted(
             {i for a in actions for i in (a.depends_on or []) if i in active}
         )
-        activity = task.status
-        if task.status == "waiting":
-            activity = (
-                "waiting_review"
-                if "review" in reasons
-                else "waiting_approval"
-                if "approval" in reasons
-                else "waiting_user"
-                if "question" in reasons
-                else "waiting_dependency"
-                if waits
-                else "resuming_or_transitioning"
-            )
-        elif task.status == "running":
-            if task.id in self.manager.sandboxes.waiting:
-                activity = "waiting_sandbox"
-            elif attached:
-                activity = "executing"
-            elif task.id in self.manager.live:
-                activity = (
-                    "saving" if self.manager.live[task.id] else "awaiting_capacity"
-                )
-            else:
-                activity = "resuming_or_transitioning"
         return TaskNode(
             id=task.id,
             root_id=task.root_id,
@@ -386,7 +368,7 @@ class Observation:
             name=task.definition.get("name", "Agent"),
             prompt=task.prompt,
             status=task.status,
-            activity=activity,
+            activity=task_activity(self.manager, task, reasons, bool(waits)),
             worker_attached=attached,
             created_at=utc(task.created_at).isoformat(),
             finished_at=utc(task.finished_at).isoformat() if task.finished_at else None,

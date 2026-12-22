@@ -23,7 +23,7 @@ from .coordination import (
     same_tree,
 )
 from .delivery import Selection, check_success, publish_selection
-from .dispatch import Dispatch
+from .dispatch import Dispatch, close_workflow_id
 from .interactions import ApprovalDecision
 from .operations import outstanding
 from .pauses import Action, clock, deferred_actions, notify_waiters, pause, resolve
@@ -95,7 +95,10 @@ async def stop_tree(session: AsyncSession, dispatch: Dispatch, task: Task) -> No
             target.writer_epoch += 1
     # Leaves first. A stop does not follow reuse or waiting edges.
     await dispatch.enqueue(
-        session, "close_tasks", f"close/{task.id}", [t.id for t in reversed(branch)]
+        session,
+        "close_tasks",
+        close_workflow_id(task.id),
+        [t.id for t in reversed(branch)],
     )
 
 

@@ -104,6 +104,7 @@ async def finalize_restore(settings: Settings, database: str) -> None:
     from dbos import DBOSClient
     from sqlalchemy import func, select
 
+    from .platform.dispatch import ACTIVE_WORKFLOWS
     from .platform.mcp import reset_restored_connections
     from .platform.worker import runtime_lock
     from .storage import SandboxBinding, Task
@@ -137,7 +138,7 @@ async def finalize_restore(settings: Settings, database: str) -> None:
                 )
                 try:
                     if await client.list_workflows_async(
-                        status=["ENQUEUED", "PENDING", "SUSPENDED", "DELAYED"],
+                        status=list(ACTIVE_WORKFLOWS),
                         limit=1,
                         load_input=False,
                         load_output=False,

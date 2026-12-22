@@ -3632,6 +3632,87 @@
         ]
       }
     },
+    "/api/admin/runtime": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Runtime",
+        "operationId": "runtime_api_admin_runtime_get",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "scope",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "active",
+                "all"
+              ],
+              "type": "string",
+              "default": "active",
+              "title": "Scope"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "Offset"
+            }
+          },
+          {
+            "name": "task_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Task Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimePage"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/admin/users": {
       "get": {
         "tags": [
@@ -7077,6 +7158,131 @@
         ],
         "title": "RunRead"
       },
+      "RuntimeDiagnostic": {
+        "properties": {
+          "task_id": {
+            "type": "string",
+            "title": "Task Id"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "execution": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WorkflowCheck"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "closing": {
+            "items": {
+              "$ref": "#/components/schemas/WorkflowCheck"
+            },
+            "type": "array",
+            "title": "Closing"
+          },
+          "pending": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "Pending"
+          },
+          "operation": {
+            "type": "string",
+            "enum": [
+              "none",
+              "pending",
+              "unknown",
+              "acknowledged"
+            ],
+            "title": "Operation"
+          },
+          "sandbox": {
+            "type": "string",
+            "enum": [
+              "none",
+              "bound",
+              "closing"
+            ],
+            "title": "Sandbox"
+          },
+          "model_active": {
+            "type": "boolean",
+            "title": "Model Active"
+          },
+          "severity": {
+            "type": "string",
+            "enum": [
+              "normal",
+              "notice",
+              "warning",
+              "unavailable"
+            ],
+            "title": "Severity"
+          },
+          "summary": {
+            "type": "string",
+            "title": "Summary"
+          }
+        },
+        "type": "object",
+        "required": [
+          "task_id",
+          "status",
+          "created_at",
+          "execution",
+          "closing",
+          "pending",
+          "operation",
+          "sandbox",
+          "model_active",
+          "severity",
+          "summary"
+        ],
+        "title": "RuntimeDiagnostic"
+      },
+      "RuntimePage": {
+        "properties": {
+          "checked_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Checked At"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          },
+          "dbos_available": {
+            "type": "boolean",
+            "title": "Dbos Available"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/RuntimeDiagnostic"
+            },
+            "type": "array",
+            "title": "Items"
+          }
+        },
+        "type": "object",
+        "required": [
+          "checked_at",
+          "total",
+          "dbos_available",
+          "items"
+        ],
+        "title": "RuntimePage"
+      },
       "SessionTrace": {
         "properties": {
           "session_id": {
@@ -8219,6 +8425,49 @@
           "expected_published_version"
         ],
         "title": "VersionConsent"
+      },
+      "WorkflowCheck": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "app_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "App Version"
+          },
+          "updated_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Updated At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "status",
+          "app_version",
+          "updated_at"
+        ],
+        "title": "WorkflowCheck"
       }
     },
     "securitySchemes": {

@@ -3,13 +3,29 @@
 from collections.abc import Iterable
 
 from dbos import DBOSClient, SendMessage
+from dbos import WorkflowStatusString as Workflow
 from fastapi import HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..config import Settings
 
+APPLICATION = "orchmesh"
 QUEUE = "orchmesh-tasks-v2"
 VERSION = "orchmesh-v2.21"
+
+# Unknown future statuses must not pass the offline restore check as completed.
+WORKFLOW_FAILURES = frozenset(
+    {Workflow.ERROR.value, Workflow.MAX_RECOVERY_ATTEMPTS_EXCEEDED.value}
+)
+WORKFLOW_TERMINALS = WORKFLOW_FAILURES | {
+    Workflow.SUCCESS.value,
+    Workflow.CANCELLED.value,
+}
+ACTIVE_WORKFLOWS = tuple(w.value for w in Workflow if w.value not in WORKFLOW_TERMINALS)
+
+
+def close_workflow_id(task_id: str) -> str:
+    return f"close/{task_id}"
 
 
 class Dispatch:

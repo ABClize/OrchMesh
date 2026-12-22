@@ -16,7 +16,7 @@ from ..logging import application_logging
 from ..models import http_client
 from . import durable, history
 from .builtin_skills import ensure_builtins
-from .dispatch import QUEUE, VERSION
+from .dispatch import APPLICATION, QUEUE, VERSION
 from .tasks import Tasks
 
 _owner = Lock()
@@ -48,7 +48,7 @@ async def _dbos(app: Tasks) -> AsyncIterator[None]:
         ds = await AsyncSQLAlchemyDatasource.create(url, engine=app.db.engine)
         DBOS(
             config={
-                "name": "orchmesh",
+                "name": APPLICATION,
                 "system_database_url": url,
                 "application_version": VERSION,
                 "enable_otlp": False,
@@ -94,7 +94,10 @@ async def worker(app: Tasks) -> AsyncIterator[None]:
             # the system schema before any recovered workflow can dispatch.
             app.client = DBOSClient(
                 system_database_url=settings.database_url,
-                application_name="orchmesh",
+                application_name=APPLICATION,
+                # Only diagnostic reads use the client's own connections. Writes
+                # use our open transaction and DBOS runs its own recovery loop.
+                retry_connection_errors=False,
                 lazy=True,
             )
             resources.callback(app.client.destroy)

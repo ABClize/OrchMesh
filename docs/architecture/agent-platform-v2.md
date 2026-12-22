@@ -214,6 +214,17 @@ stateDiagram-v2
 
 终态不可逆。`expired` 处理等待用户过期，模型调用时间超限记作 `failed`。确认结果未知的待办没有自动过期时间，用户可确认已知悉或停止。模型正常返回时如果还有自己创建的活跃子任务，先保存候选结论，等它们都结束再结算。失败或过期会先停止尚活跃的直属子树。子任务失败只说明那项工作结束，由调用者根据结果决定主任务如何交付。
 
+### 运行诊断与状态归属
+
+以“等待中”为例。用户还没回答时，执行工作流可以一直处于 `PENDING`，本机也没有占用模型名额。若工作流已经意外终止，业务记录仍可能是同一条“等待中”。[管理员诊断](../../apps/server/src/orchmesh/admin_runtime.py)保留这两份证据，给出核对建议。诊断结果只在本次请求中有效，不参与任务转移。
+
+- [Task.status](../../apps/server/src/orchmesh/storage.py) 表示业务进展。[协作图和运行诊断](../../apps/server/src/orchmesh/platform/views.py)共用活动判断。模型名额、沙盒排队和临时预览只能解释本机这一刻在做什么。
+- [DBOS 客户端](https://github.com/dbos-inc/dbos-transact-py/blob/3.9.0/dbos/_client.py#L1945)按本页任务号和可能的停止工作流号一次读取，明确应用与函数名，关闭输入和输出读取。空页跳过查询。业务连接在查询 DBOS 前释放，取回后再批量核对任务修订，期间有变化就提示刷新。无需新表、后台轮询或恢复队列。
+- 停止范围沿创建树计算。同一分支由一次 `close_tasks` 收尾，子任务也可能先单独停止。按同一账号、对话和根任务查找停止祖先，覆盖分页之外的发起者。不跟随复用关系。原执行流程可能先因失去写权正常返回，DBOS 会保留其 `SUCCESS`。任务是否取消仍以业务结算为准。
+- Pydantic AI 的 [DBOSDurability](https://github.com/pydantic/pydantic-ai/blob/v2.83.0/pydantic_ai_slim/pydantic_ai/durable_exec/dbos/_durability.py#L114) 记录每轮模型和工具步骤。[延迟调用](https://github.com/pydantic/pydantic-ai/blob/v2.83.0/pydantic_ai_slim/pydantic_ai/_deferred.py#L112)和 Harness 的 `ask_user_result` 负责续答校验。[Harness 会话](../../apps/server/src/orchmesh/platform/history.py)和待办共用事务，诊断只需查当前批次的待办种类、数量和期限。无需重建 Agent、读取会话正文或反序列化工作流异常。
+
+[运维判断与验收](../development/task-runtime-v2.md#管理员运行诊断) · [原始调研](../research/task-workflow-agent-run-20261221.md#还缺哪项运行保障)
+
 ### 哪些写入必须一起提交
 
 | 业务动作 | 同一 PostgreSQL 事务内 | 提交失败时 |

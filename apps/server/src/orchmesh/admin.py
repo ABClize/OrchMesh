@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, or_, select
 
+from .admin_runtime import RuntimePage, runtime_page
 from .admin_tasks import (
     TaskFilters,
     TaskSessionPage,
@@ -95,6 +96,14 @@ def router(auth, db, manager):
             "statuses": statuses,
             "attached_workers": len(manager.active_runs),
         }
+
+    @api.get("/runtime")
+    async def runtime(
+        scope: Literal["active", "all"] = "active",
+        offset: Annotated[int, Query(ge=0)] = 0,
+        task_id: Annotated[str | None, Query(min_length=1, max_length=64)] = None,
+    ) -> RuntimePage:
+        return await runtime_page(manager, scope, offset, task_id)
 
     @api.get("/users")
     async def users(

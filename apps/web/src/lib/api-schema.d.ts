@@ -856,6 +856,23 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/admin/runtime": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** Runtime */
+    get: operations["runtime_api_admin_runtime_get"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/admin/users": {
     parameters: {
       query?: never;
@@ -1943,6 +1960,58 @@ export interface components {
        */
       id: string;
     };
+    /** RuntimeDiagnostic */
+    RuntimeDiagnostic: {
+      /** Task Id */
+      task_id: string;
+      /** Status */
+      status: string;
+      /**
+       * Created At
+       * Format: date-time
+       */
+      created_at: string;
+      execution: components["schemas"]["WorkflowCheck"] | null;
+      /** Closing */
+      closing: components["schemas"]["WorkflowCheck"][];
+      /** Pending */
+      pending: {
+        [key: string]: number;
+      };
+      /**
+       * Operation
+       * @enum {string}
+       */
+      operation: "none" | "pending" | "unknown" | "acknowledged";
+      /**
+       * Sandbox
+       * @enum {string}
+       */
+      sandbox: "none" | "bound" | "closing";
+      /** Model Active */
+      model_active: boolean;
+      /**
+       * Severity
+       * @enum {string}
+       */
+      severity: "normal" | "notice" | "warning" | "unavailable";
+      /** Summary */
+      summary: string;
+    };
+    /** RuntimePage */
+    RuntimePage: {
+      /**
+       * Checked At
+       * Format: date-time
+       */
+      checked_at: string;
+      /** Total */
+      total: number;
+      /** Dbos Available */
+      dbos_available: boolean;
+      /** Items */
+      items: components["schemas"]["RuntimeDiagnostic"][];
+    };
     /** SessionTrace */
     SessionTrace: {
       /** Session Id */
@@ -2318,6 +2387,17 @@ export interface components {
     VersionConsent: {
       /** Expected Published Version */
       expected_published_version: string;
+    };
+    /** WorkflowCheck */
+    WorkflowCheck: {
+      /** Id */
+      id: string;
+      /** Status */
+      status: string;
+      /** App Version */
+      app_version: string | null;
+      /** Updated At */
+      updated_at: string | null;
     };
   };
   responses: never;
@@ -4574,6 +4654,39 @@ export interface operations {
           "application/json": {
             [key: string]: unknown;
           };
+        };
+      };
+    };
+  };
+  runtime_api_admin_runtime_get: {
+    parameters: {
+      query?: {
+        scope?: "active" | "all";
+        offset?: number;
+        task_id?: string | null;
+      };
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["RuntimePage"];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["HTTPValidationError"];
         };
       };
     };

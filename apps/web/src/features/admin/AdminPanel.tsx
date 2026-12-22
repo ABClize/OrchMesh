@@ -8,7 +8,7 @@ import {
 } from "./AdminDataTable";
 import { useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Gauge, Settings2, RefreshCw } from "lucide-react";
+import { Activity, Gauge, Settings2, RefreshCw } from "lucide-react";
 import { EntityIcon } from "@/components/entity-icon";
 import { Button } from "@/components/ui/button";
 import { platformRequest } from "@/lib/platform";
@@ -16,10 +16,12 @@ import { ModelSettings } from "@/features/models/ModelSettings";
 import { PromptSettings } from "@/features/settings/PromptSettings";
 import { SkillLibrary } from "@/features/skills/SkillLibrary";
 import { DeleteRecordsDialog } from "./DeleteRecordsDialog";
+import { RuntimeDiagnostics } from "./RuntimeDiagnostics";
 import type { Row, Overview } from "./types";
 
 const sections = [
   ["overview", "概览", <Gauge className="size-4" />],
+  ["runtime", "运行诊断", <Activity className="size-4" />],
   ["users", "用户", <EntityIcon kind="users" />],
   ["agents", "智能体", <EntityIcon kind="agent" />],
   ["models", "模型配置", <EntityIcon kind="model" />],
@@ -66,6 +68,7 @@ export function AdminPanel() {
   const overview = useQuery({
     queryKey: ["admin", "overview"],
     queryFn: () => platformRequest<Overview>("/admin/overview"),
+    enabled: section !== "runtime",
     refetchInterval: 15000,
   });
   const list = useQuery({
@@ -121,7 +124,9 @@ export function AdminPanel() {
         className="flex min-w-0 flex-1 flex-col overflow-auto"
         aria-label={sections.find(([key]) => key === section)?.[1]}
       >
-        {section === "models" ? (
+        {section === "runtime" ? (
+          <RuntimeDiagnostics />
+        ) : section === "models" ? (
           <ModelSettings />
         ) : section === "prompts" ? (
           <PromptSettings />

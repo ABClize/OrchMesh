@@ -12,6 +12,7 @@ import {
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import type { components } from "@/lib/api-schema";
 import { platformRequest } from "@/lib/platform";
 import { AdminPanel } from "./AdminPanel";
 import type { Row } from "./types";
@@ -36,6 +37,7 @@ vi.mock("@/features/skills/SkillLibrary", () => ({ SkillLibrary: () => null }));
 type Agent = Row & { owner_id: string };
 let agents: Agent[];
 let users: Row[];
+let runtime: components["schemas"]["RuntimePage"];
 const removeAgents = vi.fn();
 const clients: QueryClient[] = [];
 const originalScrollIntoView = HTMLElement.prototype.scrollIntoView;
@@ -51,6 +53,12 @@ const agent = (id: string, name: string, owner_id = "owner-one"): Agent => ({
 
 beforeEach(() => {
   HTMLElement.prototype.scrollIntoView = vi.fn();
+  runtime = {
+    checked_at: "2026-12-22T03:15:17Z",
+    dbos_available: true,
+    total: 0,
+    items: [],
+  };
   users = [
     {
       id: "owner-one",
@@ -98,6 +106,17 @@ beforeEach(() => {
     }
     const params = new URL("http://test" + path).searchParams;
     const offset = Number(params.get("offset") ?? 0);
+    if (path.startsWith("/admin/runtime?")) {
+      const visible = runtime.items.filter(
+        (row) =>
+          !params.has("task_id") || params.get("task_id") === row.task_id,
+      );
+      return {
+        ...runtime,
+        total: visible.length,
+        items: visible.slice(offset, offset + 50),
+      };
+    }
     if (path.startsWith("/admin/users?")) {
       const visible = users.filter(
         (row) =>
@@ -203,6 +222,122 @@ test("overview shows only management counts without task statistics or navigatio
   expect(await screen.findByText("模型配置测试")).toBeTruthy();
   expect(paths("/admin/tasks")).toHaveLength(0);
   expect(paths("/admin/task-sessions")).toHaveLength(0);
+  expect(paths("/admin/runtime")).toHaveLength(0);
+});
+
+function diagnostic() {
+  const row: components["schemas"]["RuntimePage"]["items"][number] = {
+    task_id: "child",
+    created_at: runtime.checked_at,
+    status: "cancelling",
+    model_active: false,
+    severity: "notice",
+    summary: "停止已受理，等待虚拟机退出。",
+    execution: {
+      id: "child",
+      status: "CANCELLED",
+      app_version: "orchmesh-v1",
+      updated_at: null,
+    },
+    closing: [
+      {
+        id: "close/parent",
+        status: "PENDING",
+        app_version: null,
+        updated_at: runtime.checked_at,
+      },
+    ],
+    pending: { review: 1 },
+    sandbox: "closing",
+    operation: "unknown",
+  };
+  return { ...row, prompt: "private question" };
+}
+
+test("runtime diagnostics separate task settlement from DBOS cancellation and closing", async () => {
+  const row = diagnostic();
+  runtime = { ...runtime, total: 1, items: [row] };
+  await page("运行诊断", row.summary);
+  expect(screen.getByRole("status")).toHaveTextContent("核对时间");
+  expect(screen.getByText("正在停止")).toBeVisible();
+  expect(screen.queryByText(row.prompt)).toBeNull();
+  fireEvent.click(screen.getByText(row.summary));
+  for (const fact of [
+    "CANCELLED",
+    "close/parent",
+    "orchmesh-v1",
+    "PENDING",
+    "核实操作 × 1",
+    "退出待确认",
+    "结果未知",
+  ])
+    expect(screen.getByText(fact)).toBeVisible();
+  expect(paths("/admin/runtime")[0].searchParams.get("scope")).toBe("active");
+  runtime = {
+    ...runtime,
+    dbos_available: false,
+    items: [
+      {
+        ...row,
+        execution: null,
+        closing: [],
+        severity: "unavailable",
+        summary: "无法读取工作流。",
+      },
+    ],
+  };
+  fireEvent.click(screen.getByRole("button", { name: "刷新" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "DBOS 查询暂不可用",
+  );
+  expect(screen.getByText("查询不可用")).toBeVisible();
+  expect(screen.queryByText("PENDING")).toBeNull();
+  expect(screen.queryByText("未查到记录")).toBeNull();
+  expect(paths("/admin/runtime")).toHaveLength(2);
+  expect(
+    vi
+      .mocked(platformRequest)
+      .mock.calls.every(([, method]) => !method || method === "GET"),
+  ).toBe(true);
+});
+
+test("search checks the full task ID across all states and resets pagination", async () => {
+  runtime.items = Array.from({ length: 51 }, (_, i) => ({
+    ...diagnostic(),
+    task_id: `task-${i}`,
+  }));
+  await page("运行诊断", "task-0");
+  fireEvent.click(screen.getByRole("button", { name: "下一页" }));
+  await screen.findByText("task-50");
+  const last = () => paths("/admin/runtime").at(-1)!.searchParams;
+  expect(last().get("offset")).toBe("50");
+  fireEvent.change(screen.getByLabelText("完整任务编号"), {
+    target: { value: "  task-A  " },
+  });
+  expect(paths("/admin/runtime")).toHaveLength(2);
+  runtime.items = [];
+  fireEvent.click(screen.getByRole("button", { name: "查询" }));
+  await screen.findByText("未查到此任务。");
+  expect(last().get("offset")).toBe("0");
+  expect(last().get("scope")).toBe("all");
+  expect(last().get("task_id")).toBe("task-A");
+  fireEvent.click(screen.getByRole("button", { name: "清除编号筛选" }));
+  await screen.findByText("暂无任务记录。");
+  expect(last().has("task_id")).toBe(false);
+  fireEvent.click(screen.getByRole("button", { name: "未结束" }));
+  await screen.findByText("当前没有未结束的任务。");
+  expect(last().get("scope")).toBe("active");
+});
+
+test("a failed refresh hides the old diagnosis and raw errors", async () => {
+  const row = diagnostic();
+  runtime.items = [row];
+  await page("运行诊断", row.summary);
+  vi.mocked(platformRequest).mockRejectedValueOnce(new Error("private error"));
+  fireEvent.click(screen.getByRole("button", { name: "刷新" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("诊断查询失败");
+  expect(screen.queryByText(row.summary)).toBeNull();
+  expect(screen.queryByText("private error")).toBeNull();
 });
 
 test("users retain search, role and status filters with pagination reset", async () => {

@@ -59,6 +59,7 @@ test-db-upgrade:
 
 test-platform-recovery: test-db-upgrade
 	$(ACCEPT)/runtime_recovery.py
+	$(ACCEPT)/runtime_diagnostics.py
 	$(ACCEPT)/human_interaction.py
 	$(ACCEPT)/toolsets.py
 	$(ACCEPT)/capabilities.py

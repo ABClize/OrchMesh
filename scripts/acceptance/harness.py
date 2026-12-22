@@ -159,6 +159,13 @@ class API:
         assert published["published_version"] == current["candidate_version"]
         return published
 
+    def diagnostic(self, tid):
+        page = self.get(f"admin/runtime?scope=all&task_id={tid}")
+        assert page["dbos_available"] and page["total"] == 1
+        (row,) = page["items"]
+        assert row["task_id"] == row["execution"]["id"] == tid
+        return row
+
     def tasks(self, cid):
         return self.get(f"conversations/{cid}/tasks")
 

@@ -1,6 +1,7 @@
 """Owner-scoped projections. Fetch only active, unresolved items."""
 
 from collections import defaultdict
+from collections.abc import Collection
 
 from sqlalchemy import or_, select
 
@@ -21,6 +22,30 @@ from .interactions import (
     QuestionCard,
     ReviewCard,
 )
+
+
+def task_activity(
+    manager, task: Task, reasons: Collection[str], waiting_on_task: bool
+) -> str:
+    """Local activity explains the current phase without changing task status."""
+    if task.status == "waiting":
+        for reason, activity in (
+            ("review", "waiting_review"),
+            ("approval", "waiting_approval"),
+            ("question", "waiting_user"),
+        ):
+            if reason in reasons:
+                return activity
+        return "waiting_dependency" if waiting_on_task else "resuming_or_transitioning"
+    if task.status == "running":
+        if task.id in manager.sandboxes.waiting:
+            return "waiting_sandbox"
+        if task.id in manager.active_runs:
+            return "executing"
+        if task.id in manager.live:
+            return "saving" if manager.live[task.id] else "awaiting_capacity"
+        return "resuming_or_transitioning"
+    return task.status
 
 
 async def open_actions(session, tasks: list[Task]) -> dict[str, list[PendingAction]]:

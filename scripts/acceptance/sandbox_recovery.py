@@ -371,6 +371,11 @@ def main(data, pg, image):
             pending = app.wait(cid, tid, "waiting", seconds=35)
             assert pending["reasons"] == ["review"]
             assert not guest(db, tid)["checkpoint_ref"]
+            review = app.diagnostic(tid)
+            assert review["operation"] == "unknown" and review["pending"] == {
+                "review": 1
+            }
+            assert review["sandbox"] == "none"
             q = pending["actions"][0]
             app(
                 f"tasks/{tid}/answers",
@@ -386,6 +391,7 @@ def main(data, pg, image):
                 (tid,),
             ).fetchall()
             assert operation["receipt"] is None and operation["acknowledged_at"]
+            assert app.diagnostic(tid)["operation"] == "acknowledged"
             print("PASS command timeout, VM removed, longer timeout cannot retry")
             # Keep this task paused across takeover. Its next turn uses no VM.
             chat, paused = app.start("answer text-only", "text-only")
@@ -399,6 +405,8 @@ def main(data, pg, image):
             ).fetchone()
             assert prev is not None
             assert prev["instance_id"] and prev["released_at"] is None
+            running = app.diagnostic(tid)
+            assert running["sandbox"] == "bound" and running["model_active"]
         scenario.release.set()
         with api(data, model, admin, dsn, overrides=env) as app:
             assert app.wait(cid, tid)["result"] == "reattached"
@@ -445,6 +453,7 @@ def main(data, pg, image):
                     app(f"conversations/{cid}/stop", task_id=tid)
                     app.wait(cid, tid, "cancelled", seconds=25)
                     guest(db, tid)
+                    assert app.diagnostic(tid)["sandbox"] == "none"
                     print(
                         "PASS verified process exit before cancellation",
                         flush=True,
