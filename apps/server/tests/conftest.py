@@ -14,7 +14,7 @@ PASSWORD = "test-password-only-123"
 async def app(tmp_path):
     settings = Settings(
         _env_file=None,
-        database_dsn="",
+        database_dsn=f"sqlite+aiosqlite:///{tmp_path / 'platform.sqlite3'}",
         data_dir=tmp_path,
         bootstrap_admin_email="",
         bootstrap_admin_password="",
@@ -22,6 +22,9 @@ async def app(tmp_path):
         model_api_key="",
         model_id="",
         model_reasoning_efforts={"off": None, "high": "high"},
+    )
+    assert (
+        settings.database_url == f"sqlite+aiosqlite:///{tmp_path / 'platform.sqlite3'}"
     )
     app = create_app(settings)
     async with app.state.db.engine.begin() as connection:

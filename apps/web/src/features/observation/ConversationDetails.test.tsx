@@ -250,7 +250,8 @@ beforeEach(() => {
     data: {
       ...graph.calls.find((call) => call.id === id)!,
       messages: [],
-      questions: [],
+      actions: [],
+      notices: [],
       artifacts: [],
       waiting_for: [],
       ...taskOverrides[id],
@@ -804,6 +805,121 @@ test("seeks the exact paged tool ID, expands inputs and results, and repeated na
   );
 });
 
+test("stopping a branch follows active descendants, not reuse or wait links", async () => {
+  const active = {
+    ...child,
+    status: "running",
+    activity: "executing",
+    finished_at: null,
+  };
+  graph = {
+    ...graph,
+    calls: [
+      { ...first, status: "running" },
+      { ...active, reused_tasks: ["stock"], waiting_for: ["freight"] },
+      { ...active, id: "stock", name: "库存" },
+      { ...active, id: "freight", name: "运费" },
+      { ...active, id: "price", name: "核价", parent_id: child.id },
+      { ...active, id: "tax", name: "税额", parent_id: "price" },
+      {
+        ...active,
+        id: "quote",
+        name: "报价",
+        status: "waiting",
+        waiting_for: ["tax"],
+        reused_tasks: ["tax"],
+      },
+      { ...active, id: "budget", name: "预算", reused_tasks: ["price"] },
+      { ...child, id: "done", name: "已交付", parent_id: child.id },
+      { ...child, id: "past", name: "已结束", reused_tasks: ["price"] },
+    ],
+  };
+  const view = mount(
+    { conversationId: "conversation", taskId: child.id },
+    false,
+  );
+  const trigger = await screen.findByRole("button", { name: "停止分支" });
+  fireEvent.click(trigger);
+  const dialog = screen.getByRole("alertdialog");
+  expect(dialog).toHaveTextContent("将停止审阅者、核价、税额");
+  expect(dialog).toHaveTextContent("库存、运费不受此次停止影响");
+  expect(dialog).toHaveTextContent("报价（正在等待）、预算（已申请复用）");
+  expect(dialog).not.toHaveTextContent(/已交付|已结束|报价（已申请复用）/);
+  graph = {
+    ...graph,
+    calls: [
+      ...graph.calls,
+      { ...active, id: "new", name: "采购", parent_id: child.id },
+    ],
+  };
+  view.refresh();
+  expect(dialog).toHaveTextContent("将停止审阅者、核价、采购、税额");
+  fireEvent.click(screen.getByRole("button", { name: "继续执行" }));
+  expect(platformRequest).not.toHaveBeenCalledWith(
+    expect.any(String),
+    "POST",
+    expect.anything(),
+  );
+  fireEvent.click(trigger);
+  vi.mocked(platformRequest).mockResolvedValueOnce({ status: "cancelling" });
+  fireEvent.click(screen.getByRole("button", { name: "确认停止" }));
+  await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+  expect(platformRequest).toHaveBeenCalledWith(
+    "/conversations/conversation/stop",
+    "POST",
+    { task_id: child.id },
+  );
+  expect(trigger).toBeDisabled();
+});
+
+test("a failed stop keeps the confirmation open and distinguishes tasks of the same agent", async () => {
+  const active = {
+    ...child,
+    status: "running",
+    activity: "executing",
+    finished_at: null,
+  };
+  graph = {
+    ...graph,
+    calls: [
+      { ...first, status: "running" },
+      { ...active, reused_tasks: ["other"] },
+      { ...active, id: "other", prompt: "核对库存" },
+    ],
+  };
+  const view = mount(
+    { conversationId: "conversation", taskId: child.id },
+    false,
+  );
+  fireEvent.click(await screen.findByRole("button", { name: "停止分支" }));
+  const dialog = screen.getByRole("alertdialog");
+  expect(dialog).toHaveTextContent("将停止审阅者「协作核对」。");
+  expect(dialog).toHaveTextContent("审阅者「核对库存」不受此次停止影响。");
+  vi.mocked(platformRequest).mockRejectedValueOnce(new Error("暂时无法停止"));
+  fireEvent.click(screen.getByRole("button", { name: "确认停止" }));
+  expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+    "暂时无法停止",
+  );
+  expect(screen.getByRole("button", { name: "确认停止" })).toBeEnabled();
+  graph = { ...graph, calls: [{ ...first, status: "running" }, child] };
+  view.refresh();
+  expect(screen.queryByRole("alertdialog")).toBeNull();
+  expect(screen.queryByRole("button", { name: "停止分支" })).toBeNull();
+});
+
+test("read-only viewers cannot stop a live branch", async () => {
+  graph = {
+    ...graph,
+    calls: [
+      { ...first, status: "running" },
+      { ...child, status: "running" },
+    ],
+  };
+  mount({ conversationId: "conversation", taskId: child.id });
+  await screen.findByText("协作核对");
+  expect(screen.queryByRole("button", { name: "停止分支" })).toBeNull();
+});
+
 test("agent tabs select their own process and prompt while preserving the active view", async () => {
   onlyFirstRoot();
   addGraphIdentities();
@@ -1025,12 +1141,15 @@ test("header actions control only the details pane and content has keyboard scro
 });
 
 const question = {
-  pauseId: "batch-a",
-  callId: "question-call",
+  pause_id: "batch-a",
+  kind: "question" as const,
+  deadline: Date.now() + 60000,
+  call_id: "question-call",
   questions: [
     {
       id: "language",
       question: "使用哪种语言？",
+      multi_select: false,
       options: [{ label: "中文" }, { label: "英文" }],
     },
   ],
@@ -1040,7 +1159,7 @@ test("the owner can answer the selected child Task question through its authorit
   taskOverrides[child.id] = {
     status: "waiting",
     activity: "waiting_user",
-    questions: [question],
+    actions: [question],
   };
   mount({ conversationId: "conversation", taskId: child.id }, false);
   fireEvent.click(await screen.findByRole("radio", { name: "中文" }));
@@ -1053,8 +1172,47 @@ test("the owner can answer the selected child Task question through its authorit
       pause_id: "batch-a",
       call_id: "question-call",
       answer: {
+        kind: "question",
         answers: [{ id: "language", selected: ["中文"], custom: undefined }],
       },
+    },
+  );
+});
+
+test("a denial is addressed to the selected child and a failed decision preserves the reason", async () => {
+  onlyFirstRoot();
+  taskOverrides[child.id] = {
+    status: "waiting",
+    activity: "waiting_approval",
+    actions: [
+      {
+        kind: "approval",
+        deadline: Date.now() + 60000,
+        pause_id: "batch-action",
+        call_id: "approval-call",
+        tool: "publish",
+        host: "docs.example.org",
+        connection: "文档",
+        arguments: '{"title":"示例"}',
+      },
+    ],
+  };
+  mount({ conversationId: "conversation", taskId: child.id }, false);
+  const input = await screen.findByRole("textbox", { name: /拒绝原因/ });
+  expect(input).toHaveAttribute("maxlength", "1000");
+  fireEvent.change(input, { target: { value: " 先复核内容 " } });
+  expect(screen.getByRole("button", { name: "允许这一次" })).toBeDisabled();
+  vi.mocked(platformRequest).mockRejectedValueOnce(new Error("操作已过期"));
+  fireEvent.click(screen.getByRole("button", { name: "拒绝" }));
+  expect(await screen.findByText("操作已过期")).toBeVisible();
+  expect(input).toHaveValue(" 先复核内容 ");
+  expect(platformRequest).toHaveBeenCalledWith(
+    `/tasks/${child.id}/answers`,
+    "POST",
+    {
+      pause_id: "batch-action",
+      call_id: "approval-call",
+      answer: { kind: "approval", approved: false, reason: "先复核内容" },
     },
   );
 });
@@ -1065,7 +1223,7 @@ test("read-only questions stay disabled and switching Tasks cannot retain the pr
   taskOverrides[child.id] = {
     status: "waiting",
     activity: "waiting_user",
-    questions: [question],
+    actions: [question],
   };
   mount({ conversationId: "conversation", taskId: child.id }, true);
   expect(

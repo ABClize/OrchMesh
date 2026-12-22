@@ -20,8 +20,16 @@ import {
 } from "@/components/ui/dialog";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { AgentEditor } from "./AgentEditor";
+import { PublishAgentDialog } from "./PublishAgentDialog";
 import { AgentComments } from "./AgentComments";
-import { useCatalogAction, type Agent, type AgentChatTarget } from "./catalog";
+import {
+  startTrial,
+  useCatalogAction,
+  usePublishedAgents,
+  type Agent,
+  type PublishedAgent,
+  type AgentDetail,
+} from "./catalog";
 const AgentTrial = lazy(() =>
   import("./AgentTrial").then((m) => ({ default: m.AgentTrial })),
 );
@@ -31,13 +39,13 @@ export function Library({
   ownerId,
   onUnauthorized,
 }: {
-  onStart: (agent: AgentChatTarget) => Promise<void>;
+  onStart: (agent: PublishedAgent) => void;
   initialDraftId?: string | null;
   ownerId: string;
   onUnauthorized: () => void;
 }) {
   const [trial, setTrial] = useState<{
-    agent: Agent;
+    agentId: string;
     conversationId: string;
   } | null>(null);
   const [opening, setOpening] = useState(initialDraftId ?? null);
@@ -47,26 +55,25 @@ export function Library({
     queryFn: ({ signal }) =>
       platformRequest<Agent>(`/agents/${opening}`, "GET", undefined, signal),
   });
-  const [deleting, setDeleting] = useState<Agent | null>(null);
+  const [removing, setRemoving] = useState<{
+    agent: Agent;
+    unpublish: boolean;
+  } | null>(null);
   const [search, setSearch] = useState("");
   const [tab, setTab] = useState(initialDraftId ? "mine" : "market");
   const [notice, setNotice] = useState("");
-  const [comments, setComments] = useState<Agent | null>(null);
+  const [comments, setComments] = useState<Agent | PublishedAgent | null>(null);
   const [editing, setEditing] = useState<Agent | null>(null);
   const editor = editing ?? (opening ? detail.data : null);
-  const [publishing, setPublishing] = useState<Agent | null>(null);
+  const [publishing, setPublishing] = useState<AgentDetail | null>(null);
   const { busy, error, action } = useCatalogAction();
   const mine = useQuery({
     queryKey: ["agents", "mine"],
     queryFn: ({ signal }) =>
       platformRequest<Agent[]>("/agents?mine=true", "GET", undefined, signal),
   });
-  const market = useQuery({
-    queryKey: ["agents", "market"],
-    queryFn: ({ signal }) =>
-      platformRequest<Agent[]>("/agents", "GET", undefined, signal),
-  });
-  const matchesSearch = (agent: Agent) =>
+  const market = usePublishedAgents();
+  const matchesSearch = (agent: Agent | PublishedAgent) =>
     `${agent.name} ${agent.description} ${agent.id}`
       .toLowerCase()
       .includes(search.trim().toLowerCase());
@@ -74,7 +81,7 @@ export function Library({
     return (
       <Suspense fallback={<LoadingNotice label="正在准备草稿试运行…" />}>
         <AgentTrial
-          agent={trial.agent}
+          agentId={trial.agentId}
           conversationId={trial.conversationId}
           ownerId={ownerId}
           onUnauthorized={onUnauthorized}
@@ -90,11 +97,18 @@ export function Library({
       {opening && !editor && (
         <PageBack onClick={() => setOpening(null)}>返回智能体库</PageBack>
       )}
-      {deleting && (
+      {removing && (
         <DeleteAgentDialog
-          agent={deleting}
-          onClose={() => setDeleting(null)}
-          onDeleted={() => setDeleting(null)}
+          {...removing}
+          onClose={() => setRemoving(null)}
+          onDeleted={() => {
+            setNotice(
+              removing.unpublish
+                ? "已下架。草稿和历史任务已保留。"
+                : "已删除智能体。",
+            );
+            setRemoving(null);
+          }}
         />
       )}
       <div className="platform-page-inner agent-library">
@@ -205,39 +219,48 @@ export function Library({
                           <AgentCard
                             key={agent.id}
                             agent={agent}
-                            onDelete={() => setDeleting(agent)}
-                            mine={kind === "mine"}
                             busy={busy}
-                            onStart={(draft) =>
-                              void action(() =>
-                                draft
-                                  ? platformRequest<{ id: string }>(
-                                      "/conversations",
-                                      "POST",
-                                      { agent_id: `draft:${agent.id}` },
-                                    ).then((conversation) => {
-                                      setTrial({
-                                        agent,
-                                        conversationId: conversation.id,
-                                      });
-                                    })
-                                  : (async () => {
-                                      const published = market.data?.find(
-                                        (item) => item.id === agent.id,
-                                      );
-                                      if (!published)
-                                        throw new Error(
-                                          "无法读取已发布的智能体，请刷新列表后重试。",
-                                        );
-                                      await onStart(published);
-                                    })(),
-                              )
+                            onDelete={(agent) =>
+                              setRemoving({ agent, unpublish: false })
                             }
-                            onEdit={() => {
+                            onUnpublish={(agent) =>
+                              setRemoving({ agent, unpublish: true })
+                            }
+                            onTrial={(agent) =>
+                              void action(async () => {
+                                const conversation = await startTrial(agent);
+                                setTrial({
+                                  agentId: agent.id,
+                                  conversationId: conversation.id,
+                                });
+                              })
+                            }
+                            onStart={() =>
+                              void action(async () => {
+                                const published = market.data?.find(
+                                  (item) => item.id === agent.id,
+                                );
+                                if (!published)
+                                  throw new Error(
+                                    "无法读取已发布的智能体，请刷新列表后重试。",
+                                  );
+                                onStart(published);
+                              })
+                            }
+                            onEdit={(agent) => {
                               setNotice("");
                               setEditing(agent);
                             }}
-                            onPublish={() => setPublishing(agent)}
+                            onPublish={(agent) =>
+                              void action(async () => {
+                                setNotice("");
+                                setPublishing(
+                                  await platformRequest<AgentDetail>(
+                                    `/agents/${agent.id}`,
+                                  ),
+                                );
+                              })
+                            }
                             onComments={() => setComments(agent)}
                           />
                         ))}
@@ -301,56 +324,18 @@ export function Library({
             {comments && <AgentComments agentId={comments.id} />}
           </DialogContent>
         </Dialog>
-        <Dialog
-          open={!!publishing}
-          onOpenChange={(value) => {
-            if (!value && !busy) setPublishing(null);
-          }}
-        >
-          <DialogContent className="max-h-[85dvh] overflow-y-auto">
-            <DialogHeader>
-              <DialogTitle>
-                确认发布 {publishing?.name} · {publishing?.id.slice(0, 8)}
-              </DialogTitle>
-              <DialogDescription>
-                先试运行，确认结果符合预期后再发布。其他用户将能使用这个版本；之后编辑草稿不会改变已发布的内容。
-              </DialogDescription>
-            </DialogHeader>
-            <p className="whitespace-pre-wrap break-words text-sm">
-              {publishing?.draft.instructions}
-            </p>
-            {!!publishing?.draft.mcps?.length && (
-              <Alert>
-                <AlertDescription>
-                  已绑定 {publishing.draft.mcps.length} 个
-                  MCP。发布后，所有使用者将共用这些连接，并使用连接账户的权限。
-                </AlertDescription>
-              </Alert>
-            )}
-            {error && (
-              <Alert variant="destructive">
-                <AlertDescription>{error}</AlertDescription>
-              </Alert>
-            )}
-            <Button
-              disabled={busy}
-              onClick={() => {
-                if (publishing)
-                  void action(async () => {
-                    await platformRequest(
-                      `/agents/${publishing.id}/publish`,
-                      "POST",
-                      { confirm: true },
-                    );
-                    setPublishing(null);
-                    setNotice("已发布。之后开始的新对话将使用这个版本。");
-                  });
-              }}
-            >
-              确认发布
-            </Button>
-          </DialogContent>
-        </Dialog>
+        {publishing && (
+          <PublishAgentDialog
+            agent={publishing}
+            onClose={() => setPublishing(null)}
+            onPublished={() => {
+              setPublishing(null);
+              setNotice(
+                "已发布。新任务使用这个版本，已开始的任务继续使用原版本。",
+              );
+            }}
+          />
+        )}
       </div>
     </section>
   );

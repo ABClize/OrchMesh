@@ -1,6 +1,8 @@
 import { record, type ObservedEvent } from "./model";
+import { isCollaborationTool, toolLabel } from "@/lib/toolLabels";
 import type { TraceSpan } from "@/components/trace-waterfall/TraceWaterfall";
 export type ExecutionSpan = TraceSpan & { events: ObservedEvent[] };
+const unknownResult = { state: "incomplete", label: "结果未知" } as const;
 
 /** Native Turn closure is not synonymous with successful completion. */
 function turnOutcome(
@@ -71,9 +73,8 @@ export function executionSpans(events: ObservedEvent[]): ExecutionSpan[] {
     const timestamp = Number.isFinite(time) ? time : null;
     const kind = event.type.split("/")[0];
     const result = event.type === "tool/result";
-    const callId = result
-      ? record(record(event.data.message).source).callId
-      : event.data.callId;
+    const message = record(event.data.message);
+    const callId = result ? record(message.source).callId : event.data.callId;
     const key = kind === "tool" ? `tool:${String(callId)}` : kind;
     const ending = event.type.endsWith("/end") || result;
     const matched =
@@ -87,7 +88,9 @@ export function executionSpans(events: ObservedEvent[]): ExecutionSpan[] {
       else if (kind === "step") {
         matched.state = "complete";
         matched.label = "已结束";
-      } else {
+      } else if (message.isUnknown === true)
+        Object.assign(matched, unknownResult);
+      else {
         matched.state = toolResultFailed(matched.name, event.data)
           ? "error"
           : "complete";
@@ -123,17 +126,15 @@ export function executionSpans(events: ObservedEvent[]): ExecutionSpan[] {
       kind: starts ? kind : "event",
       start: timestamp,
       end: starts ? null : timestamp,
-      state: starts
-        ? "open"
-        : record(event.data.message).isError === true
-          ? "error"
-          : "complete",
+      state: starts ? "open" : message.isError === true ? "error" : "complete",
       events: [event],
     };
     if (event.type === "assistant/message" && event.data.interrupted === true) {
       span.state = "incomplete";
       span.label = "输出中断";
     }
+    if (result && message.isUnknown === true)
+      Object.assign(span, unknownResult);
     if (event.type === "turn/end") Object.assign(span, turnOutcome(event.data));
     if (kind === "step") span.parentId = turn?.id ?? null;
     spans.push(span);
@@ -161,15 +162,7 @@ export function executionSpans(events: ObservedEvent[]): ExecutionSpan[] {
 
 /** Only platform delegation tool results carry navigable task references. */
 export function spanTaskIds(span: ExecutionSpan): string[] {
-  if (
-    ![
-      "start_agent_task",
-      "wait_for_tasks",
-      "get_task_result",
-      "list_agent_tasks",
-    ].includes(span.name)
-  )
-    return [];
+  if (span.kind !== "tool" || !isCollaborationTool(span.name)) return [];
   const ids = new Set<string>();
   for (const event of span.events) {
     if (event.type !== "tool/result") continue;
@@ -195,9 +188,8 @@ export function spanTaskIds(span: ExecutionSpan): string[] {
 
 /** Explain the collaboration operation without mixing output into status records. */
 export function collaborationOperation(span: ExecutionSpan): string | null {
-  if (span.name === "get_task_result") return "读取任务结果";
-  if (span.name === "list_agent_tasks") return "查看任务状态";
-  if (span.name !== "wait_for_tasks") return null;
+  if (span.kind !== "tool" || !isCollaborationTool(span.name)) return null;
+  if (span.name !== "wait_for_tasks") return toolLabel(span.name);
   const call = span.events.find((event) => event.type === "tool/call");
   try {
     const args =

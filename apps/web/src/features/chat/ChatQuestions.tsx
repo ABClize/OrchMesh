@@ -1,124 +1,36 @@
 import {
-  createContext,
-  useContext,
-  useState,
-  type PropsWithChildren,
-} from "react";
-import {
   useAuiState,
   type ToolCallMessagePartComponent,
 } from "@assistant-ui/react";
 import { MessageCircleQuestion } from "lucide-react";
-import {
-  parseQuestions,
-  QuestionBatch,
-} from "@/features/observation/TaskQuestions";
-import type { Snapshot, toThreadMessages } from "./store";
-import type { QuestionAnswers } from "./QuestionCard";
 import { record } from "@/features/observation/model";
-type Batch = ReturnType<typeof parseQuestions>[number];
-type PendingQuestion = { taskId: string; name: string; batch: Batch };
-const callKey = (taskId: string, callId: string) =>
-  JSON.stringify([taskId, callId]);
-const keyFor = ({ taskId, batch }: PendingQuestion) =>
-  JSON.stringify([taskId, batch.pauseId, batch.callId]);
-const ChatQuestionsContext = createContext<{
-  pending: PendingQuestion[];
-  readOnly: boolean;
-  answered: Set<string>;
-  drafts: Record<string, QuestionAnswers>;
-  updateDraft: (key: string, answers: QuestionAnswers) => void;
-  accept: (key: string) => void;
-} | null>(null);
+import { useChat } from "./store";
+import { toolResult } from "./toolResult";
 
-export function ChatQuestionsProvider({
-  pendingQuestions,
-  readOnly,
-  children,
-}: PropsWithChildren<{
-  pendingQuestions: Snapshot["pending_questions"];
-  readOnly: boolean;
-}>) {
-  const [answered, setAnswered] = useState<Set<string>>(() => new Set());
-  const [drafts, setDrafts] = useState<Record<string, QuestionAnswers>>({});
-  const pending = (pendingQuestions ?? []).flatMap((task): PendingQuestion[] =>
-    parseQuestions(task.questions)
-      .filter((batch) => batch.pauseId)
-      .map((batch) => ({
-        taskId: task.task_id,
-        name: task.name,
-        batch,
-      })),
-  );
-  return (
-    <ChatQuestionsContext.Provider
-      value={{
-        pending,
-        readOnly,
-        answered,
-        drafts,
-        updateDraft: (key, answers) =>
-          setDrafts((previous) => ({ ...previous, [key]: answers })),
-        accept: (key) => {
-          setAnswered((previous) => new Set([...previous, key]));
-        },
-      }}
-    >
-      {children}
-    </ChatQuestionsContext.Provider>
-  );
-}
-
-function PendingQuestionCard({ item }: { item: PendingQuestion }) {
-  const context = useContext(ChatQuestionsContext)!;
-  const key = keyFor(item);
-  return (
-    <QuestionBatch
-      key={key}
-      taskId={item.taskId}
-      name={item.name}
-      batch={item.batch}
-      readOnly={context.readOnly}
-      answers={context.drafts[key] ?? {}}
-      onAnswersChange={(answers) => context.updateDraft(key, answers)}
-      submitted={context.answered.has(key)}
-      onAccepted={() => context.accept(key)}
-    />
-  );
-}
-
-// The server's pending batch authorizes answering; streamed model arguments never do.
+// Transcripts are read-only. Only the server's current pending actions render controls.
 export const ChatQuestionTool: ToolCallMessagePartComponent = (props) => {
-  const context = useContext(ChatQuestionsContext);
   const taskId = useAuiState(
     (state) => state.optional.message?.metadata.custom.orchmeshTaskId,
   );
-  const pending = context?.pending.find(
-    (item) =>
-      !item.batch.review &&
-      item.taskId === taskId &&
-      item.batch.callId === props.toolCallId,
+  const pending = useChat(
+    (state) =>
+      state.status === "running" &&
+      state.pending_actions?.some(
+        (task) =>
+          task.task_id === taskId &&
+          task.actions.some(
+            (action) =>
+              action.kind === "question" && action.call_id === props.toolCallId,
+          ),
+      ),
   );
-  if (pending)
-    return <PendingQuestionCard key={keyFor(pending)} item={pending} />;
-  const questions = parseQuestions([
-    { callId: props.toolCallId, questions: props.args.questions },
-  ]);
-  let result: Record<string, unknown> = {};
-  try {
-    const text =
-      typeof props.result === "string"
-        ? props.result
-        : Array.isArray(props.result)
-          ? props.result
-              .filter((part) => part?.type === "text")
-              .map((part) => part.text)
-              .join("")
-          : "";
-    result = record(JSON.parse(text));
-  } catch {
-    /* Missing or interrupted results are not answered questions. */
-  }
+  if (pending && props.result === undefined) return null;
+  const questions: Record<string, unknown>[] = Array.isArray(
+    props.args.questions,
+  )
+    ? props.args.questions.map(record)
+    : [];
+  const result = toolResult(props.result);
   const answers = Array.isArray(result.answers)
     ? result.answers.map(record)
     : [];
@@ -135,83 +47,45 @@ export const ChatQuestionTool: ToolCallMessagePartComponent = (props) => {
               : "提问已结束"}
       </p>
 
-      {questions
-        .flatMap((batch) => batch.questions)
-        .map((question) => (
-          <p
-            key={question.id}
-            className="mt-2 whitespace-pre-wrap text-muted-foreground"
-          >
-            {question.question}
-            {answers
-              .filter((answer) => answer.id === question.id)
-              .map((answer) => (
-                <span key={question.id} className="mt-1 block text-foreground">
-                  {[
-                    ...(Array.isArray(answer.selected)
-                      ? answer.selected.filter(
-                          (value): value is string => typeof value === "string",
-                        )
-                      : []),
-                    ...(typeof answer.custom === "string" && answer.custom
-                      ? [answer.custom]
-                      : []),
-                  ].join("；")}
-                </span>
-              ))}
-          </p>
-        ))}
+      {questions.map(
+        (question, index) =>
+          typeof question.question === "string" && (
+            <p
+              key={index}
+              className="mt-2 whitespace-pre-wrap text-muted-foreground"
+            >
+              {question.question}
+              {answers
+                .filter((answer) => answer.id === question.id)
+                .map((answer, i) => (
+                  <span key={i} className="mt-1 block text-foreground">
+                    {[
+                      ...(Array.isArray(answer.selected)
+                        ? answer.selected.filter(
+                            (value): value is string =>
+                              typeof value === "string",
+                          )
+                        : []),
+                      ...(typeof answer.custom === "string" && answer.custom
+                        ? [answer.custom]
+                        : []),
+                    ].join("；")}
+                  </span>
+                ))}
+            </p>
+          ),
+      )}
     </div>
   );
 };
 
-// Child calls and batches not yet present in the message stream remain answerable here.
-export function PendingChatQuestions({
-  messages,
-}: {
-  messages: ReturnType<typeof toThreadMessages>;
-}) {
-  const context = useContext(ChatQuestionsContext);
-  if (!context) return null;
-  const rendered = new Set(
-    messages.flatMap((message) =>
-      message.role === "assistant" &&
-      typeof message.content !== "string" &&
-      typeof message.metadata?.custom?.orchmeshTaskId === "string"
-        ? message.content.flatMap((part) =>
-            part.type === "tool-call" &&
-            part.toolName === "ask_user_question" &&
-            typeof part.toolCallId === "string"
-              ? [
-                  callKey(
-                    String(message.metadata?.custom?.orchmeshTaskId),
-                    part.toolCallId,
-                  ),
-                ]
-              : [],
-          )
-        : [],
-    ),
-  );
-  return (
-    <div className="flex flex-col gap-3 empty:hidden">
-      {context.pending
-        .filter(
-          (item) =>
-            item.batch.review ||
-            !rendered.has(callKey(item.taskId, item.batch.callId)),
-        )
-        .map((item) => (
-          <PendingQuestionCard key={keyFor(item)} item={item} />
-        ))}
-    </div>
-  );
-}
-
 export function ChatRunIndicator() {
-  const context = useContext(ChatQuestionsContext);
-  if (context?.pending.some((item) => !context.answered.has(keyFor(item))))
-    return null;
+  const pending = useChat(
+    (state) =>
+      state.stopping ||
+      state.pending_actions?.some((group) => group.actions.length),
+  );
+  if (pending) return null;
   return (
     <span
       data-slot="aui_assistant-message-indicator"

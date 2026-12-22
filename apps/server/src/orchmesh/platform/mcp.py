@@ -13,12 +13,23 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..storage import McpServer, User
+from .mcp_grants import connection_grant, owned_servers
+
+ConnectionId = Annotated[str, Field(min_length=1, max_length=64)]
 
 
-class McpBinding(BaseModel):
-    id: str = Field(min_length=1, max_length=64)
+class McpBinding(BaseModel, extra="forbid", strict=True):
+    id: ConnectionId
+
+
+class FrozenMcpBinding(BaseModel, extra="forbid", strict=True, frozen=True):
+    id: ConnectionId
+    name: str
+    revision: str
+    catalog_revision: str
 
 
 class McpWrite(BaseModel):
@@ -95,12 +106,7 @@ def _public_probe(probe: dict) -> dict:
 async def read_server(session, settings, item):
     config = decrypt(settings, item)
     probe = item.last_probe
-    if (
-        config["toolLoading"] == "on-demand"
-        and probe
-        and probe["ok"]
-        and not probe.get("catalog_revision")
-    ):
+    if probe and probe["ok"] and not probe.get("catalog_revision"):
         # A summary-only probe cannot supply tools to a new task.
         probe = None
     return {
@@ -121,10 +127,8 @@ async def probe_connection(settings, config):
 
     try:
         tools = await list_tools(config, settings)
-        if config["toolLoading"] == "on-demand":
-            tools.sort(key=lambda t: t["name"])
-            return {"tools": tools, "catalog_revision": identity(tools)}
-        return {"tools": _public_tools(tools)}
+        tools.sort(key=lambda t: t["name"])
+        return {"tools": tools, "catalog_revision": identity(tools)}
     except Exception:
         raise ValueError("MCP 连接失败，请检查地址和鉴权设置") from None
 
@@ -139,32 +143,54 @@ async def agent_mcp_choices(session, owner):
             "id": item.id,
             "name": item.name,
             "orchmesh_enabled": item.enabled,
-            "tools": _public_tools((item.last_probe or {}).get("tools", [])),
+            "tools": _public_tools(item.last_probe["tools"])
+            if item.last_probe and item.last_probe.get("catalog_revision")
+            else [],
         }
         for item in rows
     ]
 
 
-async def bound_servers(session, owner, bindings):
+async def freeze_agent_mcps(
+    session: AsyncSession, owner: uuid.UUID, bindings: list[dict], *, lock: bool = False
+) -> list[dict]:
+    """Bind reviewed tools and connection revisions. Never copy credentials."""
     identifiers = [binding["id"] for binding in bindings]
     if len(identifiers) != len(set(identifiers)):
         raise HTTPException(422, "不能重复绑定同一个 MCP 连接。")
+    servers = await owned_servers(session, owner, identifiers, lock=lock)
     result = []
     for identifier in identifiers:
-        item = await session.get(McpServer, identifier, populate_existing=True)
-        if not item or item.owner_id != owner:
+        item = servers.get(identifier)
+        if not item:
             raise HTTPException(
                 422, "智能体绑定的 MCP 不存在或已删除，请由作者检查并重新选择。"
             )
-        result.append(item)
+        probe = item.last_probe or {}
+        if not (
+            probe.get("ok") and probe.get("tools") and probe.get("catalog_revision")
+        ):
+            raise HTTPException(
+                422, "请先检测 MCP 连接并确认有可用工具，再绑定智能体。"
+            )
+        result.append(connection_grant(item))
     return result
 
 
-async def freeze_agent_mcps(session, owner, bindings):
-    return [
-        {"id": item.id, "name": item.name}
-        for item in await bound_servers(session, owner, bindings)
-    ]
+async def bound_servers(
+    session: AsyncSession, owner: uuid.UUID, bindings: list[dict]
+) -> list[McpServer]:
+    """Task admission must not silently follow a changed connection or catalog."""
+    servers = await owned_servers(
+        session, owner, [b["id"] for b in bindings], lock=True
+    )
+    if len(servers) != len(bindings) or any(
+        not binding.get("catalog_revision")
+        or connection_grant(servers[binding["id"]]) != binding
+        for binding in bindings
+    ):
+        raise HTTPException(409, "MCP 连接或工具目录已改变，请作者重新试运行并发布。")
+    return [servers[b["id"]] for b in bindings]
 
 
 def router(settings, auth, db):

@@ -100,21 +100,21 @@ def resolve_provider(client, profile: ModelProfile, reasoning: str = "default"):
 
     provider = OpenAIProvider(**route)
     if profile.api == "openai-completions" and is_deepseek(profile):
-        from pydantic_ai.profiles.openai import OpenAIModelProfile
+        from pydantic_ai.profiles import merge_profile
+        from pydantic_ai.providers.deepseek import DeepSeekProvider
 
+        compat = merge_profile(
+            DeepSeekProvider.model_profile(profile.id), {"supports_thinking": True}
+        )
         if reasoning != "default":
             enabled = bool(effort)
+            # PA uses the profile for tool forcing, not the raw extra_body switch.
+            compat["thinking_enabled_by_default"] = enabled
             options["extra_body"] = {
                 "thinking": {"type": "enabled" if enabled else "disabled"}
             }
             if effort:
                 options["openai_reasoning_effort"] = effort
-        compat = OpenAIModelProfile(
-            supports_thinking=True,
-            openai_chat_thinking_field="reasoning_content",
-            openai_chat_send_back_thinking_parts="field",
-            openai_chat_thinking_requires_field_on_tool_calls=True,
-        )
         return OpenAIChatModel(
             profile.id, provider=provider, profile=compat, settings=options
         )

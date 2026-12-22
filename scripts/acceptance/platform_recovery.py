@@ -39,7 +39,7 @@ class Scenario:
                     "start_agent_task",
                     agent_id=self.agent,
                     task="CHILD_VERIFY",
-                    work_key="durable-child",
+                    delivery="report",
                 )
             child = json.loads(seen["delegate"])["task_id"]
             if "wait" not in seen:
@@ -75,24 +75,25 @@ def scenario(data, model, container, secret):
     admin = secrets.token_urlsafe(20)
     dsn, db = connect(container, secret)
     with db, api(data, model, admin, dsn) as app:
-        agent = app(
+        draft = app(
             "agents",
             name="Recovery",
             description="Acceptance only",
             instructions="Check a receipt.",
             tools=[],
-        )["id"]
+        )
+        agent = draft["id"]
         model.scenario.agent = agent
-        cid, trial = app.start("TRIAL_READY", "trial", agent_id="draft:" + agent)
+        cid, trial = app.start_trial(draft, "TRIAL_READY")
         assert app.wait(cid, trial)["result"] == "READY"
-        app(f"agents/{agent}/publish", confirm=True)
+        app.publish(agent, trial)
         cid, root = app.start("ROOT_VERIFY", "recovery-root")
         app.wait(cid, root, "waiting")
         rows = app.tasks(cid)
         assert len(rows) == 2
         child = rows[1]["id"]
         item = app.wait(cid, child, "waiting")
-        assert item["questions"][0]["callId"] == "question"
+        assert item["actions"][0]["call_id"] == "question"
         before = identities(db, root)
         assert before[0]["session_key"] != before[1]["session_key"]
         assert all(r["status"] == "PENDING" for r in before)
@@ -124,16 +125,19 @@ def scenario(data, model, container, secret):
                 assert {**old, "recovery_attempts": stage + 1} == new
                 assert all(c in checkpoints(db, new["id"]) for c in saved[new["id"]])
             assert app.start("ROOT_VERIFY", "recovery-root", cid)[1] == root
-            question = app.wait(cid, child, "waiting")["questions"][0]
-            assert question == item["questions"][0]
+            question = app.wait(cid, child, "waiting")["actions"][0]
+            assert question == item["actions"][0]
             if stage == 1:
                 continue
             for _ in range(2):
                 app(
                     f"tasks/{child}/answers",
-                    pause_id=question["pauseId"],
+                    pause_id=question["pause_id"],
                     call_id="question",
-                    answer={"answers": [{"id": "choice", "custom": "CONFIRM_847"}]},
+                    answer={
+                        "kind": "question",
+                        "answers": [{"id": "choice", "custom": "CONFIRM_847"}],
+                    },
                 )
             assert app.wait(cid, child)["result"] == "CHILD_RESULT_847"
             assert app.wait(cid, root)["result"] == "ROOT_RESULT_847"

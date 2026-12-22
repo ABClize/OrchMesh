@@ -159,7 +159,9 @@ class Sandboxes:
                 skills = [(rev.definition["name"], rev.files) for rev in revisions]
             grants = task.inputs.execution_spec["grants"] if first else []
             fixed = {g["id"]: g for g in grants}
-            sources = collected_outputs(task.owner_id, task.conversation_id, [task.id])
+            sources = await collected_outputs(
+                session, task.owner_id, task.conversation_id, [task.id]
+            )
             rows = await session.scalars(
                 select(Artifact).where(
                     Artifact.owner_id == task.owner_id,

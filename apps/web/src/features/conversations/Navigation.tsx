@@ -115,11 +115,23 @@ export function Navigation({
                   onClick={() => onSelect(row)}
                 >
                   {row.pinned && <Pin />}
+                  {row.trial_revision != null && (
+                    <span className="text-xs text-muted-foreground">
+                      试运行
+                    </span>
+                  )}
                   <span className="truncate">{row.title}</span>
                 </Button>
               </TooltipTrigger>
               <TooltipContent side="right" className="max-w-80 break-words">
                 {row.title}
+                {row.agent_version && (
+                  <>
+                    {" "}
+                    · {row.trial_revision != null ? "试运行" : "版本"}{" "}
+                    {row.agent_version.slice(0, 8)}
+                  </>
+                )}
               </TooltipContent>
             </Tooltip>
             <DropdownMenu>

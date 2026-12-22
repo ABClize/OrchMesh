@@ -24,11 +24,12 @@ import {
   DropdownMenuGroup,
   DropdownMenuItem,
 } from "@/components/ui/dropdown-menu";
-import type { Agent } from "./catalog";
+import type { Agent, PublishedAgent } from "./catalog";
 import { agentToolNames } from "./agentTools";
 export function AgentCard({
   agent,
-  mine,
+  onTrial,
+  onUnpublish,
   busy,
   onStart,
   onEdit,
@@ -36,15 +37,18 @@ export function AgentCard({
   onComments,
   onDelete,
 }: {
-  agent: Agent;
-  mine: boolean;
+  agent: Agent | PublishedAgent;
   busy: boolean;
-  onStart: (draft: boolean) => void;
-  onEdit: () => void;
-  onPublish: () => void;
+  onStart: () => void;
+  onTrial: (agent: Agent) => void;
+  onEdit: (agent: Agent) => void;
+  onPublish: (agent: Agent) => void;
+  onUnpublish: (agent: Agent) => void;
   onComments: () => void;
-  onDelete: () => void;
+  onDelete: (agent: Agent) => void;
 }) {
+  const mine = "draft" in agent;
+  const tools = mine ? (agent.draft.tools ?? []) : agent.tools;
   const published = !!agent.published_version;
   const changed = mine && published && agent.has_unpublished_changes;
   const invalidDraft = mine && !!agent.draft_error;
@@ -77,18 +81,22 @@ export function AgentCard({
       </CardHeader>
       <CardContent className="mt-auto flex flex-col gap-2">
         <p className="truncate text-xs text-muted-foreground">
-          {(agent.draft.tools ?? [])
-            .map((t) => agentToolNames[t] ?? t)
-            .join(" · ") || "专注对话"}
+          {tools.map((t) => agentToolNames[t] ?? t).join(" · ") || "专注对话"}
         </p>
-        {!!agent.draft.mcps?.length && (
+        {!mine && (
+          <p className="text-xs text-muted-foreground">
+            版本 {agent.published_version.slice(0, 8)}
+            {agent.shareable && " · 允许任务复用"}
+          </p>
+        )}
+        {mine && !!agent.draft.mcps?.length && (
           <p className="text-xs text-muted-foreground">
             已配置 {agent.draft.mcps.length} 个 MCP
           </p>
         )}
         {changed && (
           <p className="text-xs text-muted-foreground">
-            这里显示当前草稿；已发布版本尚未更新。
+            这里显示当前草稿，已发布版本保持不变。
           </p>
         )}
         {invalidDraft && (
@@ -108,7 +116,7 @@ export function AgentCard({
                 variant="outline"
                 size="sm"
                 disabled={busy}
-                onClick={onEdit}
+                onClick={() => onEdit(agent)}
               >
                 <Pencil data-icon="inline-start" />
                 编辑
@@ -118,7 +126,7 @@ export function AgentCard({
                   size="sm"
                   variant={changed || !published ? "secondary" : "outline"}
                   disabled={busy || invalidDraft}
-                  onClick={() => onStart(true)}
+                  onClick={() => onTrial(agent)}
                 >
                   <Play data-icon="inline-start" />
                   试运行草稿
@@ -138,14 +146,19 @@ export function AgentCard({
                     <DropdownMenuGroup>
                       <DropdownMenuItem
                         disabled={invalidDraft || (published && !changed)}
-                        onSelect={onPublish}
+                        onSelect={() => onPublish(agent)}
                       >
                         <Upload data-icon="inline-start" />
                         {published ? "发布新版本" : "发布智能体"}
                       </DropdownMenuItem>
+                      {published && (
+                        <DropdownMenuItem onSelect={() => onUnpublish(agent)}>
+                          下架智能体
+                        </DropdownMenuItem>
+                      )}
                       <DropdownMenuItem
                         variant="destructive"
-                        onSelect={onDelete}
+                        onSelect={() => onDelete(agent)}
                       >
                         删除智能体
                       </DropdownMenuItem>
@@ -159,7 +172,7 @@ export function AgentCard({
                 variant="ghost"
                 size="sm"
                 disabled={busy}
-                onClick={() => onStart(false)}
+                onClick={onStart}
               >
                 开始对话
                 <ArrowUpRight data-icon="inline-end" />
@@ -181,7 +194,7 @@ export function AgentCard({
               size="sm"
               variant="secondary"
               disabled={busy}
-              onClick={() => onStart(false)}
+              onClick={onStart}
             >
               开始对话
               <ArrowUpRight data-icon="inline-end" />

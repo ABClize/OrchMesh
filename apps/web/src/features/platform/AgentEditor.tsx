@@ -1,5 +1,5 @@
 import { requestNavigation, useUnsavedChanges } from "@/lib/unsavedChanges";
-import { agentTools } from "./agentTools";
+import { agentTools, sharingNotice } from "./agentTools";
 import { SkillVersionPreview } from "@/features/skills/SkillVersionPreview";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useEffect, useState } from "react";
@@ -45,7 +45,8 @@ export function AgentEditor({
   onBusyChange?: (busy: boolean) => void;
 }) {
   const skills = useSkills();
-  const [savedDraft, setSavedDraft] = useState(agent.draft);
+  const [baseline, setBaseline] = useState(agent);
+  const savedDraft = baseline.draft;
   const [draft, setDraft] = useState(agent.draft);
   const [tab, setTab] = useState("basic");
   const [preview, setPreview] = useState<{
@@ -68,15 +69,19 @@ export function AgentEditor({
     agent.draft.knowledge_ids ?? [],
   );
   const dirty =
-    JSON.stringify(draft) !== JSON.stringify(savedDraft) ||
+    JSON.stringify({ shareable: false, ...draft }) !==
+      JSON.stringify({ shareable: false, ...savedDraft }) ||
     JSON.stringify(bindings) !== JSON.stringify(savedDraft.skills ?? []) ||
     JSON.stringify(mcpBindings) !== JSON.stringify(savedDraft.mcps ?? []) ||
     JSON.stringify(knowledgeIds) !==
       JSON.stringify(savedDraft.knowledge_ids ?? []);
   // Cached data may refresh after opening. Update an untouched form together
   // with its comparison baseline; keep both intact while the user is editing.
-  if (agent.draft !== savedDraft && !dirty) {
-    setSavedDraft(agent.draft);
+  if (
+    (agent.draft !== savedDraft || agent.revision !== baseline.revision) &&
+    !dirty
+  ) {
+    setBaseline(agent);
     setDraft(agent.draft);
     setBindings(agent.draft.skills ?? []);
     setMcpBindings(agent.draft.mcps ?? []);
@@ -166,12 +171,13 @@ export function AgentEditor({
             void action(async () => {
               await platformRequest(`/agents/${agent.id}`, "PUT", {
                 ...draft,
+                expected_revision: baseline.revision,
                 name: String(data.get("name")),
                 description: String(data.get("description")),
                 instructions: String(data.get("instructions")),
-                tools: ["collaboration", "execution", "web"].filter(
-                  (name) => data.get(name) === "on",
-                ),
+                tools: agentTools
+                  .filter(({ id }) => data.get(id) === "on")
+                  .map(({ id }) => id),
                 skills: bindings,
                 mcps: mcpBindings.map(({ id }) => ({ id })),
                 knowledge_ids: knowledgeIds,
@@ -240,6 +246,29 @@ export function AgentEditor({
                     }
                   />
                 </Field>
+                <Field orientation="horizontal">
+                  <Checkbox
+                    id="agent-shareable"
+                    className="mt-1"
+                    checked={draft.shareable ?? false}
+                    onCheckedChange={(checked) =>
+                      setDraft({ ...draft, shareable: checked === true })
+                    }
+                    disabled={busy || readOnly}
+                    aria-describedby="agent-sharing-notice"
+                  />
+                  <div className="flex flex-col gap-1">
+                    <FieldLabel htmlFor="agent-shareable">
+                      允许其他助手复用本助手的任务
+                    </FieldLabel>
+                    <p
+                      id="agent-sharing-notice"
+                      className="text-sm text-muted-foreground"
+                    >
+                      {sharingNotice}
+                    </p>
+                  </div>
+                </Field>
               </FieldGroup>
             </div>
             <div hidden={tab !== "rules"}>
@@ -267,7 +296,7 @@ export function AgentEditor({
             <div hidden={tab !== "tools"}>
               <FieldGroup>
                 <p className="text-sm text-muted-foreground">
-                  勾选允许使用的工具，智能体会根据任务需要调用。
+                  新建时默认不启用工具。只勾选这个智能体需要的工具。
                 </p>
                 {agentTools.map((tool) => (
                   <Field key={tool.id} orientation="horizontal">
@@ -351,8 +380,7 @@ export function AgentEditor({
                   连接。发布后，所有使用者共用这些连接，并使用连接账户的权限。
                 </p>
                 <p className="text-sm text-muted-foreground">
-                  在侧栏「MCP」中管理连接。此处的绑定与主智能体 OrchMesh
-                  的启用开关互不影响；未绑定时，此智能体不使用 MCP。
+                  仅可添加已检测出可用工具的连接。请在侧栏「MCP」中测试连接。连接配置或工具目录变化后，需重新试运行并发布。
                 </p>
                 {mcps.error && (
                   <p role="alert">
@@ -368,6 +396,7 @@ export function AgentEditor({
                   items={(mcps.data ?? []).map((item) => ({
                     id: item.id,
                     name: item.name,
+                    disabled: !item.tools.length,
                     description:
                       item.tools.map((tool) => tool.name).join(" · ") ||
                       "尚未检测工具",

@@ -65,12 +65,12 @@ async def test_admin_filters_compose_before_pagination(app):
             for name, version, archived in (
                 ("Report draft", None, False),
                 ("Report published", "version", False),
-                ("Report archived", "version", True),
+                ("Report archived", None, True),
             ):
                 session.add(
                     AgentDefinition(
                         owner_id=uid,
-                        name=name,
+                        draft={"name": name},
                         published_version=version,
                         archived=archived,
                     )
@@ -121,6 +121,7 @@ async def test_admin_editor_uses_authors_knowledge_and_does_not_publish(app):
             "knowledge_ids": [],
         }
         agent = (await owner.post("/api/agents", json=definition)).json()
+        definition["expected_revision"] = agent["revision"]
         path = f"/api/agents/{agent['id']}"
         assert (await admin.get(path)).status_code == 404
         assert (await admin.get(path + "/knowledge")).status_code == 404
@@ -159,6 +160,8 @@ async def test_admin_editor_uses_authors_knowledge_and_does_not_publish(app):
         )
         assert response.status_code == 200
         assert response.json()["published_version"] is None
+        assert response.json()["revision"] == agent["revision"] + 1
+        assert (await owner.put(path, json=definition)).status_code == 409
         assert (await owner.get(path)).json()["description"] == "已更新"
         async with app.state.db.sessions() as session:
             assert (

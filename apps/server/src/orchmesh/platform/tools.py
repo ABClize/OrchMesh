@@ -1,7 +1,7 @@
 """Assemble only the permitted functions for a recorded turn. No I/O here."""
 
 from functools import lru_cache
-from typing import Literal
+from typing import Literal, Never
 
 from fastapi import HTTPException
 from pydantic import ValidationError
@@ -17,7 +17,9 @@ from pydantic_ai.toolsets import DynamicToolset, FunctionToolset, WrapperToolset
 from . import (
     author_tools,
     collaboration_tools,
+    outputs,
     personal_tools,
+    recall,
     remote_tools,
     web_tools,
     workspace_tools,
@@ -36,7 +38,8 @@ def functions(group: Group, allowed: BuiltinTools) -> tuple[Tool[RunDeps], ...]:
     tools = FunctionToolset[RunDeps](sequential=True)
     match group:
         case "basic":
-            tools.add_function(personal_tools.search_knowledge)
+            if allowed.knowledge:
+                tools.add_function(personal_tools.search_knowledge)
             if allowed.memory:
                 tools.add_function(personal_tools.remember_preference)
             if allowed.execution or allowed.has_skills:
@@ -75,6 +78,11 @@ class ToolErrors(WrapperToolset[RunDeps]):
 def available(ctx: RunContext[RunDeps]) -> ToolErrors:
     turn = ctx.deps.turn
     basic = FunctionToolset[RunDeps](functions("basic", turn.builtin), id="basic")
+    basic.add_function(
+        outputs.read_tool_result, prepare=outputs.offer_result_reader, sequential=True
+    )
+    if turn.builtin.recall:
+        basic.add_function(recall.search_history, sequential=True)
     for spec in turn.external:
         basic.add_tool(remote_tools.tool(spec))
     return ToolErrors(basic)
@@ -90,9 +98,13 @@ def _deferred(group: Group, description: str, instructions: str):
         if group == "workspace" and not turn.builtin.execution:
             label = "查找已绑定技能的文件和内容。"
             guide = "只能在 /skills/技能名 下使用 glob 和 grep。"
-        elif group == "authoring" and "agent-creator" in turn.creators:
-            guide = creator_guide()
-        elif group == "skill_authoring" and "skill-creator" in turn.creators:
+        elif group == "authoring":
+            if "agent-creator" not in turn.creators:
+                return None
+            guide = creator_guide(turn.creators["agent-creator"])
+        elif group == "skill_authoring":
+            if "skill-creator" not in turn.creators:
+                return None
             guide = "先用 read 阅读 /skills/skill-creator/SKILL.md。" + instructions
 
         return Capability(
@@ -124,8 +136,8 @@ def capabilities() -> list[AbstractCapability[RunDeps]]:
         ),
         _deferred(
             "authoring",
-            "创建或修改智能体，查找可绑定的技能和连接，保存草稿。",
-            "先查已有草稿，按用户要求配置职责、工具和资源。保存后核对草稿编号，发布由用户确认。",
+            "创建和修改助手、试运行和发布确认。含发布范围和任务复用说明。",
+            "",
         ),
         _deferred(
             "skill_authoring",
@@ -136,11 +148,18 @@ def capabilities() -> list[AbstractCapability[RunDeps]]:
         _deferred(
             "collaboration",
             "查找已发布的智能体，委派任务、等待和领取结果。",
-            "用 discover_agents 按需查询助手，先核对已有分工。"
-            "用 start_agent_task 和稳定的 work_key "
-            "安排独立任务。子任务有独立工作区，只转交必要的 input_ids。"
-            "用 wait_for_tasks 等待，"
-            "get_task_result 领取并检查结果。失败、停止或过期也会结束等待。",
+            "用 list_agent_tasks 查分工，合适且 can_reuse 可用 reuse_agent_task 加入。"
+            "用 discover_agents 查助手，start_agent_task 委派。默认独立，"
+            "所有已发布助手均可使用，shareable 仅控制任务复用。"
+            "仅允许复用和分享全部成果时填 share_as。"
+            "按交付要求选 delivery，文件或原文用 original，"
+            "JSON 数据用 structured，分析、总结或撰写用 report。"
+            "结构化时按用户的字段名和规则传 result_schema。例如数量为非负整数，"
+            '{"type":"object","properties":{"quantity":{"type":"integer","minimum":0}}}。'
+            "只转交必要的 input_ids。"
+            "get_task_result 自动等待并领取，可直接传 line、query 或 json_path。"
+            "只需多项进度时用 wait_for_tasks。"
+            "目标行已校验时直接使用，无需打开工作区或再次翻页。",
         ),
         _deferred(
             "workspace",
@@ -157,16 +176,16 @@ def capabilities() -> list[AbstractCapability[RunDeps]]:
 class ArgumentFeedback(AbstractCapability[RunDeps]):
     """DBOS dynamic tools validate typed input inside the execution step."""
 
-    async def on_tool_validate_error(self, ctx, *, call, tool_def, args, error):
+    @staticmethod
+    def _feedback(tool_def, error) -> Never:
         if isinstance(error, ValidationError):
             raise ModelRetry(
                 validation_message(tool_def.parameters_json_schema, error)
             ) from None
         raise error
 
+    async def on_tool_validate_error(self, ctx, *, call, tool_def, args, error):
+        return self._feedback(tool_def, error)
+
     async def on_tool_execute_error(self, ctx, *, call, tool_def, args, error):
-        if isinstance(error, ValidationError):
-            raise ModelRetry(
-                validation_message(tool_def.parameters_json_schema, error)
-            ) from None
-        raise error
+        return self._feedback(tool_def, error)

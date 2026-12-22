@@ -2,18 +2,48 @@
 
 import hashlib
 import json
+from collections.abc import Awaitable, Callable
 
+from pydantic_ai import CallDeferred
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..storage import Operation, Task, TaskInput
+from .mcp_grants import public_name
+from .tool_errors import PlatformToolError
 from .workfiles import workspace_path
+
+UNKNOWN_RECEIPT = "orchmesh.unknown.v1"
+
+
+class OperationConflict(PlatformToolError):
+    def __init__(self):
+        super().__init__("OPERATION_CONFLICT", "Operation identity conflict")
+
+
+def pending_result() -> dict:
+    return {
+        "error": "PENDING_OPERATION",
+        "message": "存在未核实操作，当前请求未执行。",
+    }
+
+
+def unknown_result() -> dict:
+    """The response to the original call stays fixed after acknowledgment."""
+    return {
+        "kind": UNKNOWN_RECEIPT,
+        "unknown": True,
+        "message": "操作结果无法核实。用户已知悉，不得重发。",
+    }
 
 
 async def outstanding(session: AsyncSession, tid: str):
+    """Only an unresolved review occupies the single dispatch slot."""
     return await session.scalar(
         select(Operation.tool).where(
-            Operation.task_id == tid, Operation.receipt.is_(None)
+            Operation.task_id == tid,
+            Operation.receipt.is_(None),
+            Operation.acknowledged_at.is_(None),
         )
     )
 
@@ -44,27 +74,62 @@ def effect_ref(tool: str, args: dict) -> str:
     return identity(args)
 
 
-def check_receipt(existing: Operation, tool: str, args: dict) -> dict | None:
-    if existing.tool != tool or existing.input_ref != effect_ref(tool, args):
-        raise ValueError("Operation identity conflict")
-    return existing.receipt
+def _operation(task: Task, key: str, name: str, args: dict) -> Operation:
+    return Operation(
+        task_id=task.id,
+        operation_id=key,
+        tool=name,
+        request_ref=identity(args),
+        effect_ref=effect_ref(name, args),
+        writer_epoch=task.writer_epoch,
+    )
 
 
 def local_receipt(
     task: Task, key: str, name: str, args: dict, result: dict
 ) -> Operation:
-    return Operation(
-        task_id=task.id,
-        operation_id=key,
-        tool=name,
-        input_ref=effect_ref(name, args),
-        writer_epoch=task.writer_epoch,
-        receipt={"result": result},
+    operation = _operation(task, key, name, args)
+    operation.receipt = {"result": result}
+    return operation
+
+
+async def apply_local(
+    session: AsyncSession,
+    task: Task,
+    key: str,
+    name: str,
+    args: dict,
+    write: Callable[[AsyncSession, Task, dict], Awaitable[dict]],
+) -> dict:
+    """Run only inside the caller's authorization and task-lock transaction."""
+    if saved := await before_write(session, task.id, key, name, args):
+        return saved["result"]
+    op = _operation(task, key, name, args)
+    result = await write(session, task, args)
+    op.receipt = {"result": result}
+    session.add(op)
+    return result
+
+
+def check_receipt(existing: Operation, tool: str, args: dict) -> dict | None:
+    """Return the tool's replay value, even when newer evidence exists."""
+    if existing.tool != tool or existing.request_ref != identity(args):
+        raise OperationConflict()
+    if existing.acknowledged_at is not None:
+        return {"result": unknown_result()}
+    return existing.receipt
+
+
+def _incomplete_result():
+    return (
+        Operation.receipt["result"]["error"]
+        .as_string()
+        .in_(("MCP_RESULT_SIZE", "MCP_RESULT_ENCODING", "MCP_RESULT_REVOKED"))
     )
 
 
 def unconfirmed_tasks(actor: Task):
-    """Find missing receipts, including those acknowledged as permanently unknown."""
+    """Delegation and retry targets are scoped to the current tree."""
     return (
         select(Operation.task_id)
         .join(Task, Operation.task_id == Task.id)
@@ -72,112 +137,167 @@ def unconfirmed_tasks(actor: Task):
             Task.owner_id == actor.owner_id,
             Task.root_id == actor.root_id,
             Task.conversation_id == actor.conversation_id,
+            Operation.receipt.is_(None),
+        )
+    )
+
+
+async def remote_conflict(session, actor, remote, name, args):
+    """A new Task or a renamed connection cannot clear an unknown write."""
+    (server_id,) = (
+        m["id"]
+        for m in actor.inputs.execution_spec["mcps"]
+        if public_name(m["name"], remote) == name
+    )
+    matches = await session.execute(
+        select(Operation.tool, TaskInput.execution_spec["mcps"])
+        .select_from(Operation)
+        .join(Task, Operation.task_id == Task.id)
+        .join(TaskInput, TaskInput.task_id == Task.id)
+        .where(
+            Task.owner_id == actor.owner_id,
+            Task.conversation_id == actor.conversation_id,
+            Task.id != actor.id,
+            Operation.effect_ref == effect_ref(name, args),
             or_(
                 Operation.receipt.is_(None),
-                Operation.receipt["acknowledged"].as_boolean().is_(True),
+                Operation.acknowledged_at.is_not(None),
+                (Task.root_id == actor.root_id) & _incomplete_result(),
             ),
         )
     )
-
-
-async def remote_conflict(session, actor, connection, name, args):
-    """Compare grants by connection identity, never by a user-chosen display name."""
-    server_id = next(
-        m["id"] for m in actor.inputs.execution_spec["mcps"] if m["name"] == connection
-    )
-    matches = unconfirmed_tasks(actor).where(
-        Operation.task_id != actor.id,
-        Operation.tool == name,
-        Operation.input_ref == effect_ref(name, args),
-    )
-    bindings = await session.scalars(
-        select(TaskInput.execution_spec["mcps"]).where(TaskInput.task_id.in_(matches))
-    )
     return any(
-        m["id"] == server_id and m["name"] == connection
-        for group in bindings
-        for m in group or []
+        grant["id"] == server_id and public_name(grant["name"], remote) == tool
+        for tool, grants in matches
+        for grant in grants or []
     )
 
 
-async def acknowledged(session, task_id: str, name: str, args: dict):
-    """A fresh model call ID cannot bypass an acknowledged unknown outcome."""
-
-    receipts = await session.scalars(
-        select(Operation.receipt).where(
+async def before_write(session, task_id: str, key: str, name: str, args: dict):
+    """Reuse a receipt or block conflicting writes before dispatch."""
+    if existing := await session.get(Operation, (task_id, key)):
+        saved = check_receipt(existing, name, args)
+        if saved is None:
+            raise CallDeferred(metadata={"operation_id": key})
+        return saved
+    if await outstanding(session, task_id):
+        return {"result": pending_result()}
+    # A fresh call ID is not permission to resend after review or truncation.
+    previous = await session.scalar(
+        select(Operation)
+        .where(
             Operation.task_id == task_id,
             Operation.tool == name,
-            Operation.input_ref == effect_ref(name, args),
+            Operation.effect_ref == effect_ref(name, args),
+            or_(Operation.acknowledged_at.is_not(None), _incomplete_result()),
         )
+        .limit(1)
     )
-    return next((r for r in receipts if r and r.get("acknowledged")), None)
+    if previous is None:
+        return None
+    # Similarity can veto a dispatch, never authorize another operation's receipt.
+    if previous.acknowledged_at:
+        return {
+            "result": {
+                "error": "UNCONFIRMED_OPERATION",
+                "operation_id": previous.operation_id,
+                "message": "本次未执行。请核对先前已知悉的操作，不得重发。",
+            }
+        }
+    return {
+        "result": {
+            "error": "DUPLICATE_OPERATION",
+            "operation_id": previous.operation_id,
+            "message": "原操作已收到回执，正文不完整。本次未执行，不得重发。",
+        }
+    }
 
 
-async def intent(
+async def begin_effect(
     session,
     task: Task,
     key: str,
     name: str,
     args: dict,
     *,
-    connection: str | None = None,
+    remote: str | None = None,
+    lookup_tool: str | None = None,
 ):
     """Return a recorded result, or reserve the only outstanding write for dispatch."""
-    from pydantic_ai import CallDeferred
-
-    if existing := await session.get(Operation, (task.id, key)):
-        saved = check_receipt(existing, name, args)
-        if saved is not None:
-            return saved
-        raise CallDeferred(metadata={"operation_id": key})
-    pending = await session.scalar(
-        select(Operation).where(
-            Operation.task_id == task.id, Operation.receipt.is_(None)
-        )
-    )
-    if pending:
-        return {
-            "result": {
-                "error": "PENDING_OPERATION",
-                "message": "存在未核实操作，当前请求未执行。",
-            }
-        }
-    if receipt := await acknowledged(session, task.id, name, args):
-        return receipt
-    if connection and await remote_conflict(session, task, connection, name, args):
+    if saved := await before_write(session, task.id, key, name, args):
+        return saved
+    if remote is not None and await remote_conflict(session, task, remote, name, args):
         return {
             "result": {
                 "error": "UNCONFIRMED_OPERATION",
-                "message": "相同操作尚无确定回执。本次未执行，请核实，不得重发。",
+                "message": "相同操作尚无完整回执。本次未执行，请核实，不得重发。",
             }
         }
-    session.add(
-        Operation(
-            task_id=task.id,
-            operation_id=key,
-            tool=name,
-            writer_epoch=task.writer_epoch,
-            input_ref=effect_ref(name, args),
-        )
-    )
+    operation = _operation(task, key, name, args)
+    operation.lookup_tool = lookup_tool
+    session.add(operation)
     return None
 
 
-async def record(service, token, key: str, name: str, args: dict, result):
+async def record_evidence(
+    service,
+    token,
+    key: str,
+    name: str,
+    args: dict,
+    result,
+    *,
+    mcp_wrapped: bool = False,
+    verify: Callable[[AsyncSession, Task], Awaitable[dict]] | None = None,
+    via_lookup: bool = False,
+):
     """A late receipt may close its review. It cannot resurrect a revoked writer."""
 
     from ..storage import PendingAction
-    from .coordination import locked_task
+    from .coordination import authorized, locked_task
     from .pauses import clock, resolve
 
     async with service.db.sessions.begin() as session:
-        task = await locked_task(session, token.task_id, token.owner)
+        task = (
+            await authorized(session, token)
+            if via_lookup
+            else await locked_task(session, token.task_id, token.owner)
+        )
         op = await session.get(Operation, (task.id, key))
         if not op or op.writer_epoch != token.epoch:
             raise ValueError("Operation ownership mismatch")
-        if existing := check_receipt(op, name, args):
-            return existing["result"]
-        op.receipt = {"result": result}
+        saved = check_receipt(op, name, args)
+        if verify:
+            try:
+                await verify(session, task)
+            except PlatformToolError:
+                # A direct response can outlive its grant. Retain only the
+                # fact of arrival, never the payload or an older cached value.
+                result = {
+                    "error": "MCP_RESULT_REVOKED",
+                    "operation_id": key,
+                    "message": "已收到答复，授权已失效，无法提供正文。不得重发。",
+                }
+                if op.receipt is not None:
+                    return result
+                mcp_wrapped = False
+        if op.receipt is not None:
+            assert saved is not None
+            return saved["result"]
+        op.receipt = {
+            "result": result,
+            **({"via_lookup": True} if via_lookup else {}),
+            **({"mcp_wrapped": True} if mcp_wrapped else {}),
+        }
+        if (
+            name.startswith("mcp__")
+            and task.inputs.request_body.get("delivery") == "structured"
+        ):
+            # JSONB can expand 1e20 to an integer. Do not certify a changed type.
+            op.receipt["result_digest"] = identity(result)
+        if saved is not None:
+            # The user already closed this review. Only the evidence can change.
+            return saved["result"]
         if task.status == "waiting" and task.pause_id:
             pending = await session.scalars(
                 select(PendingAction).where(

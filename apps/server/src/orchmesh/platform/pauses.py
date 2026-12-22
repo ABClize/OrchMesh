@@ -7,11 +7,9 @@ to inspect this table. It never carries an answer or authorizes a new turn.
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from graphlib import CycleError, TopologicalSorter
 from typing import Literal
 
 from fastapi import HTTPException
-from pydantic import BaseModel, ConfigDict, Field
 from pydantic_ai import DeferredToolRequests
 from pydantic_ai_harness.ask_user import (
     AskUserAnswer,
@@ -24,21 +22,30 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..storage import Operation, PendingAction, Task, now_utc, utc
-from .coordination import Claim, locked_task, same_tree, status
+from .coordination import Claim, ancestors, locked_task, same_tree, status
 from .dispatch import Dispatch
+from .interactions import Acknowledgement, Answers, Approval
+from .operations import unknown_result
 
 
 @dataclass(frozen=True)
 class Action:
     call_id: str
-    kind: Literal["wait", "question", "review", "join"]
+    kind: Literal["wait", "question", "review", "join", "approval"]
     payload: dict
 
 
 def deferred_actions(output: DeferredToolRequests) -> list[Action]:
-    if output.approvals:
-        raise ValueError("Unexpected approval request")
     pending = []
+    for call in output.approvals:
+        proposal = output.metadata.get(call.tool_call_id, {}).get("proposal")
+        if (
+            not isinstance(proposal, dict)
+            or not call.tool_name.startswith("mcp__")
+            or proposal.get("tool") != call.tool_name
+        ):
+            raise ValueError("Missing verified approval proposal")
+        pending.append(Action(call.tool_call_id, "approval", proposal))
     for call in output.calls:
         key = call.tool_call_id
         meta = output.metadata.get(key, {})
@@ -51,10 +58,19 @@ def deferred_actions(output: DeferredToolRequests) -> list[Action]:
                     {"questions": [q.model_dump(mode="json") for q in req.questions]},
                 )
             )
-        elif call.tool_name == "wait_for_tasks":
+        elif call.tool_name in ("wait_for_tasks", "get_task_result"):
             wait = meta.get("wait")
             if not isinstance(wait, dict):
                 raise ValueError("Missing validated wait targets")
+            if call.tool_name == "get_task_result":
+                if (
+                    not isinstance(wait.get("collect"), dict)
+                    or len(wait.get("task_ids", ())) != 1
+                    or wait.get("mode") != "all"
+                ):
+                    raise ValueError("Missing validated collection")
+            elif "collect" in wait:
+                raise ValueError("Unexpected collection")
             pending.append(Action(key, "wait", wait))
         elif meta.get("operation_id"):
             pending.append(
@@ -82,37 +98,59 @@ def resolve(row: PendingAction, at: datetime, **value) -> None:
     row.resolved_at = at
 
 
+def _satisfied(mode: str | None, targets: list[str], done: set[str]) -> bool:
+    return (any if mode == "any" else all)(target in done for target in targets)
+
+
 def try_wait(row: PendingAction, tree: dict[str, Task], at: datetime) -> bool:
     ids = row.depends_on
     if not ids or any(tid not in tree for tid in ids):
         resolve(row, at, result={"error": "请指定本次协作中的任务。"})
         return True
-    targets = [tree[k] for k in ids]
-    done = any if row.wait_mode == "any" else all
-    if not done(t.outcome is not None for t in targets):
+    if row.task_id in ids or ancestors(tree[row.task_id], tree).intersection(ids):
+        resolve(row, at, result={"error": "不能等待自己或上级任务，以免循环等待。"})
+        return True
+    done = {tid for tid in ids if tree[tid].outcome}
+    if not _satisfied(row.wait_mode, ids, done):
         return False
-    resolve(row, at, result={"tasks": [status(t) for t in targets]})
+    resolve(row, at, result={"tasks": [status(tree[tid]) for tid in ids]})
     return True
 
 
-async def wait_graph(session, tree: dict[str, Task]) -> dict[str, set[str]]:
-    graph = {key: set() for key in tree}
+async def _can_finish_before(
+    session: AsyncSession, tree: dict[str, Task], caller: str
+) -> set[str]:
+    """Find possible exits while the caller is blocked. Only try_wait wakes tasks."""
+    # Parents must finish every child, even before their explicit join.
+    waits: dict[str, list[tuple[str | None, list[str]]]] = {tid: [] for tid in tree}
     for t in tree.values():
-        if t.parent_id in graph and not t.outcome:
-            graph[t.parent_id].add(t.id)
+        if t.parent_id in tree and not t.outcome:
+            waits[t.parent_id].append(("all", [t.id]))
     rows = await session.scalars(
         select(PendingAction).where(
             PendingAction.task_id.in_(tree),
             PendingAction.resolved_at.is_(None),
-            PendingAction.kind.in_(("wait", "join")),
+            PendingAction.kind == "wait",
         )
     )
     for row in rows:
-        if row.pause_id == tree[row.task_id].pause_id:
-            graph[row.task_id].update(
-                k for k in row.depends_on or [] if k in tree and not tree[k].outcome
-            )
-    return graph
+        task = tree[row.task_id]
+        if task.status == "waiting" and row.pause_id == task.pause_id:
+            waits[task.id].append((row.wait_mode, row.depends_on or []))
+
+    # All pending calls must resolve, but each any-group only needs one exit.
+    possible = {tid for tid, task in tree.items() if task.outcome}
+    while True:
+        more = {
+            tid
+            for tid, groups in waits.items()
+            if tid != caller
+            and tid not in possible
+            and all(_satisfied(mode, ids, possible) for mode, ids in groups)
+        }
+        if not more:
+            return possible
+        possible.update(more)
 
 
 async def pause(
@@ -121,16 +159,18 @@ async def pause(
     actions: list[Action],
     *,
     question_timeout: int = 86400,
+    approval_timeout: int = 900,
 ) -> str:
     if not actions or len({a.call_id for a in actions}) != len(actions):
         raise ValueError("Expected a non-empty set of distinct deferred calls")
     task = await locked_task(session, token.task_id)
     token.verify(task)
     tree = {t.id: t for t in await session.scalars(same_tree(task))}
-    graph = await wait_graph(session, tree)
+    possible = None
     at = await clock(session)
     pid = str(uuid.uuid4())
     task.pause_id = pid
+    proposals: set[str] = set()
     for action in actions:
         data = action.payload
         pending = PendingAction(
@@ -142,26 +182,30 @@ async def pause(
         )
         if action.kind == "question":
             pending.deadline = at + timedelta(seconds=question_timeout)
+        elif action.kind == "approval":
+            pending.deadline = at + timedelta(seconds=approval_timeout)
+            fingerprint = data["fingerprint"]
+            if fingerprint in proposals:
+                resolve(pending, at, closed="duplicate")
+            proposals.add(fingerprint)
         elif action.kind == "review":
             operation = await session.get(Operation, (task.id, data["operation_id"]))
             if not operation:
                 raise ValueError("Missing operation")
-            if operation.receipt is not None:
+            if operation.acknowledged_at is not None:
+                resolve(pending, at, result=unknown_result())
+            elif operation.receipt is not None:
                 resolve(pending, at, result=operation.receipt["result"])
         else:
-            pending.depends_on = list(dict.fromkeys(data["task_ids"]))
+            ids = list(dict.fromkeys(data["task_ids"]))
+            pending.depends_on = ids
             pending.wait_mode = data["mode"]
             if not try_wait(pending, tree, at):
-                before = graph[task.id]
-                graph[task.id] = before.union(
-                    k for k in (pending.depends_on or []) if not tree[k].outcome
-                )
-                try:
-                    TopologicalSorter(graph).prepare()
-                except CycleError:
-                    graph[task.id] = before
+                if possible is None:
+                    possible = await _can_finish_before(session, tree, task.id)
+                if not _satisfied(pending.wait_mode, ids, possible):
                     if action.kind == "join":
-                        raise ValueError("Invalid creation tree") from None
+                        raise ValueError("Invalid creation tree")
                     resolve(
                         pending, at, result={"error": "这会造成循环等待，请调整分工。"}
                     )
@@ -198,21 +242,8 @@ async def notify_waiters(
     await dispatch.wake(session, recipients, f"ended/{task.id}")
 
 
-class Choice(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    id: str
-    selected: list[str] = Field(default_factory=list, max_length=32)
-    custom: str | None = Field(default=None, max_length=16000)
-
-
-class Answers(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    answers: list[Choice] = Field(min_length=1, max_length=32)
-
-
-def validate_answer(row: PendingAction, body: dict) -> dict:
+def question_result(row: PendingAction, answers: Answers):
     try:
-        answers = Answers.model_validate(body)
         request = AskUserRequest(
             id=row.call_id,
             questions=tuple(
@@ -227,48 +258,45 @@ def validate_answer(row: PendingAction, body: dict) -> dict:
                 for a in answers.answers
             )
         )
-        return {
-            "answer": answers.model_dump(),
-            "result": ask_user_result(request, response),
-        }
+        return ask_user_result(request, response)
     except ValueError:
-        raise HTTPException(422, "请按题目要求完整作答。") from None
+        raise HTTPException(422, "请按原问题完整作答。") from None
 
 
 async def answer_action(
-    service, owner: uuid.UUID, tid: str, pid: str, call_id: str, body: dict
+    service,
+    owner: uuid.UUID,
+    tid: str,
+    pid: str,
+    call_id: str,
+    body: Answers | Approval | Acknowledgement,
 ) -> None:
     async with service.db.sessions.begin() as session:
         task = await locked_task(session, tid, owner)
         row = await session.get(PendingAction, (tid, pid, call_id))
-        if not row or row.kind not in ("question", "review"):
+        if not row or row.kind not in ("question", "approval", "review"):
             raise HTTPException(409, "当前没有这项待办。")
-        if row.kind == "question":
-            value = validate_answer(row, body)
-        else:
-            if body != {"acknowledge": True} or body["acknowledge"] is not True:
-                raise HTTPException(422, "请确认已知晓操作结果无法核实。")
-            value = {
-                "answer": body,
-                "result": {
-                    "unknown": True,
-                    "message": "操作结果无法核实。用户已知悉，不得重发。",
-                },
-            }
+        if row.kind != body.kind:
+            raise HTTPException(422, "答复与待办类型不符。")
+        answer = body.model_dump(exclude_none=True)
         if row.resolved_at:
-            if (row.resolution or {}).get("answer") == value["answer"]:
+            if (row.resolution or {}).get("answer") == answer:
                 return
             raise HTTPException(409, "待办已结束或之前的回答不同。")
         if task.status != "waiting" or task.pause_id != pid:
             raise HTTPException(409, "任务已不在等待这项答复。")
         at = await clock(session)
         if row.deadline and utc(row.deadline) <= at:
-            raise HTTPException(409, "提问已超时。")
-        if row.kind == "review":
+            raise HTTPException(409, "待办已超时。")
+        decision: dict = {"answer": answer, "answered_by": str(owner)}
+        if isinstance(body, Answers):
+            decision["result"] = question_result(row, body)
+        elif isinstance(body, Acknowledgement):
             op = await session.get(Operation, (tid, row.payload["operation_id"]))
-            if not op or op.receipt is not None:
+            if not op or op.receipt is not None or op.acknowledged_at is not None:
                 raise HTTPException(409, "操作状态已经变化。")
-            op.receipt = {"result": value["result"], "acknowledged": True}
-        resolve(row, at, **value)
+            op.acknowledged_at = at
+            decision["result"] = unknown_result()
+        resolve(row, at, **decision)
         task.revision += 1
         await service.wake(session, [(tid, pid)], f"answer/{call_id}")

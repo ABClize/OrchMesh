@@ -239,6 +239,14 @@ it("classifies source records without inferring types from translated labels", (
       record: { kind: "tool", name: "start_agent_task" },
     }),
   ).toBe("delegation");
+  for (const name of [
+    "discover_agents",
+    "reuse_agent_task",
+    "list_agent_tasks",
+    "wait_for_tasks",
+    "get_task_result",
+  ])
+    expect(traceCategory({ ...base, kind: "tool", name })).toBe("delegation");
   expect(
     traceCategory({ ...base, kind: "plugin_record", name: "start_agent_task" }),
   ).toBe("other");
@@ -276,7 +284,7 @@ it("explains only present categories and keeps their selection identities unchan
     within(legend)
       .getAllByRole("listitem")
       .map((item) => item.textContent),
-  ).toEqual(["智能体", "工具", "委派", "其他记录"]);
+  ).toEqual(["智能体", "工具", "协作", "其他记录"]);
   expect(within(legend).queryByText("模型")).toBeNull();
   const target = screen.getByRole("button", { name: "查看记录：显示委派名称" });
   expect(target.closest("[data-category]")?.getAttribute("data-category")).toBe(

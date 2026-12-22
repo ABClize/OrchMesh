@@ -1,4 +1,25 @@
+const collaborationTools = {
+  discover_agents: "查找智能体",
+  list_agent_tasks: "查看协作任务",
+  start_agent_task: "分派任务",
+  reuse_agent_task: "复用已有任务",
+  wait_for_tasks: "等待任务完成",
+  get_task_result: "等待并领取结果",
+};
+
+export const isCollaborationTool = (name: string) =>
+  Object.hasOwn(collaborationTools, name);
+
+export const isWaitingTool = (name: string) =>
+  [
+    "wait_for_tasks",
+    "get_task_result",
+    "ask_user_question",
+    "user_question",
+  ].includes(name);
+
 const labels: Readonly<Record<string, string>> = {
+  ...collaborationTools,
   run_command: "运行命令",
   search_tools: "查找可用工具",
   load_capability: "加载能力",
@@ -18,12 +39,7 @@ const labels: Readonly<Record<string, string>> = {
   list_mcp_servers: "查看 MCP 连接",
   present: "展示文件",
   collaboration_status: "查看协作进度",
-  list_agent_tasks: "查看任务进度",
-  start_agent_task: "分派任务",
-  wait_for_tasks: "等待任务完成",
   wait_agent_tasks: "等待任务完成",
-  get_task_result: "读取任务结果",
-  discover_agents: "查找智能体",
   search_knowledge: "搜索知识库",
   remember_preference: "保存个人偏好",
   inspect_skill: "预览技能说明",

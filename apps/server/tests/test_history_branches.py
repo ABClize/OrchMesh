@@ -78,11 +78,19 @@ async def test_child_files_must_be_explicit_and_from_authorized_parent_scope(app
         assert denied.status_code == 409
         with pytest.raises(HTTPException) as exc:
             await delegate(
-                service, root, "bad", agent, "work", "key", input_ids=[grant, outside]
+                service,
+                root,
+                "bad",
+                agent,
+                "work",
+                delivery="report",
+                input_ids=[grant, outside],
             )
         assert exc.value.status_code == 404
         for key, ids in [("public", [grant]), ("independent", [])]:
-            task = await delegate(service, root, key, agent, "work", key, input_ids=ids)
+            task = await delegate(
+                service, root, key, agent, "work", delivery="report", input_ids=ids
+            )
             async with service.db.sessions() as session:
                 child = await session.get(Task, task["task_id"])
                 assert [g["id"] for g in child.inputs.execution_spec["grants"]] == ids

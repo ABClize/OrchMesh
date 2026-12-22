@@ -4,6 +4,8 @@ export type AgentNode = components["schemas"]["AgentNode"];
 export type Call = components["schemas"]["TaskNode"];
 export type TaskDetail = components["schemas"]["TaskDetail"];
 export type EventPage = components["schemas"]["EventPage"];
+export type HumanAction = TaskDetail["actions"][number];
+export type HumanAnswer = components["schemas"]["ActionAnswer"]["answer"];
 export type ObservedEvent = components["schemas"]["ObservedEvent"];
 export const emptyGraph: AgentGraph = { nodes: [], edges: [], calls: [] };
 export const isActive = (status: string) =>
@@ -19,6 +21,7 @@ export function activityLabel(activity: string) {
         awaiting_capacity: "等待执行名额",
         executing: "执行中",
         waiting: "等待中",
+        waiting_approval: "等待你的审批",
         waiting_user: "等待你的回答",
         waiting_review: "等待核实操作",
         waiting_dependency: "等待其他智能体",
@@ -29,6 +32,7 @@ export function activityLabel(activity: string) {
         failed: "失败",
         cancelled: "已停止",
         stopped: "已停止", // MCP call
+        unknown: "结果未知",
         expired: "已超时",
       } as Record<string, string>
     )[activity] ?? "状态待更新"

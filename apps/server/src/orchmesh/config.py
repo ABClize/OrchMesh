@@ -79,6 +79,7 @@ class Settings(BaseSettings):
     _model_lock: asyncio.Lock = PrivateAttr(default_factory=asyncio.Lock)
     model_config = SettingsConfigDict(
         env_prefix="ORCHMESH_",
+        validate_by_name=True,
         env_file=ROOT / ".env",
         extra="ignore",
         hide_input_in_errors=True,
@@ -124,8 +125,23 @@ class Settings(BaseSettings):
     max_tasks_per_root: int = Field(default=32, ge=1, le=128)
     task_request_limit: int = Field(default=50, ge=1, le=2000)
     question_timeout: int = Field(default=86400, ge=1)
+    approval_timeout: int = Field(default=900, ge=1)
+    mcp_trusted_tools: dict[str, list[str]] = Field(default_factory=dict)
+    # Per exact URL: write tool -> trusted, read-only receipt query tool.
+    mcp_receipt_tools: dict[str, dict[str, str]] = Field(default_factory=dict)
+
     run_timeout: int = Field(default=1800, ge=1)
     web_dir: Path = ROOT / "apps/web/dist"
+
+    @field_validator("mcp_receipt_tools")
+    @classmethod
+    def distinct_receipt_tools(cls, values: dict[str, dict[str, str]]):
+        for tools in values.values():
+            if not all((*tools.keys(), *tools.values())) or tools.keys() & set(
+                tools.values()
+            ):
+                raise ValueError("Receipt readers must be distinct from write tools")
+        return values
 
     @field_validator("public_dns_url")
     @classmethod

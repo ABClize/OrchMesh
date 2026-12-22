@@ -168,7 +168,8 @@ async def test_private_ownership_frozen_submissions_review_and_retry(app, tmp_pa
         ).json()
         cid = (
             await author.post(
-                "/api/conversations", json={"agent_id": "draft:" + agent["id"]}
+                "/api/conversations",
+                json={"agent_id": agent["id"], "trial_revision": agent["revision"]},
             )
         ).json()["id"]
         owner_id = uuid.UUID((await author.get("/api/me")).json()["id"])

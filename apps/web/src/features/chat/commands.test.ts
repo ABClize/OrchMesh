@@ -161,7 +161,7 @@ test("first prompt creates its conversation in the selected project", async () =
   );
   expect(post.mock.calls[0]).toEqual([
     "/api/conversations",
-    { body: { project_id: "project-one", creator: false } },
+    { body: { project_id: "project-one" } },
   ]);
 });
 
@@ -196,7 +196,10 @@ test("an agent draft creates nothing until submission and retries in the selecte
     response: new Response(null, { status: 409 }),
   } as never);
   post.mockResolvedValueOnce({ data: {}, response: new Response() } as never);
-  const send = createDraftSender(null, "mermaid-agent");
+  const send = createDraftSender(null, {
+    id: "mermaid-agent",
+    published_version: "version-1",
+  });
   expect(post).not.toHaveBeenCalled();
 
   await expect(send("画一张流程图")).rejects.toThrow("已有任务运行");
@@ -205,12 +208,23 @@ test("an agent draft creates nothing until submission and retries in the selecte
     {
       body: {
         project_id: null,
-        creator: false,
         agent_id: "mermaid-agent",
+        expected_published_version: "version-1",
       },
     },
   ]);
   await expect(send("画一张流程图")).resolves.toBe("agent-chat");
+  for (const nth of [2, 3]) {
+    expect(post).toHaveBeenNthCalledWith(
+      nth,
+      "/api/conversations/{conversation_id}/runs",
+      expect.objectContaining({
+        body: expect.objectContaining({
+          expected_published_version: "version-1",
+        }),
+      }),
+    );
+  }
   expect(
     post.mock.calls.filter((call) => call[0] === "/api/conversations"),
   ).toHaveLength(1);
@@ -233,6 +247,37 @@ test("first prompt persists chosen effort before sending and cannot send if pers
     {
       params: { path: { conversation_id: "effort-chat" } },
       body: { reasoning: "high" },
+    },
+  );
+});
+
+test("the blank upgrade path opts out of memory and pins the chosen version on both requests", async () => {
+  const post = vi.spyOn(api, "POST").mockResolvedValue({
+    data: { id: "blank-test" },
+    response: new Response(),
+  } as never);
+  await createDraftSender(null, {
+    id: "report",
+    published_version: "v2",
+    blank: true,
+  })("开始");
+  expect(post).toHaveBeenCalledWith("/api/conversations", {
+    body: {
+      agent_id: "report",
+      project_id: null,
+      memory_enabled: false,
+      expected_published_version: "v2",
+    },
+  });
+  expect(post).toHaveBeenCalledWith(
+    "/api/conversations/{conversation_id}/runs",
+    {
+      params: { path: { conversation_id: "blank-test" } },
+      body: {
+        text: "开始",
+        request_id: expect.any(String),
+        expected_published_version: "v2",
+      },
     },
   );
 });

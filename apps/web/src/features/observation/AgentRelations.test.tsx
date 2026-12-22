@@ -302,6 +302,7 @@ test("status markers retain actual running, waiting, failed and completed counts
   const statuses = [
     ["executing", "running"],
     ["waiting_user", "waiting"],
+    ["waiting_approval", "waiting"],
     ["failed", "failed"],
     ["succeeded", "completed"],
   ];

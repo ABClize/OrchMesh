@@ -34,7 +34,7 @@ const categoryLabels = {
   input: "Input",
   lifecycle: "平台处理",
   tool: "工具",
-  delegation: "委派",
+  delegation: "协作",
   skill: "技能",
   knowledge: "知识",
   memory: "记忆",

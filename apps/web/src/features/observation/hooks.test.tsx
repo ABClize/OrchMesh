@@ -21,7 +21,8 @@ const page = {
 const task = {
   id: "task",
   messages: [],
-  questions: [],
+  actions: [],
+  notices: [],
   artifacts: [],
   waiting_for: [],
 };
@@ -70,6 +71,26 @@ test("a late task response cannot start a stream after unmount", async () => {
   hook.unmount();
   await act(async () => resolve(task));
   expect(observeStream).not.toHaveBeenCalled();
+});
+test("reopening a task stream cannot reactivate cached actions before a fresh snapshot", async () => {
+  vi.mocked(platformRequest).mockImplementation(async (path) =>
+    path.includes("/history") ? page : task,
+  );
+  const hook = renderHook(() => useTaskObservation("task"));
+  await waitFor(() => expect(observeStream).toHaveBeenCalledOnce());
+  const options = vi.mocked(observeStream).mock.calls[0][1];
+  act(() =>
+    options.message(message("snapshot", { ...task, status: "waiting" })),
+  );
+  expect(hook.result.current.connection).toBe("live");
+  act(() => options.connection("reconnecting"));
+  act(() => options.connection("live"));
+  expect(hook.result.current.connection).toBe("reconnecting");
+  act(() =>
+    options.message(message("snapshot", { ...task, status: "cancelled" })),
+  );
+  expect(hook.result.current.connection).toBe("live");
+  expect(hook.result.current.data?.status).toBe("cancelled");
 });
 test("active graph feeds release their stream when all calls finish", async () => {
   const graph = { nodes: [], edges: [], calls: [{ status: "running" }] };

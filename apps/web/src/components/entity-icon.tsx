@@ -18,6 +18,7 @@ import {
   type LucideProps,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { isCollaborationTool } from "@/lib/toolLabels";
 
 const icons = {
   agent: Bot,
@@ -50,13 +51,16 @@ const toolKinds: Readonly<Record<string, EntityKind>> = {
   edit_skill_file: "skill",
   search_knowledge: "knowledge",
   remember_preference: "memory",
-  start_agent_task: "delegation",
   list_agent_drafts: "agent",
   save_agent_draft: "agent",
 };
 /** Trace classification is separate from the shared tool icon color. */
 export const toolEntityKind = (name: string): EntityKind =>
-  Object.hasOwn(toolKinds, name) ? toolKinds[name] : "tool";
+  isCollaborationTool(name)
+    ? "delegation"
+    : Object.hasOwn(toolKinds, name)
+      ? toolKinds[name]
+      : "tool";
 export const entityColor = (kind: EntityKind) =>
   `var(--entity-${kind === "prompt" ? "neutral" : kind})`;
 

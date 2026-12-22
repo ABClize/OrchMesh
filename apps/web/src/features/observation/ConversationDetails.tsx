@@ -13,6 +13,7 @@ import { useConversationDetailsContext } from "./ConversationDetailsContext";
 import { requestPreview } from "./detailsModel";
 import { RequestProcess } from "./RequestProcess";
 import { RequestFeedback } from "./RequestFeedback";
+import { StopBranch } from "./StopBranch";
 import { ConversationGantt, ConversationRelations } from "./ConversationCharts";
 import { EffectivePrompt } from "./EffectivePrompt";
 import { AgentViewControl } from "./AgentViewControl";
@@ -110,6 +111,17 @@ export function ConversationDetails({
                   {call.name} · {formatTime(call.created_at)}
                 </span>
                 {readOnly && <span>只读</span>}
+                {!readOnly &&
+                  call.parent_id &&
+                  graph.connection === "live" &&
+                  isActive(call.status) &&
+                  call.status !== "cancelling" && (
+                    <StopBranch
+                      key={call.id}
+                      call={call}
+                      calls={scoped.calls}
+                    />
+                  )}
               </div>
             )}
           </div>

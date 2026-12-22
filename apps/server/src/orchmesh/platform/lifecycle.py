@@ -1,19 +1,29 @@
 """Only this module may publish a task outcome. Run within the caller's transaction."""
 
 import uuid
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from typing import Literal
 
 from fastapi import HTTPException
-from pydantic_ai import Conversation
+from pydantic_ai import Conversation, ModelRetry
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..storage import PendingAction, SandboxBinding, Task, utc
 from . import history
 from .artifacts import publish
-from .coordination import Claim, NoLongerActive, claim, locked_task, same_tree
+from .coordination import (
+    Claim,
+    NoLongerActive,
+    authorized,
+    claim,
+    collect_result,
+    locked_task,
+    same_tree,
+)
+from .delivery import Selection, check_success, publish_selection
 from .dispatch import Dispatch
+from .interactions import ApprovalDecision
 from .operations import outstanding
 from .pauses import Action, clock, deferred_actions, notify_waiters, pause, resolve
 
@@ -114,6 +124,8 @@ async def _settle(
         )
     ):
         raise ValueError("The sandbox has not been released")
+    if outcome == "succeeded":
+        check_success(task, result)
     at = await clock(session)
     if task.pause_id:
         for row in await actions(session, task):
@@ -122,14 +134,28 @@ async def _settle(
     task.pause_id = None
     task.finished_at = at
     task.outcome = outcome
+    source = result.get("selection")
     task.resolution = {
         "head": task.inputs.start_after_entry,
         "source_session": task.inputs.execution_spec.get("source_session"),
         "checkpoint": task.inputs.execution_spec.get("checkpoint"),
-        **result,
+        **{k: v for k, v in result.items() if k != "selection"},
     }
     if outcome == "succeeded":
-        await publish(session, dispatch.settings.data_dir.resolve(), task)
+        directory = dispatch.settings.data_dir.resolve()
+        if not source:
+            await publish(session, directory, task)
+        else:
+            selection = Selection(**source)
+            if selection.kind == "present":
+                await publish(session, directory, task, only=selection.key)
+                await session.flush()
+            delivered = await publish_selection(session, directory, task, selection)
+            task.resolution = {
+                **(task.resolution or {}),
+                "delivery": delivered,
+                "summary": f"已交付原件 {delivered['name']}。",
+            }
     await notify_waiters(session, dispatch, task, at)
 
 
@@ -182,7 +208,7 @@ async def publish_turn(
     dispatch: Dispatch,
     token: Claim,
     conversation: Conversation,
-    summary: str | None,
+    summary: str | Selection | None,
     workspace: dict,
 ) -> str | None:
     """Commit the history and its pending batch or delivery in one transaction."""
@@ -198,13 +224,19 @@ async def publish_turn(
             token,
             deferred_actions(pending),
             question_timeout=dispatch.settings.question_timeout,
+            approval_timeout=dispatch.settings.approval_timeout,
         )
+    final = (
+        {"selection": asdict(summary)}
+        if isinstance(summary, Selection)
+        else {"summary": summary}
+    )
     return await finish(
         session,
         dispatch,
         token,
         "succeeded",
-        {"summary": summary, **workspace, **cursor},
+        {**final, **workspace, **cursor},
     )
 
 
@@ -248,10 +280,19 @@ async def advance(
     if not rows:
         raise ValueError("Incomplete pause")
     at = await clock(session)
+    # An unanswered approval expires as a denial. An unanswered question
+    # still expires the task. Reviews have no automatic acknowledgement.
+    for row in rows:
+        if (
+            row.kind == "approval"
+            and not row.resolved_at
+            and row.deadline
+            and utc(row.deadline) <= at
+        ):
+            resolve(row, at, closed="expired")
+            task.revision += 1
     unresolved = [r for r in rows if not r.resolved_at]
-    deadlines = [
-        utc(r.deadline) for r in unresolved if r.deadline and r.kind == "question"
-    ]
+    deadlines = [utc(r.deadline) for r in unresolved if r.deadline]
     expired = bool(deadlines and min(deadlines) <= at)
     if unresolved and not expired:
         return Wait(
@@ -274,7 +315,51 @@ async def advance(
             session, dispatch, task, candidate["outcome"], candidate["result"]
         )
         return None
-    return Resume(
-        token=token,
-        results={r.call_id: r.resolution["result"] for r in rows},
-    )
+    results = {}
+    for row in rows:
+        if row.kind != "approval":
+            results[row.call_id] = row.resolution["result"]
+            continue
+        answer = row.resolution.get("answer", {})
+        approved = answer.get("approved") is True
+        reason = answer.get("reason") or "用户拒绝了此次操作。"
+        if row.resolution.get("closed") == "duplicate":
+            reason = "同批重复请求，未再执行。"
+        elif row.resolution.get("closed") == "expired" or (
+            approved and (not row.deadline or utc(row.deadline) <= at)
+        ):
+            row.resolution = {**row.resolution, "closed": "expired"}
+            approved, reason = False, "本次批准已过期，未执行。"
+        if approved:
+            row.resolution = {**row.resolution, "granted_epoch": token.epoch}
+        results[row.call_id] = ApprovalDecision(
+            pid, row.payload["operation_id"], approved, reason
+        )
+    collections = [
+        row
+        for row in rows
+        if row.kind == "wait"
+        and "collect" in row.payload
+        and "tasks" in results[row.call_id]
+    ]
+    if collections:
+        # Only the resumed caller can collect. A wakeup grants no file access.
+        await session.flush()
+        actor = await authorized(session, token, collaboration=True)
+        for row in collections:
+            (target_id,) = row.depends_on
+            try:
+                results[row.call_id] = await collect_result(
+                    session, dispatch, actor, target_id, **row.payload["collect"]
+                )
+            except ModelRetry as exc:
+                # Pydantic AI handles a deferred retry on the original call ID.
+                results[row.call_id] = ModelRetry(exc.message)
+            except HTTPException as exc:
+                if exc.status_code != 404:
+                    raise
+                results[row.call_id] = {
+                    "error": "TASK_UNAVAILABLE",
+                    "message": "交付或授权已不可用。",
+                }
+    return Resume(token=token, results=results)

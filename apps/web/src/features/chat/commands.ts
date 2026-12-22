@@ -2,6 +2,11 @@ import { selectedCapabilities, type CapabilitySelection } from "./capabilities";
 import { getToken, watchSession } from "../../lib/session";
 import { api } from "../../lib/api";
 import { nativeSkillText } from "./skillTokens";
+import type { AgentChatTarget } from "../platform/catalog";
+type AgentSelection = Pick<
+  AgentChatTarget,
+  "id" | "published_version" | "blank"
+>;
 
 const pending = new Map<
   string,
@@ -9,18 +14,26 @@ const pending = new Map<
 >();
 watchSession(() => pending.clear());
 
-export async function createConversation(
+async function createConversation(
   projectId: string | null = null,
-  agentId?: string,
+  agent?: AgentSelection,
 ) {
   const { data, error } = await api.POST("/api/conversations", {
     body: {
       project_id: projectId,
-      creator: false,
-      ...(agentId ? { agent_id: agentId } : {}),
+      ...(agent
+        ? {
+            agent_id: agent.id,
+            expected_published_version: agent.published_version,
+            ...(agent.blank ? { memory_enabled: false } : {}),
+          }
+        : {}),
     },
   });
-  if (error || !data) throw new Error("创建对话失败");
+  if (error || !data)
+    throw new Error(
+      agent ? "创建对话失败，请返回智能体库确认已发布版本。" : "创建对话失败",
+    );
   return data;
 }
 
@@ -29,6 +42,7 @@ export async function sendPrompt(
   text: string,
   capabilities: CapabilitySelection = { skills: [] },
   quote?: string,
+  expectedVersion?: string | null,
 ) {
   const selected = {
     skills: selectedCapabilities(text, capabilities).skills.map(
@@ -53,6 +67,9 @@ export async function sendPrompt(
       body: {
         text: nativeSkillText(text),
         ...(quote ? { quote } : {}),
+        ...(expectedVersion
+          ? { expected_published_version: expectedVersion }
+          : {}),
         ...(selected.skills.length ? selected : {}),
         request_id: requestId,
       },
@@ -76,7 +93,7 @@ export async function sendPrompt(
 // the same conversation. No request is retried without another user action.
 export function createDraftSender(
   projectId: string | null = null,
-  agentId?: string,
+  agent?: AgentSelection,
 ) {
   let conversation: string | null = null;
   const session = getToken();
@@ -87,7 +104,7 @@ export function createDraftSender(
     capabilities?: CapabilitySelection,
   ) => {
     if (getToken() !== session) throw new Error("登录状态已改变，请重新登录。");
-    conversation ??= (await createConversation(projectId, agentId)).id;
+    conversation ??= (await createConversation(projectId, agent)).id;
     if (getToken() !== session) throw new Error("登录状态已改变，请重新登录。");
     const preference = await api.PUT(
       "/api/conversations/{conversation_id}/reasoning",
@@ -98,7 +115,13 @@ export function createDraftSender(
     );
     if (preference.error) throw new Error("保存思考设置失败，请重试。");
     if (getToken() !== session) throw new Error("登录状态已改变，请重新登录。");
-    await sendPrompt(conversation, text, capabilities);
+    await sendPrompt(
+      conversation,
+      text,
+      capabilities,
+      undefined,
+      agent?.published_version,
+    );
     return conversation;
   };
 }

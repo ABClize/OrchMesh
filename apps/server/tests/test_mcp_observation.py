@@ -1,11 +1,21 @@
 import copy
 import uuid
 from contextlib import aclosing
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 from conftest import authenticated
+from pydantic_ai.messages import (
+    ModelRequest,
+    ModelResponse,
+    ToolCallPart,
+    ToolReturnPart,
+)
 from scenarios import seed, task_row
 
+from orchmesh.platform import transcript
 from orchmesh.platform.observation import observe_mcps
+from orchmesh.platform.operations import UNKNOWN_RECEIPT
 from orchmesh.storage import Task
 
 
@@ -29,8 +39,6 @@ def messages(*calls):
 async def test_graph_mcps_use_task_projection_and_frozen_shared_binding(
     app, monkeypatch
 ):
-    from orchmesh.platform import transcript
-
     records = {}
     original = transcript.display
 
@@ -102,6 +110,51 @@ async def test_graph_mcps_use_task_projection_and_frozen_shared_binding(
                 == "failed"
             )
         app.state.manager.live.pop(child, None)
+
+
+async def test_repeated_mcp_call_id_pairs_each_step_in_preview_graph_and_trace(
+    monkeypatch,
+):
+    task = task_row(uuid.uuid4(), "cid", outcome=None)
+    tool = "mcp__maps__route"
+    raw = []
+    for result in (
+        "ok",
+        {"error": "blocked"},
+        {"kind": UNKNOWN_RECEIPT, "unknown": True},
+    ):
+        raw.extend(
+            [
+                ModelResponse([ToolCallPart(tool, {}, "shared")]),
+                ModelRequest([ToolReturnPart(tool, result, "shared")]),
+            ]
+        )
+    live = {task.id: transcript.project(raw[:-1])}
+    preview = await transcript.display(None, task, live)
+    pending = observe_mcps(task, preview, attached=True)
+    assert [c.status for c in pending] == ["completed", "failed", "executing"]
+    assert len({c.id for c in pending}) == 3
+    assert live[task.id] == transcript.project(raw[:-1])
+
+    monkeypatch.setattr(
+        transcript,
+        "entries",
+        AsyncMock(return_value=[SimpleNamespace(message=m) for m in raw]),
+    )
+    task.outcome = "succeeded"
+    saved = await transcript.display(None, task)
+    calls = observe_mcps(task, saved, attached=False)
+    assert [c.status for c in calls] == ["completed", "failed", "unknown"]
+    assert [c.id for c in calls] == [c.id for c in pending]
+    events = transcript.events(task, saved)
+    ids = [e["data"]["callId"] for e in events if e["type"] == "tool/call"]
+    assert ids == [
+        e["data"]["message"]["source"]["callId"]
+        for e in events
+        if e["type"] == "tool/result"
+    ]
+    assert [f"{task.id}:{cid}" for cid in ids] == [c.id for c in calls]
+    assert all(m.parts[0].tool_call_id == "shared" for m in raw)
 
 
 def test_legacy_mcp_calls_are_deduplicated_and_not_inferred_successful():

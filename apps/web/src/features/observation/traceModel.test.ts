@@ -105,6 +105,22 @@ describe("executionSpans", () => {
     expect(spans[1].state).toBe("incomplete");
     expect(spans[1].end).toBeNull();
   });
+  it("keeps an unknown receipt distinct from completed and failed operations, even on a partial page", () => {
+    const result = e(2, "tool/result", {
+      message: {
+        source: { callId: "unknown" },
+        isError: true,
+        isUnknown: true,
+      },
+    });
+    const call = e(1, "tool/call", { callId: "unknown", name: "run_command" });
+    for (const events of [[result], [call, result]]) {
+      expect(executionSpans(events)[0]).toMatchObject({
+        state: "incomplete",
+        label: "结果未知",
+      });
+    }
+  });
   it("keeps unmatched results and invalid timestamps visible", () => {
     const spans = executionSpans([
       e(1, "tool/result", { message: { source: { callId: "missing" } } }),
@@ -204,7 +220,7 @@ it("links batch collection results without trusting arbitrary tool output", () =
   ]);
   expect(collaborationOperation(spans[0])).toBe("等待全部任务完成");
   expect(collaborationOperation({ ...spans[0], name: "get_task_result" })).toBe(
-    "读取任务结果",
+    "等待并领取结果",
   );
   expect(spanTaskIds(spans[0])).toEqual(["a", "b"]);
   expect(spanTaskIds({ ...spans[0], name: "list_agent_tasks" })).toEqual([
@@ -216,4 +232,21 @@ it("links batch collection results without trusting arbitrary tool output", () =
     "b",
   ]);
   expect(spanTaskIds({ ...spans[0], name: "bash" })).toEqual([]);
+});
+
+it("links a reuse receipt to the original task using its platform identity", () => {
+  const [span] = executionSpans([
+    e(0, "tool/call", { name: "reuse_agent_task", callId: "reuse" }),
+    e(1, "tool/result", {
+      message: {
+        source: { callId: "reuse" },
+        content: [
+          { type: "text", text: '{"task_id":"inventory","parent_id":"root"}' },
+        ],
+      },
+    }),
+  ]);
+  expect(collaborationOperation(span)).toBe("复用已有任务");
+  expect(spanTaskIds(span)).toEqual(["inventory"]);
+  expect(spanTaskIds({ ...span, kind: "model" })).toEqual([]);
 });

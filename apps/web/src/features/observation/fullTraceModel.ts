@@ -1,3 +1,4 @@
+import { isWaitingTool } from "@/lib/toolLabels";
 import { buildForest } from "@/components/agent-tree/forest";
 import { activityLabel, isActive, type Call } from "./model";
 import { collaborationOperation, type ExecutionSpan } from "./traceModel";
@@ -136,9 +137,7 @@ export function collaborationSpans(
         const mergedInputId = lifecycle.start[0]?.record?.id;
         for (const record of visibleRecords) {
           if (record.id === mergedInputId) continue;
-          const waiting = ["wait_for_tasks", "user_question"].includes(
-            record.name,
-          );
+          const waiting = isWaitingTool(record.name);
           const open = active && record.state === "open";
           spans.push({
             ...record,
@@ -156,10 +155,7 @@ export function collaborationSpans(
                   : record.label,
             running: open && !waiting && call.activity === "executing",
             name:
-              record.name === "wait_for_tasks"
-                ? (collaborationOperation(record)?.split(" · ")[0] ??
-                  record.name)
-                : record.name,
+              collaborationOperation(record)?.split(" · ")[0] ?? record.name,
           });
         }
         spans.push(...lifecycle.finish);

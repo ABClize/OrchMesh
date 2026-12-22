@@ -1968,7 +1968,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/Definition"
+                "$ref": "#/components/schemas/AgentDraftInput"
               }
             }
           }
@@ -2074,7 +2074,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/Definition"
+                "$ref": "#/components/schemas/EditDraft"
               }
             }
           }
@@ -2123,6 +2123,16 @@
             "schema": {
               "type": "string",
               "title": "Agent Id"
+            }
+          },
+          {
+            "name": "expected_revision",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "title": "Expected Revision"
             }
           }
         ],
@@ -2256,6 +2266,63 @@
         }
       }
     },
+    "/api/agents/{agent_id}/trials": {
+      "post": {
+        "tags": [
+          "platform"
+        ],
+        "summary": "Trial",
+        "operationId": "trial_api_agents__agent_id__trials_post",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "agent_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Agent Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TrialRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TrialStarted"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/agents/{agent_id}/publish": {
       "post": {
         "tags": [
@@ -2298,6 +2365,65 @@
                   "type": "object",
                   "additionalProperties": true,
                   "title": "Response Publish Api Agents  Agent Id  Publish Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/agents/{agent_id}/unpublish": {
+      "post": {
+        "tags": [
+          "platform"
+        ],
+        "summary": "Unpublish",
+        "operationId": "unpublish_api_agents__agent_id__unpublish_post",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "agent_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Agent Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RevisionCheck"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Unpublish Api Agents  Agent Id  Unpublish Post"
                 }
               }
             }
@@ -4139,6 +4265,60 @@
         ]
       }
     },
+    "/api/conversations/{conversation_id}/upgrade": {
+      "post": {
+        "summary": "Upgrade Conversation",
+        "operationId": "upgrade_conversation_api_conversations__conversation_id__upgrade_post",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "conversation_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Conversation Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VersionConsent"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConversationRead"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/conversations/{conversation_id}": {
       "patch": {
         "summary": "Update",
@@ -4607,7 +4787,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/QuestionAnswer"
+                "$ref": "#/components/schemas/ActionAnswer"
               }
             }
           }
@@ -4700,6 +4880,72 @@
   },
   "components": {
     "schemas": {
+      "Acknowledgement": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "review",
+            "title": "Kind"
+          },
+          "acknowledge": {
+            "type": "boolean",
+            "title": "Acknowledge"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "acknowledge"
+        ],
+        "title": "Acknowledgement"
+      },
+      "ActionAnswer": {
+        "properties": {
+          "pause_id": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Pause Id"
+          },
+          "call_id": {
+            "type": "string",
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Call Id"
+          },
+          "answer": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Answers"
+              },
+              {
+                "$ref": "#/components/schemas/Approval"
+              },
+              {
+                "$ref": "#/components/schemas/Acknowledgement"
+              }
+            ],
+            "title": "Answer",
+            "discriminator": {
+              "propertyName": "kind",
+              "mapping": {
+                "approval": "#/components/schemas/Approval",
+                "question": "#/components/schemas/Answers",
+                "review": "#/components/schemas/Acknowledgement"
+              }
+            }
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "pause_id",
+          "call_id",
+          "answer"
+        ],
+        "title": "ActionAnswer"
+      },
       "AgentCallEdge": {
         "properties": {
           "id": {
@@ -4754,6 +5000,78 @@
           "status_counts"
         ],
         "title": "AgentCallEdge"
+      },
+      "AgentDraftInput": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 120,
+            "minLength": 1,
+            "pattern": "\\S",
+            "title": "Name"
+          },
+          "shareable": {
+            "type": "boolean",
+            "title": "Shareable",
+            "default": false
+          },
+          "description": {
+            "type": "string",
+            "maxLength": 2000,
+            "title": "Description",
+            "default": ""
+          },
+          "instructions": {
+            "type": "string",
+            "maxLength": 32000,
+            "minLength": 1,
+            "pattern": "\\S",
+            "title": "Instructions"
+          },
+          "tools": {
+            "items": {
+              "type": "string",
+              "enum": [
+                "collaboration",
+                "execution",
+                "web"
+              ]
+            },
+            "type": "array",
+            "title": "Tools"
+          },
+          "knowledge_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 50,
+            "title": "Knowledge Ids"
+          },
+          "skills": {
+            "items": {
+              "$ref": "#/components/schemas/SkillBinding"
+            },
+            "type": "array",
+            "maxItems": 50,
+            "title": "Skills"
+          },
+          "mcps": {
+            "items": {
+              "$ref": "#/components/schemas/McpBinding"
+            },
+            "type": "array",
+            "maxItems": 50,
+            "title": "Mcps"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "name",
+          "instructions"
+        ],
+        "title": "AgentDraftInput"
       },
       "AgentGraph": {
         "properties": {
@@ -4866,6 +5184,112 @@
         ],
         "title": "AgentNode"
       },
+      "Answers": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "question",
+            "title": "Kind"
+          },
+          "answers": {
+            "items": {
+              "$ref": "#/components/schemas/Choice"
+            },
+            "type": "array",
+            "maxItems": 32,
+            "minItems": 1,
+            "title": "Answers"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "answers"
+        ],
+        "title": "Answers"
+      },
+      "Approval": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "approval",
+            "title": "Kind"
+          },
+          "approved": {
+            "type": "boolean",
+            "title": "Approved"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 1000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "approved"
+        ],
+        "title": "Approval"
+      },
+      "ApprovalCard": {
+        "properties": {
+          "pause_id": {
+            "type": "string",
+            "title": "Pause Id"
+          },
+          "call_id": {
+            "type": "string",
+            "title": "Call Id"
+          },
+          "kind": {
+            "type": "string",
+            "const": "approval",
+            "title": "Kind"
+          },
+          "deadline": {
+            "type": "number",
+            "title": "Deadline"
+          },
+          "tool": {
+            "type": "string",
+            "title": "Tool"
+          },
+          "connection": {
+            "type": "string",
+            "title": "Connection"
+          },
+          "host": {
+            "type": "string",
+            "title": "Host"
+          },
+          "arguments": {
+            "type": "string",
+            "title": "Arguments"
+          }
+        },
+        "type": "object",
+        "required": [
+          "pause_id",
+          "call_id",
+          "kind",
+          "deadline",
+          "tool",
+          "connection",
+          "host",
+          "arguments"
+        ],
+        "title": "ApprovalCard"
+      },
       "Body_login_api_login_access_token_post": {
         "properties": {
           "grant_type": {
@@ -4967,6 +5391,40 @@
         ],
         "title": "Body_upload_api_skills_upload_post"
       },
+      "Choice": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "selected": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 32,
+            "title": "Selected"
+          },
+          "custom": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 16000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Custom"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id"
+        ],
+        "title": "Choice"
+      },
       "CommentBody": {
         "properties": {
           "text": {
@@ -5021,10 +5479,23 @@
       },
       "ConversationCreate": {
         "properties": {
+          "memory_enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Memory Enabled"
+          },
           "agent_id": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "maxLength": 64,
+                "minLength": 1
               },
               {
                 "type": "null"
@@ -5032,10 +5503,30 @@
             ],
             "title": "Agent Id"
           },
-          "creator": {
-            "type": "boolean",
-            "title": "Creator",
-            "default": false
+          "trial_revision": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trial Revision"
+          },
+          "expected_published_version": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 64,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Published Version"
           },
           "project_id": {
             "anyOf": [
@@ -5050,6 +5541,7 @@
             "title": "Project Id"
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "title": "ConversationCreate"
       },
@@ -5129,6 +5621,51 @@
             "type": "boolean",
             "title": "Archived"
           },
+          "agent_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agent Id"
+          },
+          "agent_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agent Version"
+          },
+          "trial_revision": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trial Revision"
+          },
+          "trial_card_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trial Card Id"
+          },
           "read_only": {
             "type": "boolean",
             "title": "Read Only",
@@ -5159,6 +5696,9 @@
           "directory_id",
           "pinned",
           "archived",
+          "agent_id",
+          "agent_version",
+          "trial_revision",
           "created_at"
         ],
         "title": "ConversationRead"
@@ -5206,88 +5746,27 @@
         "type": "object",
         "title": "ConversationUpdate"
       },
-      "Definition": {
-        "properties": {
-          "name": {
-            "type": "string",
-            "maxLength": 120,
-            "minLength": 1,
-            "title": "Name"
-          },
-          "description": {
-            "type": "string",
-            "maxLength": 2000,
-            "title": "Description",
-            "default": ""
-          },
-          "instructions": {
-            "type": "string",
-            "maxLength": 32000,
-            "minLength": 1,
-            "title": "Instructions"
-          },
-          "tools": {
-            "items": {
-              "type": "string",
-              "enum": [
-                "collaboration",
-                "execution",
-                "web"
-              ]
-            },
-            "type": "array",
-            "title": "Tools"
-          },
-          "knowledge_ids": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array",
-            "title": "Knowledge Ids"
-          },
-          "skills": {
-            "items": {
-              "$ref": "#/components/schemas/SkillBinding"
-            },
-            "type": "array",
-            "maxItems": 50,
-            "title": "Skills"
-          },
-          "mcps": {
-            "items": {
-              "$ref": "#/components/schemas/McpBinding"
-            },
-            "type": "array",
-            "maxItems": 50,
-            "title": "Mcps"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "name",
-          "instructions"
-        ],
-        "title": "Definition"
-      },
       "DeleteAgents": {
         "properties": {
-          "agent_ids": {
-            "items": {
-              "type": "string",
+          "expected_revisions": {
+            "additionalProperties": {
+              "type": "integer",
+              "minimum": 1.0
+            },
+            "propertyNames": {
               "maxLength": 64,
               "minLength": 1
             },
-            "type": "array",
-            "maxItems": 50,
-            "minItems": 1,
-            "title": "Agent Ids"
+            "type": "object",
+            "maxProperties": 50,
+            "minProperties": 1,
+            "title": "Expected Revisions"
           }
         },
         "additionalProperties": false,
         "type": "object",
         "required": [
-          "agent_ids"
+          "expected_revisions"
         ],
         "title": "DeleteAgents"
       },
@@ -5386,6 +5865,84 @@
           "content"
         ],
         "title": "DraftFile"
+      },
+      "EditDraft": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 120,
+            "minLength": 1,
+            "pattern": "\\S",
+            "title": "Name"
+          },
+          "shareable": {
+            "type": "boolean",
+            "title": "Shareable",
+            "default": false
+          },
+          "description": {
+            "type": "string",
+            "maxLength": 2000,
+            "title": "Description",
+            "default": ""
+          },
+          "instructions": {
+            "type": "string",
+            "maxLength": 32000,
+            "minLength": 1,
+            "pattern": "\\S",
+            "title": "Instructions"
+          },
+          "tools": {
+            "items": {
+              "type": "string",
+              "enum": [
+                "collaboration",
+                "execution",
+                "web"
+              ]
+            },
+            "type": "array",
+            "title": "Tools"
+          },
+          "knowledge_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 50,
+            "title": "Knowledge Ids"
+          },
+          "skills": {
+            "items": {
+              "$ref": "#/components/schemas/SkillBinding"
+            },
+            "type": "array",
+            "maxItems": 50,
+            "title": "Skills"
+          },
+          "mcps": {
+            "items": {
+              "$ref": "#/components/schemas/McpBinding"
+            },
+            "type": "array",
+            "maxItems": 50,
+            "title": "Mcps"
+          },
+          "expected_revision": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Expected Revision"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "name",
+          "instructions",
+          "expected_revision"
+        ],
+        "title": "EditDraft"
       },
       "Entry": {
         "properties": {
@@ -5544,6 +6101,7 @@
             "title": "Id"
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "required": [
           "id"
@@ -5613,6 +6171,7 @@
             "title": "Enabled"
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "required": [
           "id",
@@ -5887,44 +6446,43 @@
         ],
         "title": "ObservedEvent"
       },
-      "PendingTaskQuestions": {
+      "OperationNotice": {
         "properties": {
           "task_id": {
             "type": "string",
             "title": "Task Id"
           },
-          "parent_id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Parent Id"
-          },
           "name": {
             "type": "string",
             "title": "Name"
           },
-          "questions": {
-            "items": {
-              "additionalProperties": true,
-              "type": "object"
-            },
-            "type": "array",
-            "title": "Questions"
+          "operation_id": {
+            "type": "string",
+            "title": "Operation Id"
+          },
+          "tool": {
+            "type": "string",
+            "title": "Tool"
+          },
+          "registered_at": {
+            "type": "number",
+            "title": "Registered At"
+          },
+          "acknowledged": {
+            "type": "boolean",
+            "title": "Acknowledged"
           }
         },
         "type": "object",
         "required": [
           "task_id",
-          "parent_id",
           "name",
-          "questions"
+          "operation_id",
+          "tool",
+          "registered_at",
+          "acknowledged"
         ],
-        "title": "PendingTaskQuestions"
+        "title": "OperationNotice"
       },
       "ProjectRead": {
         "properties": {
@@ -5952,6 +6510,19 @@
       },
       "Prompt": {
         "properties": {
+          "expected_published_version": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 64,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Published Version"
+          },
           "request_id": {
             "type": "string",
             "maxLength": 128,
@@ -5985,6 +6556,7 @@
             "title": "Skills"
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "required": [
           "text"
@@ -6055,45 +6627,124 @@
       },
       "Publication": {
         "properties": {
-          "confirm": {
-            "type": "boolean",
-            "title": "Confirm"
-          }
-        },
-        "type": "object",
-        "required": [
-          "confirm"
-        ],
-        "title": "Publication"
-      },
-      "QuestionAnswer": {
-        "properties": {
-          "pause_id": {
+          "expected_revision": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Expected Revision"
+          },
+          "trial_task_id": {
             "type": "string",
             "maxLength": 64,
             "minLength": 1,
-            "title": "Pause Id"
-          },
-          "call_id": {
-            "type": "string",
-            "maxLength": 256,
-            "minLength": 1,
-            "title": "Call Id"
-          },
-          "answer": {
-            "additionalProperties": true,
-            "type": "object",
-            "title": "Answer"
+            "title": "Trial Task Id"
           }
         },
         "additionalProperties": false,
         "type": "object",
         "required": [
+          "expected_revision",
+          "trial_task_id"
+        ],
+        "title": "Publication"
+      },
+      "QuestionCard": {
+        "properties": {
+          "pause_id": {
+            "type": "string",
+            "title": "Pause Id"
+          },
+          "call_id": {
+            "type": "string",
+            "title": "Call Id"
+          },
+          "kind": {
+            "type": "string",
+            "const": "question",
+            "title": "Kind"
+          },
+          "questions": {
+            "items": {
+              "$ref": "#/components/schemas/QuestionItem"
+            },
+            "type": "array",
+            "title": "Questions"
+          },
+          "deadline": {
+            "type": "number",
+            "title": "Deadline"
+          }
+        },
+        "type": "object",
+        "required": [
           "pause_id",
           "call_id",
-          "answer"
+          "kind",
+          "questions",
+          "deadline"
         ],
-        "title": "QuestionAnswer"
+        "title": "QuestionCard"
+      },
+      "QuestionItem": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "question": {
+            "type": "string",
+            "title": "Question"
+          },
+          "multi_select": {
+            "type": "boolean",
+            "title": "Multi Select"
+          },
+          "options": {
+            "items": {
+              "$ref": "#/components/schemas/QuestionOption"
+            },
+            "type": "array",
+            "title": "Options"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "question",
+          "multi_select",
+          "options"
+        ],
+        "title": "QuestionItem"
+      },
+      "QuestionOption": {
+        "properties": {
+          "label": {
+            "type": "string",
+            "maxLength": 50,
+            "minLength": 1,
+            "title": "Label",
+            "description": "Short option name, one to five words."
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description",
+            "description": "What choosing this option means."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "label"
+        ],
+        "title": "QuestionOption",
+        "description": "One choice the user can pick."
       },
       "ReasoningPreference": {
         "properties": {
@@ -6149,6 +6800,55 @@
           "decision"
         ],
         "title": "Review"
+      },
+      "ReviewCard": {
+        "properties": {
+          "pause_id": {
+            "type": "string",
+            "title": "Pause Id"
+          },
+          "call_id": {
+            "type": "string",
+            "title": "Call Id"
+          },
+          "kind": {
+            "type": "string",
+            "const": "review",
+            "title": "Kind"
+          },
+          "tool": {
+            "type": "string",
+            "title": "Tool"
+          },
+          "operation_id": {
+            "type": "string",
+            "title": "Operation Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "pause_id",
+          "call_id",
+          "kind",
+          "tool",
+          "operation_id"
+        ],
+        "title": "ReviewCard"
+      },
+      "RevisionCheck": {
+        "properties": {
+          "expected_revision": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Expected Revision"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "expected_revision"
+        ],
+        "title": "RevisionCheck"
       },
       "RunRead": {
         "properties": {
@@ -6372,6 +7072,7 @@
             "title": "Revision"
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "required": [
           "id",
@@ -6426,12 +7127,24 @@
             "type": "integer",
             "title": "Cursor"
           },
-          "pending_questions": {
+          "stopping": {
+            "type": "boolean",
+            "title": "Stopping",
+            "default": false
+          },
+          "pending_actions": {
             "items": {
-              "$ref": "#/components/schemas/PendingTaskQuestions"
+              "$ref": "#/components/schemas/TaskActions"
             },
             "type": "array",
-            "title": "Pending Questions"
+            "title": "Pending Actions"
+          },
+          "notices": {
+            "items": {
+              "$ref": "#/components/schemas/OperationNotice"
+            },
+            "type": "array",
+            "title": "Notices"
           },
           "read_only": {
             "type": "boolean",
@@ -6478,7 +7191,9 @@
           "messages",
           "status",
           "run_id",
-          "cursor"
+          "cursor",
+          "pending_actions",
+          "notices"
         ],
         "title": "Snapshot"
       },
@@ -6561,6 +7276,62 @@
           "request_id"
         ],
         "title": "SubmissionCreate"
+      },
+      "TaskActions": {
+        "properties": {
+          "task_id": {
+            "type": "string",
+            "title": "Task Id"
+          },
+          "parent_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parent Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "actions": {
+            "items": {
+              "oneOf": [
+                {
+                  "$ref": "#/components/schemas/QuestionCard"
+                },
+                {
+                  "$ref": "#/components/schemas/ApprovalCard"
+                },
+                {
+                  "$ref": "#/components/schemas/ReviewCard"
+                }
+              ],
+              "discriminator": {
+                "propertyName": "kind",
+                "mapping": {
+                  "approval": "#/components/schemas/ApprovalCard",
+                  "question": "#/components/schemas/QuestionCard",
+                  "review": "#/components/schemas/ReviewCard"
+                }
+              }
+            },
+            "type": "array",
+            "title": "Actions"
+          }
+        },
+        "type": "object",
+        "required": [
+          "task_id",
+          "parent_id",
+          "name",
+          "actions"
+        ],
+        "title": "TaskActions"
       },
       "TaskDetail": {
         "properties": {
@@ -6707,13 +7478,37 @@
             "type": "array",
             "title": "Messages"
           },
-          "questions": {
+          "actions": {
             "items": {
-              "additionalProperties": true,
-              "type": "object"
+              "oneOf": [
+                {
+                  "$ref": "#/components/schemas/QuestionCard"
+                },
+                {
+                  "$ref": "#/components/schemas/ApprovalCard"
+                },
+                {
+                  "$ref": "#/components/schemas/ReviewCard"
+                }
+              ],
+              "discriminator": {
+                "propertyName": "kind",
+                "mapping": {
+                  "approval": "#/components/schemas/ApprovalCard",
+                  "question": "#/components/schemas/QuestionCard",
+                  "review": "#/components/schemas/ReviewCard"
+                }
+              }
             },
             "type": "array",
-            "title": "Questions"
+            "title": "Actions"
+          },
+          "notices": {
+            "items": {
+              "$ref": "#/components/schemas/OperationNotice"
+            },
+            "type": "array",
+            "title": "Notices"
           },
           "artifacts": {
             "items": {
@@ -6755,7 +7550,8 @@
           "sandbox_requested",
           "revision",
           "messages",
-          "questions",
+          "actions",
+          "notices",
           "artifacts"
         ],
         "title": "TaskDetail"
@@ -7057,6 +7853,70 @@
         ],
         "title": "Token"
       },
+      "TrialRequest": {
+        "properties": {
+          "expected_revision": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Expected Revision"
+          },
+          "prompt": {
+            "type": "string",
+            "maxLength": 32000,
+            "pattern": "\\S",
+            "title": "Prompt"
+          },
+          "request_id": {
+            "type": "string",
+            "maxLength": 128,
+            "pattern": "\\S",
+            "title": "Request Id"
+          },
+          "card_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Card Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "expected_revision",
+          "prompt",
+          "request_id",
+          "card_id"
+        ],
+        "title": "TrialRequest"
+      },
+      "TrialStarted": {
+        "properties": {
+          "conversation_id": {
+            "type": "string",
+            "title": "Conversation Id"
+          },
+          "task_id": {
+            "type": "string",
+            "title": "Task Id"
+          },
+          "version_id": {
+            "type": "string",
+            "title": "Version Id"
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Revision"
+          }
+        },
+        "type": "object",
+        "required": [
+          "conversation_id",
+          "task_id",
+          "version_id",
+          "revision"
+        ],
+        "title": "TrialStarted"
+      },
       "UserRead": {
         "properties": {
           "id": {
@@ -7130,6 +7990,22 @@
           "type"
         ],
         "title": "ValidationError"
+      },
+      "VersionConsent": {
+        "properties": {
+          "expected_published_version": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Expected Published Version"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "expected_published_version"
+        ],
+        "title": "VersionConsent"
       }
     },
     "securitySchemes": {

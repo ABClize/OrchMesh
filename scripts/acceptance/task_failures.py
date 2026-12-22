@@ -145,7 +145,7 @@ def scenario(data, pg):
             )
 
             cid, question = app.start("EXPIRE", "expiring")
-            item = app.wait(cid, question, "waiting")["questions"][0]
+            item = app.wait(cid, question, "waiting")["actions"][0]
             interrupted_cid, interrupted = app.start("KILL_MODEL", "interrupt-request")
             assert inflight.wait(12)
             issued = len(model.requests)
@@ -171,9 +171,12 @@ def scenario(data, pg):
                 app.client.post(
                     f"tasks/{question}/answers",
                     json={
-                        "pause_id": item["pauseId"],
-                        "call_id": item["callId"],
-                        "answer": {"answers": [{"id": "region", "selected": ["A"]}]},
+                        "pause_id": item["pause_id"],
+                        "call_id": item["call_id"],
+                        "answer": {
+                            "kind": "question",
+                            "answers": [{"id": "region", "selected": ["A"]}],
+                        },
                     },
                 ).status_code
                 == 409

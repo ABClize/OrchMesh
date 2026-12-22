@@ -75,7 +75,12 @@ async def test_model_selection_capabilities_ownership_and_snapshot(app):
         # Child requests inherit the admitted parent's model, including its effort.
         token = await start(manager, second.id)
         result = await delegate(
-            manager, token, "call", await published(manager, owner), "child", "child"
+            manager,
+            token,
+            "call",
+            await published(manager, owner),
+            "child",
+            delivery="report",
         )
         child_id = result["task_id"]
         async with app.state.db.sessions() as session:

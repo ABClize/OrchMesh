@@ -85,12 +85,16 @@ export function SessionRecordDetail({
         <section>
           <h4>
             {labels === "friendly"
-              ? output.isError
-                ? "返回结果 · 调用失败"
-                : "返回结果"
-              : output.isError
-                ? "tool/result · isError: true"
-                : "tool/result"}
+              ? output.isUnknown
+                ? "返回结果 · 结果未知"
+                : output.isError
+                  ? "返回结果 · 调用失败"
+                  : "返回结果"
+              : output.isUnknown
+                ? "tool/result · isUnknown: true"
+                : output.isError
+                  ? "tool/result · isError: true"
+                  : "tool/result"}
           </h4>
           {contentText(output.content) ? (
             <pre className="session-readable-text">

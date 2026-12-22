@@ -139,9 +139,7 @@ def task_query(filters: TaskFilters, attached: list[str]) -> Select:
         statement = statement.where(Task.id.in_(attached))
     if filters.agent_id:
         statement = statement.where(
-            TaskInput.execution_spec["agent_id"]
-            .as_string()
-            .in_([filters.agent_id, "draft:" + filters.agent_id])
+            TaskInput.execution_spec["agent_id"].as_string() == filters.agent_id
         )
     if filters.period:
         since = datetime.now(UTC) - timedelta(days=int(filters.period))

@@ -11,7 +11,18 @@ type Snapshot = {
   session_id: string;
   model: string;
   boundary: "pydantic-ai-request";
-  input: { system: string | null; messages: unknown[]; tools: unknown[] };
+  input: {
+    system: string | null;
+    messages: unknown[];
+    tools: unknown[];
+    omitted_messages?: number;
+    context?: {
+      policy?: string;
+      check_preferences_at_send?: boolean;
+      check_history_at_send?: boolean;
+      reference_data?: boolean;
+    };
+  };
 };
 function object(value: unknown): Record<string, unknown> | null {
   return value !== null && typeof value === "object" && !Array.isArray(value)
@@ -87,6 +98,21 @@ export function EffectivePrompt({
           {active
             ? "尚未记录模型输入，生成后会自动显示。"
             : "未保存本次模型输入，请重新运行任务后查看。"}
+        </p>
+      )}
+      {snapshot?.input.context?.policy && (
+        <p className="text-xs text-muted-foreground">
+          {typeof snapshot.input.omitted_messages === "number" &&
+          snapshot.input.omitted_messages > 0
+            ? `本次请求省略了开头 ${snapshot.input.omitted_messages} 条记录。 `
+            : null}
+          历史工具结果可能只显示摘要，完整记录可在任务时间线查看。
+          {snapshot.input.context.check_preferences_at_send &&
+            "此处不显示个人偏好正文。"}
+          {snapshot.input.context.check_history_at_send &&
+            "历史依据在发送前按权限筛选，面板不显示片段正文。"}
+          {snapshot.input.context.reference_data &&
+            "本次附带的参考资料已隐藏。"}
         </p>
       )}
       {snapshot && <JsonTree key={taskId} data={snapshot} actions={refresh} />}

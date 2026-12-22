@@ -2,6 +2,7 @@
 import "@testing-library/jest-dom/vitest";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -40,6 +41,7 @@ const clients: QueryClient[] = [];
 const originalScrollIntoView = HTMLElement.prototype.scrollIntoView;
 const agent = (id: string, name: string, owner_id = "owner-one"): Agent => ({
   id,
+  revision: 1,
   name,
   owner_id,
   owner: owner_id === "owner-one" ? "one@example.com" : "two@example.com",
@@ -83,7 +85,10 @@ beforeEach(() => {
       };
     if (path === "/admin/agents/delete" && method === "POST") {
       const result = await removeAgents(body);
-      const ids = (body as { agent_ids: string[] }).agent_ids;
+      const ids = Object.keys(
+        (body as { expected_revisions: Record<string, number> })
+          .expected_revisions,
+      );
       agents = agents.map((row) =>
         ids.includes(row.id)
           ? { ...row, status: "已删除", can_delete: false }
@@ -324,7 +329,7 @@ test("bulk Agent deletion preserves selection on cancel and failure then refresh
   fireEvent.click(screen.getByRole("button", { name: "确认删除" }));
   await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
   expect(removeAgents).toHaveBeenLastCalledWith({
-    agent_ids: ["agent-a", "agent-b"],
+    expected_revisions: { "agent-a": 1, "agent-b": 1 },
   });
   expect(removeAgents).toHaveBeenCalledTimes(2);
   expect(screen.queryByRole("toolbar")).toBeNull();
@@ -333,6 +338,30 @@ test("bulk Agent deletion preserves selection on cancel and failure then refresh
     counts: { agents: 0 },
   });
   expect(query.getQueryState(["agents", "mine"])?.isInvalidated).toBe(true);
+});
+
+test("a refresh never substitutes a newer revision in an open confirmation", async () => {
+  const query = await page();
+  fireEvent.click(screen.getByRole("button", { name: "多选" }));
+  fireEvent.click(screen.getByRole("checkbox", { name: "选择智能体 agent-a" }));
+  fireEvent.click(screen.getByRole("button", { name: "批量删除（1）" }));
+  removeAgents.mockRejectedValueOnce(new Error("智能体已更新，请重新选择。"));
+  agents[0] = { ...agents[0], revision: 3, name: "新版 A" };
+  await act(async () => {
+    await query.invalidateQueries({ queryKey: ["admin", "agents"] });
+  });
+  expect(screen.getByText(/修订 1/)).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "确认删除" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("智能体已更新");
+  expect(removeAgents).toHaveBeenCalledWith({
+    expected_revisions: { "agent-a": 1 },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "取消" }));
+  await screen.findByText("新版 A");
+  expect(
+    screen.getByRole("checkbox", { name: "选择智能体 agent-a" }),
+  ).not.toBeChecked();
+  expect(screen.queryByRole("toolbar")).toBeNull();
 });
 
 test("Agent filters clear hidden selection and archived rows remain ineligible", async () => {
@@ -363,9 +392,10 @@ test("Agent filters clear hidden selection and archived rows remain ineligible",
   expect(
     screen.getByRole("checkbox", { name: "选择本页可删除的智能体" }),
   ).toBeDisabled();
-  await menu("archived");
-  expect(screen.getByRole("menuitem", { name: "查看智能体" })).toBeTruthy();
-  expect(screen.queryByRole("menuitem", { name: "删除智能体" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "已删除助手" })).toBeNull();
+  expect(
+    screen.queryByRole("button", { name: "记录 archived 的操作" }),
+  ).toBeNull();
   expect(removeAgents).not.toHaveBeenCalled();
 });
 
@@ -381,7 +411,9 @@ test("single Agent deletion on the final page clamps to an existing page", async
   expect(screen.getByRole("heading", { name: "删除此智能体？" })).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "确认删除" }));
   await screen.findByText("助手 0");
-  expect(removeAgents).toHaveBeenCalledWith({ agent_ids: ["agent-50"] });
+  expect(removeAgents).toHaveBeenCalledWith({
+    expected_revisions: { "agent-50": 1 },
+  });
   expect(screen.getByText("第 1/1 页 · 1–50 条，共 50 条")).toBeTruthy();
   expect(screen.getByRole("button", { name: "上一页" })).toBeDisabled();
 });

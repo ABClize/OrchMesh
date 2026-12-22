@@ -81,7 +81,7 @@ export function ContextEditor({
             </DialogTitle>
             <DialogDescription>
               {kind === "memory"
-                ? "修改会用于之后的任务，不受智能体发布版本影响。"
+                ? "只保存长期偏好。每条最多 1024 个字符，优先使用当前助手的专属偏好。"
                 : "修改后可用于草稿试运行。要更新已发布智能体使用的资料，请重新发布。"}
             </DialogDescription>
           </DialogHeader>
@@ -140,9 +140,14 @@ export function ContextEditor({
                   onChange={(event) => setContent(event.target.value)}
                   disabled={busy}
                   className="min-h-40"
-                  maxLength={32000}
+                  maxLength={kind === "memory" ? 1024 : 32000}
                   required
                 />
+                {kind === "memory" && (
+                  <p className="text-right text-xs text-muted-foreground">
+                    {content.length} / 1024
+                  </p>
+                )}
               </Field>
               <div className="flex justify-end gap-2">
                 <Button

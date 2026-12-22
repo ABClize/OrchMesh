@@ -3,53 +3,51 @@
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import HTTPException
-from pydantic import MISSING, Field
-from pydantic_ai import RunContext
+from pydantic import MISSING, Field, StrictBool
+from pydantic_ai import RunContext, ToolReturn
 from pydantic_ai.toolsets import FunctionToolset
 from pydantic_core import to_jsonable_python
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..storage import AgentDefinition, Conversation, Knowledge, Task
+from ..storage import AgentDefinition, Conversation, Task
 from . import skill_tools
 from .authoring import agent_author
 from .catalog import (
-    MAX_BINDINGS,
     SUMMARY_LENGTH,
-    AgentDescription,
-    AgentInstructions,
-    AgentName,
-    Capability,
-    Definition,
     Keywords,
     PageOffset,
     PageSize,
-    SkillBinding,
     page_info,
     search_catalog,
 )
 from .coordination import authorized
-from .dependencies import RunDeps, local_write, operation_key
-from .mcp import McpBinding, agent_mcp_choices, freeze_agent_mcps
+from .dependencies import RunDeps, operation_key
+from .mcp import McpBinding, agent_mcp_choices
+from .operations import apply_local
+from .publication import (
+    MAX_BINDINGS,
+    AgentDescription,
+    AgentDraftInput,
+    AgentInstructions,
+    AgentName,
+    Capability,
+    Revision,
+    SkillBinding,
+    save_draft,
+    successful_trials,
+)
 from .skill_authoring import save_from_task
-from .skills import freeze_skills
 from .tool_errors import PlatformToolError, validate_tool_arguments
 
-
-class SkillRef(SkillBinding, extra="forbid", strict=True):
-    """Bind exactly the public revision selected by the author."""
-
-
-class McpRef(McpBinding, extra="forbid", strict=True):
-    """Use an owned connection ID. Credentials stay on the platform."""
-
-
+Example = Annotated[str, Field(max_length=32000, pattern=r"\S")]
+DraftAction = Literal["trial", "publish"]
 Identifier = Annotated[str, Field(min_length=1, max_length=64)]
-SkillRefs = Annotated[list[SkillRef], Field(max_length=MAX_BINDINGS)]
-McpRefs = Annotated[list[McpRef], Field(max_length=MAX_BINDINGS)]
+SkillRefs = Annotated[list[SkillBinding], Field(max_length=MAX_BINDINGS)]
+McpRefs = Annotated[list[McpBinding], Field(max_length=MAX_BINDINGS)]
 
 
 def register(group: FunctionToolset[RunDeps]) -> None:
@@ -118,27 +116,121 @@ async def inspect_skill(
         )
 
 
+async def _draft_state(session: AsyncSession, agent: AgentDefinition) -> dict:
+    # A candidate is created on trial admission, even if the run later fails.
+    tested = agent.candidate_version is not None and bool(
+        await session.scalar(select(successful_trials(agent).exists()))
+    )
+    return {
+        "revision": agent.revision,
+        "candidate_version": agent.candidate_version,
+        "published_version": agent.published_version,
+        "publication_scope": "所有平台用户",
+        "task_reuse": "允许同一主任务内复用已共享的委派任务"
+        if agent.draft.get("shareable")
+        else "关闭复用，发布后仍可直接使用和接受普通委派",
+        "has_successful_trial": tested,
+    }
+
+
+async def _card(
+    session: AsyncSession,
+    agent: AgentDefinition,
+    *,
+    changed: list[str],
+    example: str | None,
+    action: DraftAction | None = None,
+) -> dict:
+    state = await _draft_state(session, agent)
+    if action == "publish" and not state["has_successful_trial"]:
+        action = "trial"
+    return {
+        "kind": "orchmesh.agent-draft",
+        "draft_id": agent.id,
+        "card_id": str(uuid.uuid4()),
+        "status": "draft",
+        "name": agent.name,
+        **state,
+        "changed_fields": changed,
+        "definition": agent.draft,
+        **({"action": action} if action else {}),
+        **({"example": example} if example else {}),
+    }
+
+
+def _display(card: dict) -> ToolReturn:
+    # Harness persists the full card. The next provider request needs only
+    # the receipt, never another copy of the instructions or sample input.
+    receipt = {
+        k: v for k, v in card.items() if k not in {"card_id", "definition", "example"}
+    }
+    receipt["next_step"] = (
+        "已展示核对卡，未提交发布。请作者选择成功试跑并亲自确认。"
+        if card.get("action") == "publish"
+        else "已有试运行卡。仅作者能在卡片上提交样例，助手不能代跑。"
+    )
+    return ToolReturn(return_value=receipt, metadata={"agent_card": card})
+
+
 async def list_agent_drafts(
     ctx: RunContext[RunDeps],
     id: Identifier | MISSING = MISSING,
     query: Keywords = "",
     limit: PageSize = 5,
     offset: PageOffset = 0,
+    action: DraftAction | MISSING = MISSING,
+    example: Example | MISSING = MISSING,
 ):
-    """Find draft summaries. Supply id alone to read a full draft before editing."""
+    """Find owned summaries. Supply id alone to read one full draft before editing.
+
+    With id, action=trial shows an editable example. action=publish shows
+    confirmation after a successful trial, otherwise a trial card. Check the
+    returned action. Neither runs a task nor publishes. All platform users
+    can use published agents. shareable only enables delegated task reuse.
+    """
+    if (action is not MISSING and id is MISSING) or (
+        example is not MISSING and action != "trial"
+    ):
+        raise PlatformToolError(
+            "INVALID_DRAFT_ACTION",
+            "Supply id for an action. Only action=trial accepts an example.",
+        )
     async with author_session(ctx) as (session, task):
         owned = (
             AgentDefinition.owner_id == task.owner_id,
             AgentDefinition.archived.is_(False),
         )
         if id is not MISSING:
-            draft = await session.scalar(
-                select(AgentDefinition.draft).where(*owned, AgentDefinition.id == id)
+            agent = await session.scalar(
+                select(AgentDefinition).where(*owned, AgentDefinition.id == id)
             )
-            return {"agents": [] if draft is None else [{"id": id, "draft": draft}]}
+            if agent is None:
+                return {"agents": []}
+            if action is not MISSING:
+                return _display(
+                    await _card(
+                        session,
+                        agent,
+                        changed=[],
+                        action=action,
+                        example=None if example is MISSING else example,
+                    )
+                )
+            return {
+                "agents": [
+                    {
+                        "id": agent.id,
+                        "draft": agent.draft,
+                        **await _draft_state(session, agent),
+                    }
+                ]
+            }
         catalog = (
             select(
-                AgentDefinition.id, AgentDefinition.name, AgentDefinition.description
+                AgentDefinition.id,
+                AgentDefinition.revision,
+                AgentDefinition.name.label("name"),
+                AgentDefinition.draft["description"].as_string().label("description"),
             )
             .where(*owned)
             .subquery()
@@ -230,6 +322,7 @@ async def save_skill_draft(
 async def save_agent_draft(
     ctx: RunContext[RunDeps],
     id: Identifier | MISSING = MISSING,
+    expected_revision: Revision | MISSING = MISSING,
     name: AgentName | MISSING = MISSING,
     description: AgentDescription | MISSING = MISSING,
     instructions: AgentInstructions | MISSING = MISSING,
@@ -237,16 +330,26 @@ async def save_agent_draft(
     skills: SkillRefs | MISSING = MISSING,
     knowledge_ids: list[str] | MISSING = MISSING,
     mcps: McpRefs | MISSING = MISSING,
+    shareable: Annotated[
+        StrictBool,
+        Field(description="仅控制委派任务复用。发布后所有平台用户都能使用。"),
+    ]
+    | MISSING = MISSING,
+    example: Example | MISSING = MISSING,
 ):
     """Save an editable agent draft. Publication requires user confirmation.
 
-    Create with name and instructions. The default tools are execution and web.
-    To edit, copy id from list_agent_drafts and supply only changed fields.
+    Create with name and instructions. Tools default to []. Only enable
+    shareable for explicitly requested task reuse. An optional example
+    prefills the author's trial form on this card. No second card is needed.
+    To edit, read list_agent_drafts(id), pass its id and revision as
+    expected_revision and supply only changed fields. Omit both on create.
     Omitted fields retain their values. Use [] to clear bindings. Bind MCP
     connections by id from list_mcp_servers. Publishing shares these connections.
     """
     args = _supplied(
         id=id,
+        expected_revision=expected_revision,
         name=name,
         description=description,
         instructions=instructions,
@@ -254,78 +357,62 @@ async def save_agent_draft(
         skills=skills,
         knowledge_ids=knowledge_ids,
         mcps=mcps,
+        shareable=shareable,
+        example=example,
     )
     async with author_session(ctx) as (session, task):
-        return await local_write(session, task, ctx, args, _save_agent)
+        result = await apply_local(
+            session, task, operation_key(ctx), "save_agent_draft", args, _save_agent
+        )
+        return (
+            _display(result) if result.get("kind") == "orchmesh.agent-draft" else result
+        )
 
 
-async def _save_agent(session: AsyncSession, task: Task, args: dict, key: str) -> dict:
-    identifier = args.get("id") or str(uuid.uuid5(uuid.NAMESPACE_URL, key))
-    agent = await session.get(
-        AgentDefinition,
-        identifier,
-        with_for_update=True,
-        populate_existing=True,
-    )
-    if args.get("id") and agent is None:
-        raise PlatformToolError(
-            "AGENT_DRAFT_NOT_FOUND",
-            "Draft not found. Copy an id from list_agent_drafts. "
-            "Omit id only to create a new agent.",
+async def _save_agent(session: AsyncSession, task: Task, args: dict) -> dict:
+    agent = None
+    if identifier := args.get("id"):
+        agent = await session.get(
+            AgentDefinition, identifier, with_for_update=True, populate_existing=True
         )
-    if agent and (agent.owner_id != task.owner_id or agent.archived):
-        raise PlatformToolError(
-            "AGENT_DRAFT_UNAVAILABLE",
-            "Draft ownership mismatch or archived draft. "
-            "Use an editable id from list_agent_drafts.",
-        )
-    definition = validate_tool_arguments(
-        Definition,
-        {
-            **(agent.draft if agent else {}),
-            **{k: v for k, v in args.items() if k != "id"},
-        },
-    ).model_dump()
-    try:
-        await freeze_skills(session, definition["skills"])
-    except ValueError:
-        raise PlatformToolError(
-            "SKILL_BINDING_UNAVAILABLE",
-            "Skill binding unavailable. Use find_skill and "
-            "inspect_skill(scope=catalog) to check id and revision.",
-        ) from None
-    try:
-        await freeze_agent_mcps(session, task.owner_id, definition["mcps"])
-    except HTTPException as error:
-        if error.status_code != 422:
-            raise
-        raise PlatformToolError(
-            "MCP_BINDING_UNAVAILABLE",
-            "MCP binding unavailable. Copy owned connection IDs "
-            "from list_mcp_servers. The OrchMesh switch does not "
-            "control other agents' bindings.",
-        ) from None
-    for knowledge_id in definition["knowledge_ids"]:
-        knowledge = await session.get(Knowledge, knowledge_id)
-        if not knowledge or knowledge.owner_id != task.owner_id:
+        if agent is None:
             raise PlatformToolError(
-                "KNOWLEDGE_UNAVAILABLE",
-                "Knowledge must belong to the author. "
-                "Check the selected knowledge_ids.",
+                "AGENT_DRAFT_NOT_FOUND",
+                "Draft not found. Copy an id from list_agent_drafts. "
+                "Omit id only to create a new agent.",
             )
-    if agent is None:
-        agent = AgentDefinition(
-            id=identifier, owner_id=task.owner_id, name=definition["name"]
+        if agent.owner_id != task.owner_id or agent.archived:
+            raise PlatformToolError(
+                "AGENT_DRAFT_UNAVAILABLE",
+                "Draft ownership mismatch or archived draft. "
+                "Use an editable id from list_agent_drafts.",
+            )
+    previous = agent.draft if agent else {}
+    patch = {k: v for k, v in args.items() if k in AgentDraftInput.model_fields}
+    if agent and not patch:
+        raise PlatformToolError(
+            "EMPTY_DRAFT_EDIT",
+            "Supply changed fields or use list_agent_drafts(id, action=...).",
         )
-        session.add(agent)
-    agent.name, agent.description, agent.draft = (
-        definition["name"],
-        definition["description"],
-        definition,
+    draft = validate_tool_arguments(AgentDraftInput, {**previous, **patch})
+    try:
+        agent = await save_draft(
+            session, task.owner_id, draft, agent, args.get("expected_revision")
+        )
+    except HTTPException as error:
+        if error.status_code == 409:
+            raise PlatformToolError(
+                "STALE_DRAFT",
+                "Read list_agent_drafts(id) again and reapply only intended "
+                "changes with its revision.",
+            ) from None
+        raise PlatformToolError(
+            "INVALID_BINDING",
+            f"Check Skill, MCP and Knowledge bindings. {error.detail}",
+        ) from None
+    return await _card(
+        session,
+        agent,
+        changed=sorted(k for k in patch if agent.draft[k] != previous.get(k)),
+        example=args.get("example"),
     )
-    return {
-        "kind": "orchmesh.agent-draft",
-        "draft_id": identifier,
-        "status": "draft",
-        "definition": definition,
-    }

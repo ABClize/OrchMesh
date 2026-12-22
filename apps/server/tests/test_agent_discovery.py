@@ -26,9 +26,11 @@ async def test_discovery_returns_only_published_active_catalog_entries(app):
                     AgentDefinition(
                         id=identifier,
                         owner_id=owner,
-                        name=identifier,
-                        description="Available helper",
-                        draft={"instructions": "private-instructions"},
+                        draft={
+                            "name": identifier,
+                            "description": "Private preview",
+                            "instructions": "private-instructions",
+                        },
                         published_version="version:" + identifier
                         if published
                         else None,
@@ -54,8 +56,7 @@ async def test_discovery_returns_only_published_active_catalog_entries(app):
                     AgentDefinition(
                         id=identifier,
                         owner_id=owner,
-                        name=identifier,
-                        draft={},
+                        draft={"name": identifier},
                         published_version=version,
                     )
                 )
@@ -69,6 +70,8 @@ async def test_discovery_returns_only_published_active_catalog_entries(app):
         assert result["agents"] == [
             {
                 "id": "published",
+                "deliveries": ["report"],
+                "shareable": False,
                 "version_id": "version:published",
                 "name": "published",
                 "description": "Available helper",
@@ -98,8 +101,10 @@ async def test_discovery_pages_summaries_and_searches_only_published_fields(app)
                     AgentDefinition(
                         id=identifier,
                         owner_id=owner,
-                        name="Private draft",
-                        description="private preview",
+                        draft={
+                            "name": "Private draft",
+                            "description": "private preview",
+                        },
                         published_version=version,
                     )
                 )
@@ -157,7 +162,7 @@ async def test_published_catalog_is_fresh_on_demand_and_absent_from_followup_pro
     async with aclosing(await authenticated(app)) as client:
         owner = uuid.UUID((await client.get("/api/me")).json()["id"])
         cid = (await client.post("/api/conversations")).json()["id"]
-        aid = await published(manager, owner, name="Catalog Helper")
+        aid = await published(manager, owner, name="Catalog Helper", shareable=True)
 
         async def request(label):
             tid = await manager.admit(owner, cid, label, label)
@@ -174,6 +179,7 @@ async def test_published_catalog_is_fresh_on_demand_and_absent_from_followup_pro
 
         first = await request("one")
         assert first[0]["name"] == "Catalog Helper" and "只提供报价" not in str(first)
+        assert first[0]["shareable"] is True
         async with manager.db.sessions.begin() as session:
             agent = await session.get(AgentDefinition, aid)
             updated = AgentVersion(
@@ -192,6 +198,8 @@ async def test_published_catalog_is_fresh_on_demand_and_absent_from_followup_pro
             {
                 "id": aid,
                 "version_id": "two",
+                "deliveries": ["report"],
+                "shareable": False,
                 "name": "Next Helper",
                 "description": "Current capability",
             }

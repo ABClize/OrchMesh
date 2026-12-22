@@ -23,7 +23,7 @@ TARGET = "华东运费核算"
 AUTHOR = "save_agent_draft"
 WRITE = "帮我创建一名核对订单的助手"
 DRAFT = {"name": "核对助手", "instructions": "核对金额，仅输出差额。", "tools": []}
-GUIDE = "创建专用智能体"
+GUIDE = "# Skill: agent-creator"
 
 
 def compact(value):
@@ -34,7 +34,7 @@ def tools(body):
     return {tool["function"]["name"] for tool in body.get("tools", [])}
 
 
-def seed(conn, owner):
+def seed(conn, owner, baseline):
     # Deterministic UUIDs, actual user-facing published catalog projection.
     with conn.transaction():
         for i in range(100):
@@ -47,20 +47,28 @@ def seed(conn, owner):
                 "tools": [],
                 "skills": [],
                 "knowledge_ids": [],
-                "knowledge": [],
+                "shareable": False,
                 "mcps": [],
             }
-            conn.execute(
-                "INSERT INTO agent_definition "
-                "(id,owner_id,name,description,draft,published_version,"
-                "archived,created_at)"
-                " VALUES (%s,%s,%s,%s,%s,%s,false,'2026-12-21')",
-                (aid, owner, cfg["name"], cfg["description"], Json(cfg), vid),
-            )
+            if baseline:
+                conn.execute(
+                    "INSERT INTO agent_definition "
+                    "(id,owner_id,name,description,draft,published_version,"
+                    "archived,created_at)"
+                    " VALUES (%s,%s,%s,%s,%s,%s,false,'2026-12-21')",
+                    (aid, owner, cfg["name"], cfg["description"], Json(cfg), vid),
+                )
+            else:
+                conn.execute(
+                    "INSERT INTO agent_definition "
+                    "(id,owner_id,draft,published_version,revision,archived,created_at)"
+                    " VALUES (%s,%s,%s,%s,1,false,'2026-12-21')",
+                    (aid, owner, Json(cfg), vid),
+                )
             conn.execute(
                 "INSERT INTO agent_version (id,agent_id,definition,created_at)"
                 " VALUES (%s,%s,%s,'2026-12-21')",
-                (vid, aid, Json(cfg)),
+                (vid, aid, Json({**cfg, "knowledge": []})),
             )
     return str(uuid5(NAMESPACE_DNS, "orchmesh.example.agent-42"))
 
@@ -86,9 +94,7 @@ class Scenario:
                 if "confirm" not in seen:
                     return ask("confirm")
             if "save" not in seen:
-                item = call("save", AUTHOR)
-                item["tool_calls"][0]["function"]["arguments"] = compact(DRAFT)
-                return item
+                return call("save", AUTHOR, **DRAFT)
         if self.phase == "find":
             if "activate" not in seen:
                 return call("activate", "load_capability", id="collaboration")
@@ -195,7 +201,7 @@ def run(checkout, baseline=False, encoder=None):
         dsn, db = connect(*pg)
         with db, api(data, model, admin, dsn, checkout=checkout) as app:
             empty = sc.request(app, "empty", "你好")
-            target = seed(db, app.get("me")["id"])
+            target = seed(db, app.get("me")["id"], baseline)
             hundred = sc.request(app, "hundred", "你好")
             assert (TARGET in compact(hundred)) == baseline
             if not baseline:
@@ -210,14 +216,15 @@ def run(checkout, baseline=False, encoder=None):
                 } & tools(empty)
             sc.phase = "write"
             cid, tid = app.start(WRITE, sc.phase)
-            (q,) = app.wait(cid, tid, "waiting")["questions"]
+            action_field = "questions" if baseline else "actions"
+            (q,) = app.wait(cid, tid, "waiting")[action_field]
 
         docker("kill", pg[0])
         docker("start", pg[0])
         dsn, db = connect(*pg)
         with db, api(data, model, admin, dsn, checkout=checkout) as app:
-            assert app.wait(cid, tid, "waiting")["questions"] == [q]
-            assert submit(app, tid, q, "East") == 200
+            assert app.wait(cid, tid, "waiting")[action_field] == [q]
+            assert submit(app, tid, q, "East", baseline=baseline) == 200
             assert app.wait(cid, tid)["result"] == "OK"
             initial = sc.report(app, tid)
             assert "East" in sc.results["write"]["confirm"]
@@ -231,7 +238,7 @@ def run(checkout, baseline=False, encoder=None):
                     assert "save_skill_draft" not in tools(turn)
             follow = sc.request(app, "next", "谢谢", cid)
             if not baseline:
-                assert tools(follow) == tools(empty)
+                assert tools(follow) == tools(empty) | {"search_history"}
                 assert GUIDE not in compact(follow)
                 assert "orchmesh.agent-draft" in compact(follow)
             check_explicit(app, sc)

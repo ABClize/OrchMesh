@@ -60,7 +60,12 @@ class Conversation(Base):
     session_fork: Mapped[dict | None] = mapped_column(JSON)
     history_notice: Mapped[str | None] = mapped_column(Text)
     agent_id: Mapped[str | None] = mapped_column(String(64))
-    creator: Mapped[bool] = mapped_column(default=False)
+    # Consent for live history, or the exact candidate of a trial.
+    agent_version: Mapped[str | None] = mapped_column(String(64))
+    trial_revision: Mapped[int | None] = mapped_column(BigInteger)
+    # Presentation link only. This never grants access to a trial or a draft.
+    trial_card_id: Mapped[uuid.UUID | None] = mapped_column()
+    memory_enabled: Mapped[bool] = mapped_column(default=True)
     skill_trial: Mapped[dict | None] = mapped_column(JSON)
 
     id: Mapped[str] = mapped_column(String(128), primary_key=True)
@@ -91,14 +96,33 @@ class AgentDefinition(Base):
         String(64), primary_key=True, default=lambda: str(uuid.uuid4())
     )
     owner_id: Mapped[uuid.UUID] = mapped_column(index=True)
-    name: Mapped[str] = mapped_column(String(120))
-    description: Mapped[str] = mapped_column(Text, default="")
-    draft: Mapped[dict] = mapped_column(JSON, default=dict)
+    draft: Mapped[dict] = mapped_column(JSON)
+    revision: Mapped[int] = mapped_column(BigInteger, default=1)
+    candidate_version: Mapped[str | None] = mapped_column(String(64))
     published_version: Mapped[str | None] = mapped_column(String(64))
     archived: Mapped[bool] = mapped_column(default=False)
     created_at: Mapped[str] = mapped_column(
         default=lambda: datetime.now(UTC).isoformat()
     )
+
+    @hybrid_property
+    def name(self) -> str:
+        return self.draft.get("name", "")
+
+    @name.inplace.expression
+    @classmethod
+    def _name(cls):
+        return cls.draft["name"].as_string()
+
+    @property
+    def description(self) -> str:
+        return self.draft.get("description", "")
+
+    def withdraw(self, *, archive: bool = False) -> None:
+        if not self.archived:
+            self.candidate_version = self.published_version = None
+            self.archived = archive
+            self.revision += 1
 
 
 class AgentVersion(Base):
@@ -108,6 +132,8 @@ class AgentVersion(Base):
     )
     agent_id: Mapped[str] = mapped_column(String(64), index=True)
     definition: Mapped[dict] = mapped_column(JSON)
+    accepted_trial_task_id: Mapped[str | None] = mapped_column(String(64))
+    published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[str] = mapped_column(
         default=lambda: datetime.now(UTC).isoformat()
     )
@@ -250,8 +276,8 @@ class Task(Base):
     conversation_id: Mapped[str] = mapped_column(String(128), index=True)
     root_id: Mapped[str] = mapped_column(String(64), index=True)
     parent_id: Mapped[str | None] = mapped_column(String(64), index=True)
-    request_key: Mapped[str] = mapped_column(String(128))
-    version_id: Mapped[str | None] = mapped_column(String(64))
+    request_key: Mapped[str | None] = mapped_column(String(128))
+    version_id: Mapped[str | None] = mapped_column(String(64), index=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=now_utc
     )
@@ -284,6 +310,9 @@ class Task(Base):
         CheckConstraint(
             "length(request_key) BETWEEN 1 AND 128", name="task_key_length"
         ),
+        CheckConstraint(
+            "parent_id IS NOT NULL OR request_key IS NOT NULL", name="task_root_request"
+        ),
         CheckConstraint("writer_epoch >= 0 AND revision >= 0", name="task_counters"),
         CheckConstraint(
             "outcome IN ('succeeded','failed','cancelled','expired')",
@@ -314,15 +343,6 @@ class Task(Base):
             unique=True,
             postgresql_where=parent_id.is_(None),
             sqlite_where=parent_id.is_(None),
-        ),
-        Index(
-            "uq_task_work",
-            owner_id,
-            root_id,
-            request_key,
-            unique=True,
-            postgresql_where=parent_id.is_not(None),
-            sqlite_where=parent_id.is_not(None),
         ),
         Index(
             "uq_task_active_root",
@@ -359,12 +379,21 @@ class Task(Base):
 
     @property
     def definition(self) -> dict:
-        base = self.version.definition if self.version else {}
-        return {**base, **self.inputs.execution_spec.get("definition", {})}
+        local = self.inputs.execution_spec.get("definition", {})
+        if self.version is None:
+            return dict(local)
+        result = dict(self.version.definition)
+        if "skills" in local:
+            result["skills"] = local["skills"]
+        return result
 
     @property
     def agent_id(self) -> str | None:
         return self.inputs.execution_spec.get("agent_id")
+
+    @property
+    def trial(self) -> bool:
+        return self.inputs.execution_spec.get("trial") is True
 
     @property
     def session_id(self) -> str:
@@ -416,7 +445,7 @@ class PendingAction(Base):
     resolution: Mapped[dict | None] = mapped_column(JSON_VALUE)
     __table_args__ = (
         CheckConstraint(
-            "kind IN ('question','wait','review','join')", name="action_kind"
+            "kind IN ('question','wait','review','join','approval')", name="action_kind"
         ),
         CheckConstraint("wait_mode IN ('any','all')", name="action_mode"),
         CheckConstraint(
@@ -443,18 +472,22 @@ class Operation(Base):
     operation_id: Mapped[str] = mapped_column(String(128), primary_key=True)
     writer_epoch: Mapped[int] = mapped_column(BigInteger)
     tool: Mapped[str] = mapped_column(String(256))
-    input_ref: Mapped[str] = mapped_column(String(64))
+    # Older workspace operations did not persist version and timeout guards.
+    request_ref: Mapped[str | None] = mapped_column(String(64))
+    effect_ref: Mapped[str] = mapped_column(String(64))
+    lookup_tool: Mapped[str | None] = mapped_column(String)
     registered_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=now_utc
     )
+    acknowledged_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     receipt: Mapped[dict | None] = mapped_column(JSON_VALUE)
     __table_args__ = (
         Index(
             "uq_task_inflight",
             task_id,
             unique=True,
-            postgresql_where=receipt.is_(None),
-            sqlite_where=receipt.is_(None),
+            postgresql_where=receipt.is_(None) & acknowledged_at.is_(None),
+            sqlite_where=receipt.is_(None) & acknowledged_at.is_(None),
         ),
     )
 

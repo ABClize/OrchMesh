@@ -107,6 +107,7 @@ async def test_published_agent_uses_only_shared_author_mcp(app, transport, loadi
         endpoint(transport) as (url, effects, methods),
     ):
         app.state.manager.settings.mcp_trusted_origins = [url.rsplit("/", 1)[0]]
+        manager.settings.mcp_trusted_tools = {url: ["get_marker"]}
         author_id = uuid.UUID((await author.get("/api/me")).json()["id"])
         caller_id = uuid.UUID((await caller.get("/api/me")).json()["id"])
         shared = (
@@ -176,12 +177,12 @@ async def test_published_agent_uses_only_shared_author_mcp(app, transport, loadi
         assert spec["name"] == "mcp__shared__get_marker"
         assert spec["deferred"] == (loading == "on-demand")
         assert tool(spec).defer_loading == spec["deferred"]
-        assert (methods == after_probe) == spec["deferred"]
-        if spec["deferred"]:
-            assert set(configs[0]) == {"serverName", "snapshot"}
-            assert "header-proof" not in str(configs)
-            assert await discover(configs, manager.settings) == (specs, [])
-            assert methods == after_probe
+        # Eager affects model visibility only. Both modes must use the exact
+        # reviewed catalog, without contacting the remote during discovery.
+        assert set(configs[0]) == {"serverName", "snapshot"}
+        assert "header-proof" not in str(configs)
+        assert await discover(configs, manager.settings) == (specs, [])
+        assert methods == after_probe
         assert "acceptance-token" not in str(spec)
         # Saving an unchanged editor must not rotate the grant to this active task.
         saved = await author.put(f"/api/mcp/{shared['id']}", json={"url": url})
@@ -191,7 +192,7 @@ async def test_published_agent_uses_only_shared_author_mcp(app, transport, loadi
         # Tool.from_schema accepts arbitrary Python values. The platform must
         # reject invalid input before reserving a receipt or contacting MCP.
         traffic = methods.copy()
-        with pytest.raises(ModelRetry):
+        with pytest.raises(ModelRetry, match=r"value: type"):
             await invoke(manager, token, spec["name"], {"value": 42}, "call", turn=turn)
         assert methods == traffic and not effects
         for attempt in range(2):
@@ -206,6 +207,53 @@ async def test_published_agent_uses_only_shared_author_mcp(app, transport, loadi
         assert effects == ["once"]
         if transport == "sse":
             assert "GET" in methods and "POST" in methods
+
+
+@pytest.mark.parametrize(
+    ("item", "expected"),
+    [
+        ({"count": "private-value"}, "items.0.count: type"),
+        ({}, "items.0.count: required"),
+        ({"count": 2, "private-key": "private-value"}, "items.0: additionalProperties"),
+        (
+            {"count": 2, "labels": {"private-key": "private-value"}},
+            "items.0.labels.<field>: type",
+        ),
+    ],
+)
+async def test_mcp_retry_reports_only_declared_fields_and_error_category(
+    item, expected
+):
+    spec = {
+        "name": "mcp__orders__check",
+        "description": "Check a batch",
+        "deferred": True,
+        "schema": {
+            "type": "object",
+            "properties": {
+                "items": {"type": "array", "items": {"$ref": "#/$defs/Item"}}
+            },
+            "$defs": {
+                "Item": {
+                    "type": "object",
+                    "properties": {
+                        "count": {"type": "integer"},
+                        "labels": {
+                            "type": "object",
+                            "additionalProperties": {"type": "integer"},
+                        },
+                    },
+                    "required": ["count"],
+                    "additionalProperties": False,
+                },
+            },
+        },
+    }
+    turn = replace(all_tools(None), external=(spec,))
+    with pytest.raises(ModelRetry) as retry:
+        await invoke(None, None, spec["name"], {"items": [item]}, turn=turn)
+    assert expected in str(retry.value)
+    assert "private" not in str(retry.value)
 
 
 async def connection_for_unselected(client, name):
@@ -376,7 +424,10 @@ async def test_unprobed_and_failed_catalogs_never_contact_the_server_during_disc
             assert methods == traffic and not effects
 
 
-async def test_catalog_refresh_does_not_change_a_tasks_grant(app, monkeypatch):
+@pytest.mark.parametrize("change", ["disable", "delete", "rotate", "switch-to-eager"])
+async def test_unprobed_on_demand_grant_can_expire_without_blocking_other_work(
+    app, change
+):
     manager = configure(app)
     async with (
         aclosing(await authenticated(app)) as client,
@@ -385,10 +436,51 @@ async def test_catalog_refresh_does_not_change_a_tasks_grant(app, monkeypatch):
         manager.settings.mcp_trusted_origins = [url.rsplit("/", 1)[0]]
         saved = await client.post(
             "/api/mcp",
+            json={"name": "optional", "url": url, "tool_loading": "on-demand"},
+        )
+        identifier = saved.json()["id"]
+        path = f"/api/mcp/{identifier}"
+        await client.put(path + "/state", json={"id": identifier, "enabled": True})
+        _, _, tid = await admit(manager, client)
+        if change == "disable":
+            changed = await client.put(
+                path + "/state", json={"id": identifier, "enabled": False}
+            )
+        elif change == "delete":
+            changed = await client.delete(path)
+        else:
+            update = (
+                {"token": "rotated"}
+                if change == "rotate"
+                else {"tool_loading": "eager"}
+            )
+            changed = await client.put(path, json={"url": url, **update})
+        assert changed.status_code == 200
+
+        async with manager.db.sessions() as session:
+            task = await session.get(Task, tid)
+            configs = await profiles(session, manager.settings, task)
+            assert await discover(configs, manager.settings) == ([], ["optional"])
+            with pytest.raises(PlatformToolError, match="MCP_REVOKED"):
+                await profiles(session, manager.settings, task, "optional")
+        assert not methods and not effects
+
+
+@pytest.mark.parametrize("loading", ["on-demand", "eager"])
+async def test_catalog_refresh_does_not_change_a_tasks_grant(app, monkeypatch, loading):
+    manager = configure(app)
+    async with (
+        aclosing(await authenticated(app)) as client,
+        endpoint("streamable-http") as (url, effects, methods),
+    ):
+        manager.settings.mcp_trusted_origins = [url.rsplit("/", 1)[0]]
+        manager.settings.mcp_trusted_tools = {url: ["get_marker"]}
+        saved = await client.post(
+            "/api/mcp",
             json={
                 "name": "shared",
                 "url": url,
-                "tool_loading": "on-demand",
+                "tool_loading": loading,
                 "token": "local-mcp-acceptance-token",
                 "headers": {"X-Acceptance-Key": "header-proof"},
             },

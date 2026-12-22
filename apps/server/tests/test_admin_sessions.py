@@ -115,10 +115,11 @@ async def test_filters_do_not_renumber_turns_or_unhide_records(app):
                     "chat",
                     tid=tid,
                     created=now + timedelta(seconds=i),
-                    agent="draft:target",
+                    agent="target",
                     prompt="100% " + tid,
                     outcome=outcome,
                 )
+                task.inputs.execution_spec["trial"] = True
                 if tid == "hidden":
                     task.admin_hidden_at = now
                 s.add(task)

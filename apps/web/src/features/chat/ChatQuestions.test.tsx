@@ -14,6 +14,8 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Chat } from "./Chat";
 import { useChat, type Snapshot } from "./store";
 import { useDetails } from "@/features/observation/detailsStore";
+import { connectEvents } from "@/lib/events";
+import { api } from "@/lib/api";
 import { platformRequest } from "@/lib/platform";
 
 const source = vi.hoisted(() => ({
@@ -43,7 +45,9 @@ vi.mock("@/lib/api", () => ({
     POST: vi.fn(async () => ({})),
   },
 }));
-vi.mock("@/lib/events", () => ({ connectEvents: () => new AbortController() }));
+vi.mock("@/lib/events", () => ({
+  connectEvents: vi.fn(() => new AbortController()),
+}));
 vi.mock("@/lib/platform", () => ({ platformRequest: vi.fn() }));
 vi.mock("./ReasoningSettings", () => ({ ReasoningSettings: () => null }));
 vi.mock("../platform/TaskInputs", () => ({ TaskInputs: () => null }));
@@ -72,19 +76,46 @@ const questions = [
   {
     id: "language",
     question: "希望使用哪种语言？",
+    multi_select: false,
     options: [{ label: "中文" }, { label: "英文" }],
   },
 ];
+const approval = {
+  kind: "approval" as const,
+  deadline: Date.now() + 60000,
+  pause_id: "batch-a",
+  call_id: "publish",
+  connection: "工作区",
+  host: "docs.example.org",
+  tool: "mcp__docs__publish",
+  arguments: '{"title":"<img src=x>"}',
+};
+const notice = {
+  task_id: "task-current",
+  name: "OrchMesh",
+  operation_id: "cmd-1",
+  tool: "run_command",
+  registered_at: Date.now(),
+  acknowledged: false,
+};
 let query: QueryClient;
 beforeEach(() => {
   query = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   source.snapshot = {
-    pending_questions: [
+    pending_actions: [
       {
         task_id: "task-current",
         parent_id: null,
         name: "OrchMesh",
-        questions: [{ pauseId: "batch-a", callId: "question-call", questions }],
+        actions: [
+          {
+            kind: "question" as const,
+            deadline: Date.now() + 60000,
+            pause_id: "batch-a",
+            call_id: "question-call",
+            questions,
+          },
+        ],
       },
     ],
     status: "running",
@@ -190,6 +221,7 @@ test("a pending question is answerable inside the real chat without opening deta
         pause_id: "batch-a",
         call_id: "question-call",
         answer: {
+          kind: "question",
           answers: [{ id: "language", selected: ["中文"], custom: undefined }],
         },
       },
@@ -221,15 +253,24 @@ test("a failed answer preserves input across live snapshots and allows retry wit
 });
 
 test("child questions with reused call IDs are separately answerable in chat", async () => {
-  source.snapshot.pending_questions!.push({
+  source.snapshot.pending_actions!.push({
     task_id: "child-task",
     parent_id: "task-current",
     name: "协作者",
-    questions: [
+    actions: [
       {
-        pauseId: "batch-a",
-        callId: "question-call",
-        questions: [{ id: "scope", question: "协作者需要什么范围？" }],
+        kind: "question",
+        deadline: Date.now() + 60000,
+        pause_id: "batch-a",
+        call_id: "question-call",
+        questions: [
+          {
+            id: "scope",
+            question: "协作者需要什么范围？",
+            multi_select: false,
+            options: [],
+          },
+        ],
       },
     ],
   });
@@ -251,27 +292,38 @@ test("child questions with reused call IDs are separately answerable in chat", a
       {
         pause_id: "batch-a",
         call_id: "question-call",
-        answer: { answers: [{ id: "scope", selected: [], custom: "全部" }] },
+        answer: {
+          kind: "question",
+          answers: [{ id: "scope", selected: [], custom: "全部" }],
+        },
       },
     ),
   );
   expect(screen.getByRole("radio", { name: "中文" })).toBeEnabled();
 });
 
-test("live questions appear in chat before the tool message arrives and move there without duplication", async () => {
+test("live questions appear before their tool message and stay answerable without duplication", async () => {
   const message = source.snapshot.messages.pop()!;
-  source.snapshot.pending_questions = [];
+  source.snapshot.pending_actions = [];
   page();
   await screen.findByText("请确认语言");
   act(() => source.writeComposer("尚未发送的草稿"));
   const live = {
     ...source.snapshot,
-    pending_questions: [
+    pending_actions: [
       {
         task_id: "task-current",
         parent_id: null,
         name: "OrchMesh",
-        questions: [{ pauseId: "batch-a", callId: "question-call", questions }],
+        actions: [
+          {
+            kind: "question" as const,
+            deadline: Date.now() + 60000,
+            pause_id: "batch-a",
+            call_id: "question-call",
+            questions,
+          },
+        ],
       },
     ],
   };
@@ -298,7 +350,7 @@ test("live questions appear in chat before the tool message arrives and move the
 });
 
 test("model arguments alone never enable answers, and stopped questions disappear", async () => {
-  source.snapshot.pending_questions = [];
+  source.snapshot.pending_actions = [];
   page();
   await screen.findByText("希望使用哪种语言？");
   expect(screen.queryByRole("radio")).not.toBeInTheDocument();
@@ -331,7 +383,7 @@ test("an expired question is not an answer and normal chat input is available", 
   source.snapshot = {
     ...source.snapshot,
     status: "expired",
-    pending_questions: [],
+    pending_actions: [],
   };
   page();
   await screen.findByText(/等待已超时/);
@@ -353,7 +405,7 @@ test("a new pause with the same provider call id never inherits an old draft or 
   fireEvent.click(screen.getByRole("button", { name: "提交回答" }));
   await screen.findByText("回答已提交，等待任务更新。");
   const next = structuredClone(source.snapshot);
-  next.pending_questions![0].questions[0].pauseId = "batch-b";
+  next.pending_actions![0].actions[0].pause_id = "batch-b";
   act(() => useChat.getState().snapshot(next));
   expect(screen.getByRole("textbox", { name: /补充回答/ })).toHaveValue("");
   fireEvent.click(screen.getByRole("radio", { name: "英文" }));
@@ -368,13 +420,14 @@ test("a new pause with the same provider call id never inherits an old draft or 
 });
 
 test("unconfirmed external effects are acknowledged separately without requesting another execution", async () => {
-  source.snapshot.pending_questions![0].questions = [
+  source.snapshot.notices = [notice];
+  source.snapshot.pending_actions![0].actions = [
     {
-      callId: "effect",
-      pauseId: "check",
-      review: true,
+      call_id: "effect",
+      pause_id: "check",
+      kind: "review",
       tool: "run_command",
-      questions: [],
+      operation_id: "cmd-1",
     },
   ];
   page();
@@ -387,8 +440,215 @@ test("unconfirmed external effects are acknowledged separately without requestin
     expect(platformRequest).toHaveBeenCalledWith(
       "/tasks/task-current/answers",
       "POST",
-      { call_id: "effect", pause_id: "check", answer: { acknowledge: true } },
+      {
+        call_id: "effect",
+        pause_id: "check",
+        answer: { kind: "review", acknowledge: true },
+      },
     ),
   );
   await waitFor(() => expect(button).toBeDisabled());
+  act(() =>
+    useChat.getState().snapshot({
+      ...source.snapshot,
+      pending_actions: [],
+      notices: [{ ...notice, acknowledged: true }],
+    }),
+  );
+  expect(
+    screen.queryByRole("button", { name: "我已知晓，继续任务" }),
+  ).not.toBeInTheDocument();
+  expect(screen.getByText(/你已知晓，结果仍未知/)).toBeInTheDocument();
+  act(() =>
+    useChat.getState().snapshot({
+      ...source.snapshot,
+      pending_actions: [],
+      notices: [],
+    }),
+  );
+  expect(screen.queryByText(/无法确认/)).not.toBeInTheDocument();
+});
+
+test("one approval is scoped to its immutable invocation and cannot clear the next pause", async () => {
+  source.snapshot.pending_actions![0].actions.push(approval);
+  page();
+  const allow = await screen.findByRole("button", { name: "允许这一次" });
+  const card = within(screen.getByLabelText("审批本次操作"));
+  expect(card.getByText(approval.host)).toBeVisible();
+  expect(card.getByText(approval.tool)).toBeVisible();
+  expect(card.getByText(approval.connection)).toBeVisible();
+  expect(card.getByLabelText("本次调用参数").textContent).toBe(
+    approval.arguments,
+  );
+  expect(card.queryByRole("img")).not.toBeInTheDocument();
+  let finish!: () => void;
+  vi.mocked(platformRequest).mockReturnValueOnce(
+    new Promise<void>((done) => {
+      finish = done;
+    }),
+  );
+  fireEvent.click(allow);
+  fireEvent.click(allow);
+  expect(allow).toBeDisabled();
+  expect(card.getByRole("button", { name: "拒绝" })).toBeDisabled();
+  expect(screen.getByRole("radio", { name: "中文" })).toBeEnabled();
+  expect(
+    vi
+      .mocked(platformRequest)
+      .mock.calls.filter(([, method]) => method === "POST"),
+  ).toEqual([
+    [
+      "/tasks/task-current/answers",
+      "POST",
+      {
+        pause_id: "batch-a",
+        call_id: "publish",
+        answer: { kind: "approval", approved: true },
+      },
+    ],
+  ]);
+  const next = structuredClone(source.snapshot);
+  next.pending_actions![0].actions = [
+    { ...approval, pause_id: "batch-b", arguments: '{"title":"new"}' },
+  ];
+  act(() => useChat.getState().snapshot(next));
+  await act(async () => finish());
+  expect(screen.getByLabelText("本次调用参数")).toHaveTextContent("new");
+  expect(screen.getByRole("button", { name: "允许这一次" })).toBeEnabled();
+  expect(screen.queryByText(/决定已提交/)).not.toBeInTheDocument();
+});
+
+test("reconnection requires fresh authority, preserves local input and handles revocation", async () => {
+  source.snapshot.pending_actions![0].actions = [approval];
+  page();
+  const reason = await screen.findByRole("textbox", { name: /拒绝原因/ });
+  const reject = screen.getByRole("button", { name: "拒绝" });
+  const stream = vi.mocked(connectEvents).mock.calls.at(-1)![1];
+  fireEvent.change(reason, { target: { value: "先修订" } });
+  act(() => stream.disconnected());
+  expect(reject).toBeDisabled();
+  expect(reason).toBeDisabled();
+  act(() => {
+    stream.update(JSON.stringify({ type: "snapshot", ...source.snapshot }));
+  });
+  expect(reason).toHaveValue("先修订");
+  expect(reject).toBeEnabled();
+  act(() => {
+    stream.update(
+      JSON.stringify({ type: "snapshot", ...source.snapshot, read_only: true }),
+    );
+  });
+  expect(reject).toBeDisabled();
+  expect(reason).toBeDisabled();
+  fireEvent.click(reject);
+  expect(
+    vi
+      .mocked(platformRequest)
+      .mock.calls.some(([, method]) => method === "POST"),
+  ).toBe(false);
+});
+
+test.each(["expired", "cancelled"])(
+  "%s drops actions even with stale cards and retains unconfirmed operations",
+  async (status) => {
+    source.snapshot.pending_actions![0].actions.push(approval);
+    source.snapshot.notices = [notice];
+    page();
+    await screen.findByRole("button", { name: "允许这一次" });
+    act(() =>
+      useChat.getState().snapshot({ ...source.snapshot, status, run_id: null }),
+    );
+    expect(
+      screen.queryByRole("button", { name: "允许这一次" }),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByRole("radio")).not.toBeInTheDocument();
+    expect(screen.getByText(/无法确认/)).toBeVisible();
+    expect(screen.getByText("cmd-1")).toBeVisible();
+    expect(
+      screen.queryByRole("button", { name: "我已知晓，继续任务" }),
+    ).not.toBeInTheDocument();
+  },
+);
+
+test("stop waits for cleanup across reconnect and never revives pending decisions", async () => {
+  source.snapshot.notices = [notice];
+  page();
+  await screen.findByRole("radio", { name: "中文" });
+  vi.mocked(api.POST).mockResolvedValueOnce({
+    data: { status: "cancelling" },
+    response: new Response(),
+  });
+  fireEvent.click(screen.getByRole("button", { name: "停止生成" }));
+  await screen.findByText(/正在停止/);
+  const stream = vi.mocked(connectEvents).mock.calls.at(-1)![1];
+  act(() => stream.disconnected());
+  act(() => {
+    stream.update(
+      JSON.stringify({ type: "snapshot", ...source.snapshot, stopping: true }),
+    );
+  });
+  expect(screen.getByText(/正在停止/)).toBeVisible();
+  expect(screen.queryByRole("radio")).not.toBeInTheDocument();
+  expect(screen.queryByText(/^已停止/)).not.toBeInTheDocument();
+  expect(screen.getByText("cmd-1")).toBeVisible();
+  act(() => {
+    stream.update(
+      JSON.stringify({
+        type: "snapshot",
+        ...source.snapshot,
+        stopping: false,
+        status: "cancelled",
+        pending_actions: [],
+      }),
+    );
+  });
+  expect(screen.getByText(/^已停止/)).toBeVisible();
+  expect(screen.queryByText(/正在停止/)).not.toBeInTheDocument();
+  expect(screen.getByText("cmd-1")).toBeVisible();
+});
+
+test("a historical unknown receipt is read-only and never described as a failure", async () => {
+  source.snapshot = {
+    ...source.snapshot,
+    status: "succeeded",
+    pending_actions: [],
+    messages: [
+      {
+        role: "assistant",
+        task_id: "task-current",
+        content: [
+          {
+            type: "toolCall",
+            name: approval.tool,
+            id: "publish",
+            arguments: {},
+          },
+        ],
+      },
+      {
+        role: "toolResult",
+        task_id: "task-current",
+        toolCallId: "publish",
+        isError: true,
+        content: [
+          {
+            type: "text",
+            text: JSON.stringify({
+              kind: "orchmesh.unknown.v1",
+              unknown: true,
+            }),
+          },
+        ],
+      },
+    ],
+  };
+  page();
+  expect(await screen.findByText(/当时结果未知/)).toBeVisible();
+  expect(screen.queryByText("执行失败")).not.toBeInTheDocument();
+  expect(
+    screen.queryByRole("button", { name: "允许这一次" }),
+  ).not.toBeInTheDocument();
+  expect(
+    screen.queryByRole("button", { name: "我已知晓，继续任务" }),
+  ).not.toBeInTheDocument();
 });

@@ -33,6 +33,7 @@ class Scenario:
         self.draft = None
 
     def __call__(self, user, seen, body):
+        user = user.rsplit("用户请求：\n", 1)[-1]
         if user == "replay":
             if "author" not in seen:
                 return call("author", "load_capability", id="authoring")
@@ -41,6 +42,7 @@ class Scenario:
                     "missing",
                     "save_agent_draft",
                     id="00000000-0000-0000-0000-000000000000",
+                    expected_revision=1,
                     description="Invalid edit",
                 )
             if "first" not in seen:
@@ -53,7 +55,13 @@ class Scenario:
                 return call("fresh", "list_agent_drafts")
             if "update" not in seen:
                 return call(
-                    "update", "save_agent_draft", id=self.draft, description="Changed"
+                    "update",
+                    "save_agent_draft",
+                    id=self.draft,
+                    expected_revision=json.loads(seen["fresh"])["agents"][0][
+                        "revision"
+                    ],
+                    description="Changed",
                 )
         elif user == "guess":
             if not seen:
@@ -61,6 +69,7 @@ class Scenario:
                     "hidden",
                     "save_agent_draft",
                     id=self.draft,
+                    expected_revision=2,
                     instructions="Should never be saved.",
                 )
         elif "author" not in seen:
@@ -125,7 +134,7 @@ def outcomes(events):
 
 
 def check_authoring(app, model, draft):
-    cid, tid = app.start("guess", "guess", agent_id="draft:" + draft["id"])
+    cid, tid = app.start_trial(draft, "guess", "guess")
     assert app.wait(cid, tid)["result"] == "done"
     assert all(
         t["function"]["name"] != "save_agent_draft" for t in model.requests[-2]["tools"]

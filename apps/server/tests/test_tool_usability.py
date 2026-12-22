@@ -12,6 +12,7 @@ from test_model_settings import admin
 from test_skill_installations import public_skill
 from toolkit import all_tools, invoke
 
+from orchmesh.platform.builtin_skills import bundles
 from orchmesh.platform.dependencies import RunDeps
 from orchmesh.platform.tool_errors import PlatformToolError
 from orchmesh.platform.tools import capabilities
@@ -48,11 +49,15 @@ async def test_agent_partial_edits_preserve_resources_and_bad_ids_do_not_create(
             manager,
             task,
             "save_agent_draft",
-            {"id": created["draft_id"], "description": "Changed"},
+            {
+                "id": created.return_value["draft_id"],
+                "expected_revision": created.return_value["revision"],
+                "description": "Changed",
+            },
             "edit",
         )
-        assert edited["definition"] == {
-            **created["definition"],
+        assert edited.metadata["agent_card"]["definition"] == {
+            **created.metadata["agent_card"]["definition"],
             "description": "Changed",
         }
         with pytest.raises(PlatformToolError) as missing:
@@ -66,12 +71,21 @@ async def test_agent_partial_edits_preserve_resources_and_bad_ids_do_not_create(
             manager,
             task,
             "save_agent_draft",
-            {"id": created["draft_id"], "skills": [], "knowledge_ids": [], "mcps": []},
+            {
+                "id": created.return_value["draft_id"],
+                "expected_revision": edited.return_value["revision"],
+                "skills": [],
+                "knowledge_ids": [],
+                "mcps": [],
+            },
             "clear",
         )
-        assert cleared["definition"]["instructions"] == args["instructions"]
+        assert (
+            cleared.metadata["agent_card"]["definition"]["instructions"]
+            == args["instructions"]
+        )
         assert all(
-            cleared["definition"][key] == []
+            cleared.metadata["agent_card"]["definition"][key] == []
             for key in ("skills", "knowledge_ids", "mcps")
         )
         minimal = await execute_tool(
@@ -81,7 +95,7 @@ async def test_agent_partial_edits_preserve_resources_and_bad_ids_do_not_create(
             {"name": "Minimal", "instructions": "Work"},
             "minimal",
         )
-        assert minimal["definition"]["description"] == ""
+        assert minimal.metadata["agent_card"]["definition"]["description"] == ""
 
 
 async def test_invalid_tool_arguments_explain_fields_without_echoing_content(
@@ -91,7 +105,11 @@ async def test_invalid_tool_arguments_explain_fields_without_echoing_content(
     async with aclosing(await authenticated(app)) as client:
         _, _, tid = await admit(manager, client)
         token = await start(manager, tid)
-        turn = replace(all_tools(token), preload=("authoring", "collaboration"))
+        turn = replace(
+            all_tools(token),
+            creators={"agent-creator": bundles()["agent-creator"]["revision"]},
+            preload=("authoring", "collaboration"),
+        )
         deps = RunDeps(manager, turn)
 
         async def respond(messages, info):
@@ -144,7 +162,11 @@ async def test_collaboration_errors_give_the_next_valid_action(app):
             ),
             (
                 "start_agent_task",
-                {"agent_id": "missing", "task": "Work", "work_key": "work"},
+                {
+                    "agent_id": "missing",
+                    "task": "Work",
+                    "delivery": "report",
+                },
                 "AGENT_UNAVAILABLE",
                 "discover_agents",
             ),

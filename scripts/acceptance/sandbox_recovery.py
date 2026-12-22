@@ -105,7 +105,7 @@ class Scenario:
             assert "unknown" in seen["slow"], seen
             if "longer" not in seen:
                 return call("longer", "run_command", command=command, timeout=8)
-            assert "unknown" in seen["longer"], seen
+            assert "UNCONFIRMED_OPERATION" in seen["longer"], seen
             return {"content": "not repeated"}
         if "uncertain" in user or "cancel-vm" in user:
             if "long" in seen:
@@ -117,7 +117,7 @@ class Scenario:
                         command="echo unsafe > partial ; sleep 90",
                         timeout=130,
                     )
-                assert "unknown" in seen["retry"]
+                assert "UNCONFIRMED_OPERATION" in seen["retry"]
                 return {"content": "unverified"}
             return call(
                 "long",
@@ -205,6 +205,12 @@ class Scenario:
                 "Wrote",
             ),
             (
+                "stale",
+                "write",
+                {"path": "main.py", "expected_hash": "stale", "content": "lost"},
+                "INVALID_EDIT",
+            ),
+            (
                 "edit",
                 "edit",
                 {
@@ -216,7 +222,13 @@ class Scenario:
             ),
             ("find", "glob", {"pattern": "*.py"}, "main.py"),
             ("grep", "grep", {"pattern": "answer"}, "answer=42"),
-            ("failure", "run_command", {"command": "exit 7"}, "7"),
+            (
+                "failure",
+                "run_command",
+                {"command": "echo changed >> failed.txt; exit 7"},
+                "7",
+            ),
+            ("inspect-failure", "read", {"path": "failed.txt"}, "changed"),
             ("run", "run_command", {"command": command}, "answer=42"),
             (
                 "deliver",
@@ -232,6 +244,7 @@ class Scenario:
                 print("FAIL", label, seen[label][:300], flush=True)
                 return {"content": "bad " + label}
         assert "offline-ok" in seen["run"] and "node-ok" in seen["run"]
+        assert seen["inspect-failure"].count("changed") == 1
         return {"content": "delivered"}
 
 
@@ -303,6 +316,13 @@ def main(data, pg, image):
                 )
             original = guest(db, one)
             assert original["checkpoint_ref"]
+            (failure,) = db.execute(
+                """SELECT receipt FROM task_operation WHERE task_id=%s
+                AND tool='run_command' AND receipt->'result'->>'exit_code'='7'""",
+                (one,),
+            ).fetchall()
+            assert "不要自动重跑" in failure["receipt"]["result"]["message"]
+            print("PASS stale file guard and one observed change despite exit code 7")
             print(
                 "PASS one VM, six tools, read-only inputs + Skills, offline, downloads",
                 flush=True,
@@ -323,13 +343,16 @@ def main(data, pg, image):
                 flush=True,
             )
             cid, tid = app.start("answer", "pause")
-            question = app.wait(cid, tid, "waiting")["questions"][0]
+            question = app.wait(cid, tid, "waiting")["actions"][0]
             guest(db, tid)
             app(
                 f"tasks/{tid}/answers",
-                pause_id=question["pauseId"],
+                pause_id=question["pause_id"],
                 call_id="ask",
-                answer={"answers": [{"id": "choose", "selected": ["A"]}]},
+                answer={
+                    "kind": "question",
+                    "answers": [{"id": "choose", "selected": ["A"]}],
+                },
             )
             assert app.wait(cid, tid)["result"] == "resumed"
             guest(db, tid, count=2)
@@ -348,24 +371,25 @@ def main(data, pg, image):
             pending = app.wait(cid, tid, "waiting", seconds=35)
             assert pending["reasons"] == ["review"]
             assert not guest(db, tid)["checkpoint_ref"]
-            q = pending["questions"][0]
+            q = pending["actions"][0]
             app(
                 f"tasks/{tid}/answers",
-                pause_id=q["pauseId"],
-                call_id=q["callId"],
-                answer={"acknowledge": True},
+                pause_id=q["pause_id"],
+                call_id=q["call_id"],
+                answer={"kind": "review", "acknowledge": True},
             )
             assert app.wait(cid, tid)["result"] == "not repeated"
             assert model.actions.count("longer") == 1
             guest(db, tid, count=1)
-            operations = db.execute(
-                "SELECT receipt FROM task_operation WHERE task_id=%s", (tid,)
+            (operation,) = db.execute(
+                "SELECT receipt, acknowledged_at FROM task_operation WHERE task_id=%s",
+                (tid,),
             ).fetchall()
-            assert len(operations) == 1 and operations[0]["receipt"]["acknowledged"]
+            assert operation["receipt"] is None and operation["acknowledged_at"]
             print("PASS command timeout, VM removed, longer timeout cannot retry")
             # Keep this task paused across takeover. Its next turn uses no VM.
             chat, paused = app.start("answer text-only", "text-only")
-            (question,) = app.wait(chat, paused, "waiting")["questions"]
+            (question,) = app.wait(chat, paused, "waiting")["actions"]
             saved = guest(db, paused)
             assert saved["checkpoint_ref"]
             cid, tid = app.start("recover-disk", "worker")
@@ -384,12 +408,15 @@ def main(data, pg, image):
             print(
                 "PASS same box ID, exactly one append after worker takeover", flush=True
             )
-            assert app.wait(chat, paused, "waiting")["questions"] == [question]
+            assert app.wait(chat, paused, "waiting")["actions"] == [question]
             app(
                 f"tasks/{paused}/answers",
-                pause_id=question["pauseId"],
-                call_id=question["callId"],
-                answer={"answers": [{"id": "choose", "selected": ["B"]}]},
+                pause_id=question["pause_id"],
+                call_id=question["call_id"],
+                answer={
+                    "kind": "question",
+                    "answers": [{"id": "choose", "selected": ["B"]}],
+                },
             )
             assert app.wait(chat, paused)["result"] == "answered"
             assert guest(db, paused)["instance_id"] == saved["instance_id"]
@@ -425,14 +452,14 @@ def main(data, pg, image):
         with api(data, model, admin, dsn, overrides=env) as app:
             pending = app.wait(cid, tid, "waiting", seconds=35)
             assert pending["reasons"] == ["review"], pending
-            q = pending["questions"][0]
+            q = pending["actions"][0]
             failed = guest(db, tid)
             assert not failed["checkpoint_ref"]
             app(
                 f"tasks/{tid}/answers",
-                pause_id=q["pauseId"],
-                call_id=q["callId"],
-                answer={"acknowledge": True},
+                pause_id=q["pause_id"],
+                call_id=q["call_id"],
+                answer={"kind": "review", "acknowledge": True},
             )
             assert app.wait(cid, tid)["result"] == "unverified"
             assert not list((data / "grants").iterdir())

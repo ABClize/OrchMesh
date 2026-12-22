@@ -6,16 +6,18 @@ from pydantic_ai_harness.skills import SkillDefinition
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..storage import Skill
-from .builtin_skills import bundles
+from .builtin_skills import packaged_definition
 
 
 async def _trusted(session: AsyncSession, binding: dict, name: str) -> bool:
     """A matching name or a copied draft never promotes user text to instructions."""
     if (
-        name not in bundles()
-        or binding.get("kind", "published") != "published"
-        or binding.get("revision") != bundles()[name]["revision"]
+        binding.get("kind", "published") != "published"
+        or binding.get("name", name) != name
     ):
+        return False
+    source = packaged_definition(name, binding["revision"])
+    if not source or not source.get("content", "").strip():
         return False
     row = await session.get(Skill, binding["id"])
     return bool(row and row.builtin and row.enabled and row.name == name)
@@ -23,16 +25,21 @@ async def _trusted(session: AsyncSession, binding: dict, name: str) -> bool:
 
 async def trusted_creators(
     session: AsyncSession, bindings: list[dict]
-) -> tuple[str, ...]:
-    names = [b["name"] for b in bindings if await _trusted(session, b, b["name"])]
-    return tuple(names)
+) -> dict[str, str]:
+    return {
+        b["name"]: b["revision"]
+        for b in bindings
+        if await _trusted(session, b, b["name"])
+    }
 
 
 @cache
-def creator_guide() -> str:
+def creator_guide(revision: str) -> str:
     # Parsed by Skills.load when packaging (see skills.parse_bundle). Use the
     # application copy, never a mutable directory, draft or conversation text.
-    source = bundles()["agent-creator"]["definition"]
+    source = packaged_definition("agent-creator", revision)
+    if source is None:
+        raise ValueError("Missing creator revision")
     return SkillDefinition(
         name=source["name"],
         description=source["description"],

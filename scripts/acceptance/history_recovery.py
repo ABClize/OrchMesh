@@ -53,8 +53,8 @@ def scenario(app):
     assert len(app.get(f"conversations/{fork}")["messages"]) == 4
     _, tid = app.start("interrupt", "4", cid)
     app.wait(cid, tid, "waiting")
-    q = app.get(path)["pending_questions"][0]
-    assert q["questions"][0]["callId"] == "question"
+    q = app.get(path)["pending_actions"][0]
+    assert q["actions"][0]["call_id"] == "question"
 
     # A new SSE reader always gets a full snapshot. Later frames replace only
     # the active task, including the terminal transition after cancellation.
@@ -83,7 +83,7 @@ def scenario(app):
                 break
         else:
             raise AssertionError("SSE never closed")
-        assert not frame["pending_questions"]
+        assert not frame["pending_actions"]
     app.wait(cid, tid, "cancelled")
     _, new = app.start("fresh_after_cancel", "5", cid)
     assert app(f"{path}/stop", task_id=tid)["status"] == "cancelled"
@@ -104,12 +104,12 @@ def request_budget(app, model):
     # next task's step, but an answer to this task must not replenish it.
     count = len(model.requests)
     cid, tid = app.start("interrupt budget", "limited")
-    question = app.wait(cid, tid, "waiting")["questions"][0]
+    question = app.wait(cid, tid, "waiting")["actions"][0]
     app(
         f"tasks/{tid}/answers",
-        pause_id=question["pauseId"],
-        call_id=question["callId"],
-        answer={"answers": [{"id": "city", "selected": ["A"]}]},
+        pause_id=question["pause_id"],
+        call_id=question["call_id"],
+        answer={"kind": "question", "answers": [{"id": "city", "selected": ["A"]}]},
     )
     result = app.wait(cid, tid, "failed")
     assert "模型调用次数上限" in result["error"]

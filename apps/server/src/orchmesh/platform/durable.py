@@ -13,6 +13,8 @@ from ..logging import failure
 from . import agent, history, lifecycle, transcript
 from .context import InputTooLarge
 from .coordination import Claim, NoLongerActive, claim, locked_task
+from .delivery import DeliveryFailure, InvalidDelivery, Selection
+from .result_schema import ResultMismatch
 from .tasks import Tasks
 from .turn import Turn, prepare_input
 
@@ -20,7 +22,7 @@ from .turn import Turn, prepare_input
 @dataclass(frozen=True)
 class CompletedTurn:
     conversation: bytes
-    summary: str | None
+    summary: str | Selection | None
 
 
 @dataclass(frozen=True)
@@ -48,10 +50,14 @@ def _register_turn(app: Tasks, attach: Callable[[], None]):
                 result = await agent.run(
                     runtime, app, turn, history.unpack(packed), answers
                 )
+                if isinstance(result.output, DeliveryFailure):
+                    return FailedTurn(result.output.message)
                 conversation = history.window(result.conversation, turn.offset)
                 return CompletedTurn(
                     history.pack(conversation),
-                    result.output if isinstance(result.output, str) else None,
+                    result.output
+                    if isinstance(result.output, (str, Selection))
+                    else None,
                 )
             except NoLongerActive:
                 return None
@@ -73,7 +79,7 @@ def _register_turn(app: Tasks, attach: Callable[[], None]):
 
     async def run(
         token: Claim, answers: dict | None
-    ) -> tuple[Conversation, str | None] | FailedTurn:
+    ) -> tuple[Conversation, str | Selection | None] | FailedTurn:
         try:
             result = await run_agent_turn(token, answers)
             if result is None:
@@ -134,7 +140,10 @@ def _register_tasks(
 
     @transaction
     async def publish(
-        token: Claim, conversation: Conversation, summary: str | None, workspace: dict
+        token: Claim,
+        conversation: Conversation,
+        summary: str | Selection | None,
+        workspace: dict,
     ) -> str | None:
         return await lifecycle.publish_turn(
             ds.sql_session(), app, token, conversation, summary, workspace
@@ -181,6 +190,12 @@ def _register_tasks(
                 return await publish(token, conversation, summary, workspace)
             except NoLongerActive:
                 raise
+            except ResultMismatch as exc:
+                return await mark_failure(tid, str(exc), token)
+            except InvalidDelivery:
+                return await mark_failure(
+                    tid, "交付物不符合委派要求，未发布结果。", token
+                )
             except Exception as exc:
                 failure("task.publish", exc, task_id=tid)
                 return await mark_failure(tid, "结果保存失败，未发布本轮输出。", token)
@@ -203,6 +218,14 @@ def _register_tasks(
                     decision = await resume(tid, pid)
                 except NoLongerActive:
                     return
+                except ResultMismatch as exc:
+                    pid = await mark_failure(tid, str(exc), pid=pid)
+                    continue
+                except InvalidDelivery:
+                    pid = await mark_failure(
+                        tid, "交付物不符合委派要求，未发布结果。", pid=pid
+                    )
+                    continue
                 except Exception as exc:
                     failure("task.continue", exc, task_id=tid)
                     pid = await mark_failure(

@@ -8,39 +8,47 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { TaskQuestions } from "./TaskQuestions";
-import type { TaskDetail } from "./model";
+import { TaskActions } from "./TaskActions";
+import type { components } from "@/lib/api-schema";
 import { platformRequest } from "@/lib/platform";
 vi.mock("@/lib/platform", () => ({ platformRequest: vi.fn() }));
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
 });
-const task = {
-  id: "child-task",
+const task: components["schemas"]["TaskActions"] = {
+  parent_id: "root",
+  task_id: "child-task",
   name: "研究",
-  questions: [
+  actions: [
     {
-      pauseId: "batch-a",
-      callId: "question-1",
+      kind: "question",
+      deadline: Date.now() + 60000,
+      pause_id: "batch-a",
+      call_id: "question-1",
       questions: [
         {
           id: "language",
           question: "语言",
+          multi_select: false,
           options: [{ label: "中文" }, { label: "英文" }],
         },
       ],
     },
     {
-      pauseId: "batch-a",
-      callId: "question-2",
-      questions: [{ id: "scope", question: "范围" }],
+      kind: "question",
+      deadline: Date.now() + 60000,
+      pause_id: "batch-a",
+      call_id: "question-2",
+      questions: [
+        { id: "scope", question: "范围", options: [], multi_select: false },
+      ],
     },
   ],
-} as unknown as TaskDetail;
+};
 test("answers bind to child task and batch; failure preserves input and independent forms", async () => {
   vi.mocked(platformRequest).mockRejectedValueOnce(new Error("稍后重试"));
-  render(<TaskQuestions task={task} readOnly={false} />);
+  render(<TaskActions groups={[task]} readOnly={false} />);
   const cards = screen.getAllByLabelText("等待你的回答");
   fireEvent.click(within(cards[0]).getByRole("radio", { name: "中文" }));
   fireEvent.click(within(cards[0]).getByRole("button", { name: "提交回答" }));
@@ -54,6 +62,7 @@ test("answers bind to child task and batch; failure preserves input and independ
       pause_id: "batch-a",
       call_id: "question-1",
       answer: {
+        kind: "question",
         answers: [{ id: "language", selected: ["中文"], custom: undefined }],
       },
     },
@@ -69,8 +78,8 @@ test("answers bind to child task and batch; failure preserves input and independ
   ).toBe(false);
 });
 test("read-only question inputs and submit are disabled", () => {
-  render(<TaskQuestions task={task} readOnly />);
-  expect(screen.getAllByText("当前仅供查看，不能提交回答。")).toHaveLength(2);
+  render(<TaskActions groups={[task]} readOnly />);
+  expect(screen.getAllByText("当前仅供查看，不能提交。")).toHaveLength(2);
   expect(
     (
       screen.getAllByRole("button", {

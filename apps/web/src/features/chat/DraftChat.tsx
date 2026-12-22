@@ -41,7 +41,7 @@ export function DraftChat({
   const scope = creatorSkill
     ? `new:${creatorSkill}`
     : agent
-      ? `new:agent:${agent.id}`
+      ? `new:agent:${agent.id}:${agent.published_version}${agent.blank ? ":blank" : ""}`
       : `new:${projectId ?? "default"}`;
   const components = useMemo(
     () => ({
@@ -50,7 +50,12 @@ export function DraftChat({
             <div className="chat-welcome">
               <h1 className="text-2xl font-medium">{agent.name}</h1>
               <p>{agent.description}</p>
-              <p>把任务发给这个智能体，它会直接回复你。</p>
+              <p>
+                当前版本 {agent.published_version.slice(0, 8)}
+                ，发送第一条消息后开始新对话。
+                {agent.blank &&
+                  "此对话不继承原有历史和文件，也不读写个人记忆。"}
+              </p>
             </div>
           )
         : Welcome,
@@ -65,7 +70,7 @@ export function DraftChat({
   );
   // Retain the newly created conversation if sending fails: retry must not
   // create another empty conversation. Sending is only triggered by the user.
-  const sender = useRef(createDraftSender(projectId, agent?.id));
+  const sender = useRef(createDraftSender(projectId, agent ?? undefined));
   const mounted = useRef(true);
   const query = useQueryClient();
   useEffect(() => {
@@ -110,6 +115,8 @@ export function DraftChat({
         void query.invalidateQueries({ queryKey: ["conversations", ownerId] });
         if (mounted.current) onStarted(id);
       } catch (cause) {
+        if (agent)
+          void query.invalidateQueries({ queryKey: ["agents", "market"] });
         if (mounted.current) setError((cause as Error).message);
         throw cause;
       } finally {

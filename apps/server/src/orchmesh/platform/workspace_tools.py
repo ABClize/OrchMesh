@@ -7,8 +7,9 @@ import json
 from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
+from itertools import islice
 from pathlib import PurePosixPath
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 from pydantic_ai import CallDeferred, ModelRetry, RunContext
@@ -16,13 +17,21 @@ from pydantic_ai.toolsets import FunctionToolset
 from pydantic_ai.workspaces import Workspace, WorkspaceError
 from pydantic_ai_harness.file_system import FileSystemToolset
 from pydantic_core import SchemaError, SchemaValidator, core_schema
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..logging import failure
-from ..storage import Operation
+from ..storage import Conversation, Operation, Task
 from . import artifacts, workfiles
+from .authoring import agent_author
 from .coordination import authorized
 from .dependencies import RunDeps, operation_key
-from .operations import acknowledged, check_receipt, intent, local_receipt, record
+from .operations import (
+    OperationConflict,
+    apply_local,
+    before_write,
+    begin_effect,
+    record_evidence,
+)
 from .sandboxes import check_execution
 from .skill_runtime import skill_runtime_guidance
 from .skills import bound_packages
@@ -88,11 +97,17 @@ class _Read:
             f"{i}\t{line[:2000]}" for i, line in enumerate(lines, self.offset)
         )[:32000]
 
-    async def skill(self, session, bindings, files, path):
+    async def skill(
+        self, session: AsyncSession, task: Task, files: dict[str, str], path: str
+    ) -> str:
         if path not in files:
             raise ValueError("Not found")
         text = self.excerpt(base64.b64decode(files[path], validate=True))
         if self.offset == 1 and path.endswith("/SKILL.md"):
+            conversation = await session.get(Conversation, task.conversation_id)
+            if not agent_author(task, conversation):
+                return text
+            bindings = task.definition.get("skills", [])
             for note in await skill_runtime_guidance(session, bindings):
                 if path == note["resource_base"] + "/SKILL.md":
                     return json.dumps(note, ensure_ascii=False) + "\n\n" + text
@@ -115,68 +130,67 @@ class _Read:
         return result[:32000]
 
 
+async def _search_inputs(ws: Workspace, path: str, *flags: str) -> str:
+    command = ["/usr/bin/rg", "--no-config", "--hidden", *flags, "--", path]
+    result = await ws.run(command, timeout=15)
+    if result.exit_code not in (0, 1):
+        raise ValueError("Invalid search path")
+    return result.stdout[:32000] or "No matches"
+
+
 @dataclass(frozen=True)
-class _Search:
+class _Glob:
     pattern: str
-    content: bool
-    include_glob: str | None = None
 
-    async def skill(self, session, bindings, files, path):
-        match = (
-            SchemaValidator(core_schema.str_schema(pattern=self.pattern))
-            if self.content
-            else None
+    def matches(self, files: Iterator[tuple[str, str]]) -> Iterator[str]:
+        for filename, _ in files:
+            if fnmatch.fnmatchcase(filename, self.pattern):
+                yield filename
+
+    async def inputs(self, ws: Workspace, path: str) -> str:
+        return await _search_inputs(ws, path, "--files", "--glob", self.pattern)
+
+    async def local(self, ws: Workspace, path: str) -> str:
+        result = await _filesystem().find_files(
+            self.pattern, path=path, workspace=ws.backend
         )
-        hits = []
-        for filename, value in sorted(files.items()):
-            if not PurePosixPath(filename).is_relative_to(path):
-                continue
-            if match is None:
-                if fnmatch.fnmatchcase(filename, self.pattern):
-                    hits.append(filename)
-            elif fnmatch.fnmatchcase(filename, self.include_glob or "*"):
-                text = base64.b64decode(value, validate=True).decode(errors="replace")
-                for i, line in enumerate(text.splitlines(), 1):
-                    if match.isinstance_python(line):
-                        hits.append(f"{filename}:{i}:{line[:500]}")
-                        if len(hits) >= 100:
-                            break
-            if len(hits) >= 100:
-                break
-        return "\n".join(hits)[:32000] or "No matches"
-
-    async def inputs(self, ws: Workspace, path: str):
-        command = ["/usr/bin/rg", "--no-config", "--hidden"]
-        if self.content:
-            if self.include_glob:
-                command += ["--glob", self.include_glob]
-            command += ["-n", "-m", "100", "-e", self.pattern]
-        else:
-            command += ["--files", "--glob", self.pattern]
-        result = await ws.run([*command, "--", path], timeout=15)
-        if result.exit_code not in (0, 1):
-            raise ValueError("Invalid search path")
-        return result.stdout[:32000] or "No matches"
-
-    async def local(self, ws: Workspace, path: str):
-        helper = _filesystem()
-        if self.content:
-            result = await helper.search_files(
-                self.pattern,
-                path=path,
-                include_glob=self.include_glob,
-                workspace=ws.backend,
-            )
-        else:
-            result = await helper.find_files(
-                self.pattern, path=path, workspace=ws.backend
-            )
         return result[:32000]
 
 
-async def _inspect(ctx: RunContext[RunDeps], path: str, query: _Read | _Search):
+@dataclass(frozen=True)
+class _Grep:
+    pattern: str
+    include_glob: str | None
+
+    def matches(self, files: Iterator[tuple[str, str]]) -> Iterator[str]:
+        match = SchemaValidator(core_schema.str_schema(pattern=self.pattern))
+        for filename, value in files:
+            if not fnmatch.fnmatchcase(filename, self.include_glob or "*"):
+                continue
+            text = base64.b64decode(value, validate=True).decode(errors="replace")
+            for i, line in enumerate(text.splitlines(), 1):
+                if match.isinstance_python(line):
+                    yield f"{filename}:{i}:{line[:500]}"
+
+    async def inputs(self, ws: Workspace, path: str) -> str:
+        flags = ["--glob", self.include_glob] if self.include_glob else []
+        return await _search_inputs(
+            ws, path, *flags, "-n", "-m", "100", "-e", self.pattern
+        )
+
+    async def local(self, ws: Workspace, path: str) -> str:
+        result = await _filesystem().search_files(
+            self.pattern,
+            path=path,
+            include_glob=self.include_glob,
+            workspace=ws.backend,
+        )
+        return result[:32000]
+
+
+async def _inspect(ctx: RunContext[RunDeps], path: str, query: _Read | _Glob | _Grep):
     app, token = ctx.deps.app, ctx.deps.turn.token
-    directory = isinstance(query, _Search)
+    directory = not isinstance(query, _Read)
     with _file_errors():
         if ".." in PurePosixPath(path).parts or "\0" in path:
             raise ValueError("Invalid path")
@@ -185,7 +199,7 @@ async def _inspect(ctx: RunContext[RunDeps], path: str, query: _Read | _Search):
             # Reads never write receipts, so an existing key belongs to a
             # different operation and cannot be accepted as this call.
             if await session.get(Operation, (task.id, operation_key(ctx))):
-                raise ValueError("Operation identity conflict")
+                raise OperationConflict()
             bindings = task.definition.get("skills", [])
             if (
                 directory
@@ -194,11 +208,18 @@ async def _inspect(ctx: RunContext[RunDeps], path: str, query: _Read | _Search):
             ):
                 path = "/skills"
             if bindings and (path == "/skills" or path.startswith("/skills/")):
-                files = {}
+                files: dict[str, str] = {}
                 for rev in await bound_packages(session, bindings):
                     prefix = "/skills/" + rev.definition["name"] + "/"
                     files.update({prefix + k: v for k, v in rev.files.items()})
-                return await query.skill(session, bindings, files, path)
+                if isinstance(query, _Read):
+                    return await query.skill(session, task, files, path)
+                hits = query.matches(
+                    (name, value)
+                    for name, value in sorted(files.items())
+                    if PurePosixPath(name).is_relative_to(path)
+                )
+                return "\n".join(islice(hits, 100))[:32000] or "No matches"
             check_execution(task)
         inputs = path == "/inputs" or path.startswith("/inputs/")
         if not inputs:
@@ -221,7 +242,7 @@ async def read(
 
 async def glob(ctx: RunContext[RunDeps], pattern: Pattern, path: FilePath = "."):
     """Find files by glob, optionally under path."""
-    return await _inspect(ctx, path, _Search(pattern, content=False))
+    return await _inspect(ctx, path, _Glob(pattern))
 
 
 async def grep(
@@ -231,9 +252,7 @@ async def grep(
     include_glob: Annotated[str, Field(max_length=512)] | None = None,
 ):
     """Regex text search. Optionally narrow by path and include_glob."""
-    return await _inspect(
-        ctx, path, _Search(pattern, content=True, include_glob=include_glob)
-    )
+    return await _inspect(ctx, path, _Grep(pattern, include_glob))
 
 
 async def _prior(ctx: RunContext[RunDeps], key: str, name: str, args: dict):
@@ -242,12 +261,7 @@ async def _prior(ctx: RunContext[RunDeps], key: str, name: str, args: dict):
     async with app.db.sessions.begin() as session:
         task = await authorized(session, token)
         check_execution(task)
-        if existing := await session.get(Operation, (task.id, key)):
-            saved = check_receipt(existing, name, args)
-            if saved is None:
-                raise CallDeferred(metadata={"operation_id": key})
-            return saved
-        return await acknowledged(session, task.id, name, args)
+        return await before_write(session, task.id, key, name, args)
 
 
 async def _mutate(
@@ -258,33 +272,63 @@ async def _mutate(
 ):
     app, token = ctx.deps.app, ctx.deps.turn.token
     key = operation_key(ctx)
+    if saved := await _prior(ctx, key, name, args):
+        return saved["result"]
+    async with app.sandboxes.workspace(token) as ws:
+        # Reserve only after opening the guest. After commit, a missing
+        # result requires review, including a failure during sync.
+        async with app.db.sessions.begin() as session:
+            task = await authorized(session, token)
+            check_execution(task)
+            saved = await begin_effect(session, task, key, name, args)
+            if saved is not None:
+                return saved["result"]
+        try:
+            async with asyncio.timeout(args.get("timeout", 60) + 15):
+                result = await apply(ws)
+                sync = await ws.run(["/usr/bin/sync"], timeout=8)
+                if sync.exit_code:
+                    raise WorkspaceError("Cannot sync task disk")
+        except Exception as exc:
+            failure("workspace.unknown", exc, task_id=token.task_id)
+            raise CallDeferred(metadata={"operation_id": key}) from None
+        return await record_evidence(app, token, key, name, args, result)
+
+
+async def _change_text(
+    ctx: RunContext[RunDeps], name: Literal["write", "edit"], path: str, **fields
+):
     with _file_errors():
-        if saved := await _prior(ctx, key, name, args):
-            return saved["result"]
-        async with app.sandboxes.workspace(token) as ws:
-            # Reserve the write only once the guest is available. After this
-            # commit any missing result requires explicit review on replay.
-            async with app.db.sessions.begin() as session:
-                task = await authorized(session, token)
-                check_execution(task)
-                saved = await intent(session, task, key, name, args)
-                if saved is not None:
-                    return saved["result"]
-            try:
-                async with asyncio.timeout(args.get("timeout", 60) + 15):
-                    result = await apply(ws)
-                    sync = await ws.run(["/usr/bin/sync"], timeout=8)
-                    if sync.exit_code:
-                        raise WorkspaceError("Cannot sync task disk")
-            except ModelRetry:
-                result = {
-                    "error": "INVALID_EDIT",
-                    "message": "请用 read 核对路径、内容和 expected_hash 后修正。",
-                }
-            except Exception as exc:
-                failure("workspace.unknown", exc, task_id=token.task_id)
-                raise CallDeferred(metadata={"operation_id": key}) from None
-            return await record(app, token, key, name, args, result)
+        relative = workfiles.workspace_path(path)
+    # Feed the same full request, including the file version, to the
+    # receipt check and the Harness tool that enforces the precondition.
+    args = {"path": relative, **fields}
+
+    async def apply(ws: Workspace):
+        helper = _filesystem()
+        try:
+            if name == "write":
+                # Harness checks the hash of existing files only. A guarded
+                # replacement must not recreate a deleted target.
+                if args["expected_hash"] is not None:
+                    if not await ws.exists(relative):
+                        raise ModelRetry("Missing target")
+                elif "/" in relative:
+                    await helper.create_directory(
+                        relative.rsplit("/", 1)[0], workspace=ws.backend
+                    )
+                result = await helper.write_file(workspace=ws.backend, **args)
+            else:
+                result = await helper.edit_file(workspace=ws.backend, **args)
+        except ModelRetry:
+            # Only Harness file validation can yield a correctable refusal.
+            return {
+                "error": "INVALID_EDIT",
+                "message": "文件未写入。请用 read 核对路径、内容和 expected_hash。",
+            }
+        return result[:32000]
+
+    return await _mutate(ctx, name, args, apply)
 
 
 async def write(
@@ -294,22 +338,9 @@ async def write(
     expected_hash: ExpectedHash | None = None,
 ):
     """Write a text file in /workspace. Use expected_hash for replacement."""
-    with _file_errors():
-        relative = workfiles.workspace_path(path)
-
-    async def apply(ws: Workspace):
-        helper = _filesystem()
-        if "/" in relative:
-            await helper.create_directory(
-                relative.rsplit("/", 1)[0], workspace=ws.backend
-            )
-        return (
-            await helper.write_file(
-                relative, content, expected_hash=expected_hash, workspace=ws.backend
-            )
-        )[:32000]
-
-    return await _mutate(ctx, "write", {"path": relative, "content": content}, apply)
+    return await _change_text(
+        ctx, "write", path, content=content, expected_hash=expected_hash
+    )
 
 
 async def edit(
@@ -320,25 +351,13 @@ async def edit(
     expected_hash: ExpectedHash | None = None,
 ):
     """Replace one unique text fragment in /workspace. Use expected_hash from read."""
-    with _file_errors():
-        relative = workfiles.workspace_path(path)
-
-    async def apply(ws: Workspace):
-        return (
-            await _filesystem().edit_file(
-                relative,
-                old_text,
-                new_text,
-                expected_hash=expected_hash,
-                workspace=ws.backend,
-            )
-        )[:32000]
-
-    return await _mutate(
+    return await _change_text(
         ctx,
         "edit",
-        {"path": relative, "old_text": old_text, "new_text": new_text},
-        apply,
+        path,
+        old_text=old_text,
+        new_text=new_text,
+        expected_hash=expected_hash,
     )
 
 
@@ -350,19 +369,35 @@ async def run_command(
     """Run a finite Bash command in this task's /workspace.
 
     Python, Node and build tools are installed. Network is restricted.
-    No background services.
+    No background services. A non-zero exit may still have changed files.
     """
+    if "\0" in command:
+        raise PlatformToolError("INVALID_COMMAND", "命令含空字符，本次未执行。")
 
     async def apply(ws: Workspace):
         result = await ws.run(
             ["/bin/bash", "--noprofile", "--norc", "-c", command], timeout=timeout
         )
-        return {
+        stdout, stderr = result.stdout[:32000], result.stderr[:16000]
+        receipt = {
             "exit_code": result.exit_code,
-            "stdout": result.stdout[:32000],
-            "stderr": result.stderr[:16000],
+            "stdout": stdout,
+            "stderr": stderr,
             "truncated": len(result.stdout) > 32000 or len(result.stderr) > 16000,
         }
+        if result.exit_code:
+            receipt["message"] = (
+                "命令已执行，文件可能已经改变。先检查实际结果，不要自动重跑。"
+            )
+        # PostgreSQL JSONB cannot represent NUL. Preserve the exit receipt even
+        # when a program writes binary data to a text stream.
+        if "\0" in stdout or "\0" in stderr:
+            receipt.update(
+                stdout=stdout.replace("\0", "␀"),
+                stderr=stderr.replace("\0", "␀"),
+                nul_escaped=True,
+            )
+        return receipt
 
     return await _mutate(
         ctx, "run_command", {"command": command, "timeout": timeout}, apply
@@ -395,5 +430,8 @@ async def present(
             async with app.db.sessions.begin() as session:
                 task = await authorized(session, token)
                 check_execution(task)
-                session.add(local_receipt(task, key, "present", args, result))
-            return result
+
+                async def staged(_session, _task, _args):
+                    return result
+
+                return await apply_local(session, task, key, "present", args, staged)

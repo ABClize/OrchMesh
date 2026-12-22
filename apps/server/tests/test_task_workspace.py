@@ -8,16 +8,19 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from conftest import authenticated
 from pydantic import ValidationError
-from pydantic_ai.workspaces import CommandResult, Workspace
+from pydantic_ai import CallDeferred, ModelRetry
+from pydantic_ai.workspaces import CommandResult, Workspace, WorkspaceTimeoutError
 from scenarios import admit, configure, start
+from sqlalchemy import select
 from toolkit import invoke
 
-from orchmesh.platform import artifacts, boxes
-from orchmesh.platform.lifecycle import finish
-from orchmesh.platform.operations import local_receipt
+from orchmesh.platform import artifacts, boxes, workspace_tools
+from orchmesh.platform.coordination import NoLongerActive
+from orchmesh.platform.lifecycle import finish, stop
+from orchmesh.platform.operations import OperationConflict, local_receipt
 from orchmesh.platform.sandboxes import stage
 from orchmesh.platform.tool_errors import PlatformToolError
-from orchmesh.storage import Artifact, SandboxBinding, Task
+from orchmesh.storage import Artifact, Operation, SandboxBinding, Task
 
 
 @pytest.mark.parametrize("outcome", ["succeeded", "failed"])
@@ -150,14 +153,18 @@ async def test_malformed_file_arguments_cannot_open_a_workspace(app, monkeypatch
         ]:
             with pytest.raises(ValidationError):
                 await invoke(manager, token, name, args)
+        with pytest.raises(PlatformToolError, match="INVALID_COMMAND"):
+            await invoke(manager, token, "run_command", {"command": "ls\0"})
         workspace.assert_not_called()
+        async with manager.db.sessions() as session:
+            assert await session.scalar(select(Operation)) is None
 
 
-async def test_replay_reuses_command_receipt_and_refuses_a_different_tool(
-    app, monkeypatch
-):
+@pytest.fixture
+async def workspace_call(app, monkeypatch):
     manager = configure(app)
     guest = Mock(spec=Workspace)
+    guest.backend = object()
     guest.run.return_value = CommandResult(exit_code=0, stdout="done", stderr="")
 
     @asynccontextmanager
@@ -167,19 +174,125 @@ async def test_replay_reuses_command_receipt_and_refuses_a_different_tool(
     async with aclosing(await authenticated(app)) as client:
         _, _, tid = await admit(manager, client)
         token = await start(manager, tid)
-        args = {"command": "python3 report.py"}
         monkeypatch.setattr(manager.sandboxes, "workspace", workspace)
-        first = await invoke(manager, token, "run_command", args, "one")
-        assert first["stdout"] == "done"
-        monkeypatch.setattr(
-            manager.sandboxes, "workspace", Mock(side_effect=AssertionError("new VM"))
+        yield manager, token, guest
+
+
+async def test_replay_requires_the_whole_command_and_tool(workspace_call, monkeypatch):
+    manager, token, guest = workspace_call
+    args = {"command": "python3 report.py"}
+    guest.run.side_effect = [
+        CommandResult(exit_code=7, stdout="a\0b", stderr="x" * 17000),
+        CommandResult(exit_code=0, stdout="", stderr=""),
+    ]
+    first = await invoke(manager, token, "run_command", args, "one")
+    assert first["exit_code"] == 7 and "不要自动重跑" in first["message"]
+    assert first["stdout"] == "a␀b" and first["nul_escaped"]
+    assert first["truncated"] and len(first["stderr"]) == 16000
+    monkeypatch.setattr(
+        manager.sandboxes, "workspace", Mock(side_effect=AssertionError("new VM"))
+    )
+    assert await invoke(manager, token, "run_command", args, "one") == first
+    with pytest.raises(OperationConflict):
+        await invoke(manager, token, "run_command", {**args, "timeout": 120}, "one")
+    with pytest.raises(OperationConflict):
+        await invoke(manager, token, "read", {"path": "report.py"}, "one")
+
+
+@pytest.mark.parametrize(
+    "tool,fields",
+    [("write", {"content": "b"}), ("edit", {"old_text": "a", "new_text": "b"})],
+)
+async def test_file_version_is_part_of_replay(
+    workspace_call, monkeypatch, tool, fields
+):
+    manager, token, guest = workspace_call
+    helper = AsyncMock()
+    method = getattr(helper, tool + "_file")
+    method.return_value = "written"
+    monkeypatch.setattr(workspace_tools, "_filesystem", lambda: helper)
+    args = {"path": "file", "expected_hash": "v1", **fields}
+    for path in ("/workspace/file", "./file"):
+        assert await invoke(manager, token, tool, {**args, "path": path}) == "written"
+    with pytest.raises(OperationConflict):
+        await invoke(manager, token, tool, {**args, "expected_hash": "v2"})
+    method.assert_awaited_once_with(workspace=guest.backend, **args)
+    guest.run.assert_awaited_once_with(["/usr/bin/sync"], timeout=8)
+
+
+async def test_guarded_write_cannot_recreate_a_missing_target(
+    workspace_call, monkeypatch
+):
+    manager, token, guest = workspace_call
+    guest.exists.return_value = False
+    helper = AsyncMock()
+    monkeypatch.setattr(workspace_tools, "_filesystem", lambda: helper)
+    args = {"path": "missing/a", "content": "b", "expected_hash": "v1"}
+    rejected = await invoke(manager, token, "write", args)
+    assert rejected["error"] == "INVALID_EDIT"
+    guest.exists.return_value = True
+    assert await invoke(manager, token, "write", args) == rejected
+    helper.create_directory.assert_not_called()
+    helper.write_file.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "events",
+    [
+        [WorkspaceTimeoutError("interrupted")],
+        [CommandResult(exit_code=0, stdout="", stderr=""), ModelRetry("sync failed")],
+    ],
+)
+async def test_interrupted_effect_blocks_replay_and_new_writes(workspace_call, events):
+    manager, token, guest = workspace_call
+    guest.run.side_effect = events
+    args = {"command": "echo once >> count"}
+    for _ in range(2):
+        with pytest.raises(CallDeferred) as interrupted:
+            await invoke(manager, token, "run_command", args, "one")
+    blocked = await invoke(
+        manager, token, "write", {"path": "f", "content": "x"}, "two"
+    )
+    assert blocked["error"] == "PENDING_OPERATION"
+    assert guest.run.await_count == len(events)
+    async with manager.db.sessions() as session:
+        (op,) = await session.scalars(select(Operation))
+        assert (
+            op.receipt is None
+            and op.operation_id == interrupted.value.metadata["operation_id"]
         )
-        again = await invoke(
-            manager, token, "run_command", {**args, "timeout": 120}, "one"
-        )
-        assert again == first
-        with pytest.raises(PlatformToolError, match="INVALID_FILE_REQUEST"):
-            await invoke(manager, token, "read", {"path": "report.py"}, "one")
+
+
+async def test_present_replays_without_recapturing_the_file(
+    workspace_call, monkeypatch
+):
+    manager, token, _ = workspace_call
+    read = AsyncMock(return_value=b"original")
+    monkeypatch.setattr(artifacts, "read_guest", read)
+    files = {"files": [{"path": "a.txt"}]}
+    first = await invoke(manager, token, "present", files)
+    read.return_value = b"changed"
+    assert await invoke(manager, token, "present", files) == first
+    with pytest.raises(OperationConflict):
+        await invoke(manager, token, "present", {"files": [{"path": "b.txt"}]})
+    read.assert_awaited_once()
+
+
+async def test_stopping_during_file_capture_prevents_publication(
+    workspace_call, monkeypatch
+):
+    manager, token, _ = workspace_call
+
+    async def interrupted(*args):
+        await stop(manager, token.owner, token.conversation_id, token.task_id)
+        return b"prepared but unpublished"
+
+    monkeypatch.setattr(artifacts, "read_guest", interrupted)
+    with pytest.raises(NoLongerActive):
+        await invoke(manager, token, "present", {"files": [{"path": "report.txt"}]})
+    async with manager.db.sessions() as session:
+        assert await session.scalar(select(Operation)) is None
+        assert await session.scalar(select(Artifact)) is None
 
 
 @pytest.mark.parametrize("ok", [False, True])

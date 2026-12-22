@@ -51,3 +51,15 @@ def test_external_database_does_not_provision_a_second_postgres(monkeypatch, tmp
     monkeypatch.setattr(cli.subprocess, "run", unexpected)
     cli.setup()
     assert env.read_text() == custom
+
+
+def test_explicit_test_database_overrides_alias_and_fallback(tmp_path, monkeypatch):
+    other = "postgresql+psycopg://db.example/managed"
+    dsn = "postgresql+psycopg://localhost:6543/disposable"
+    monkeypatch.setenv("ORCHMESH_DATABASE_URL", other)
+    assert config.Settings(_env_file=None).database_url == other
+    for inherited in (True, False):
+        if not inherited:
+            monkeypatch.delenv("ORCHMESH_DATABASE_URL")
+        settings = config.Settings(_env_file=None, data_dir=tmp_path, database_dsn=dsn)
+        assert settings.database_url == dsn

@@ -11,13 +11,16 @@ import { useCatalogAction, type Agent } from "./catalog";
 
 export function DeleteAgentDialog({
   agent,
+  unpublish = false,
   onClose,
   onDeleted,
 }: {
-  agent: Pick<Agent, "id" | "name">;
+  agent: Pick<Agent, "id" | "name" | "revision">;
+  unpublish?: boolean;
   onClose: () => void;
   onDeleted: () => void;
 }) {
+  const label = unpublish ? "下架" : "删除";
   const { action, busy, error } = useCatalogAction();
   return (
     <Dialog
@@ -28,10 +31,15 @@ export function DeleteAgentDialog({
     >
       <DialogContent>
         <DialogHeader>
-          <DialogTitle>删除“{agent.name}”？</DialogTitle>
+          <DialogTitle>
+            {label}“{agent.name}”？
+          </DialogTitle>
           <DialogDescription>
-            编号 {agent.id.slice(0, 8)}
-            。删除后，该智能体将从智能体库移除，不能再用它发起新任务。已有对话和任务记录会保留。
+            编号 {agent.id.slice(0, 8)}。
+            {unpublish
+              ? "下架后不能发起新任务。你可以继续编辑草稿，重新试运行后再发布。"
+              : "删除后，该智能体将从智能体库移除，不能再用它发起新任务。"}
+            已有对话和任务记录会保留。
           </DialogDescription>
         </DialogHeader>
         {error && (
@@ -49,13 +57,20 @@ export function DeleteAgentDialog({
             onClick={async () => {
               if (
                 await action(() =>
-                  platformRequest(`/agents/${agent.id}`, "DELETE"),
+                  unpublish
+                    ? platformRequest(`/agents/${agent.id}/unpublish`, "POST", {
+                        expected_revision: agent.revision,
+                      })
+                    : platformRequest(
+                        `/agents/${agent.id}?expected_revision=${agent.revision}`,
+                        "DELETE",
+                      ),
                 )
               )
                 onDeleted();
             }}
           >
-            {busy ? "正在删除…" : "确认删除"}
+            {busy ? "正在" + label + "…" : "确认" + label}
           </Button>
         </div>
       </DialogContent>

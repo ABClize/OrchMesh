@@ -15,6 +15,9 @@ import {
   type ThreadMessage,
 } from "@assistant-ui/react";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { platformRequest } from "@/lib/platform";
+import { CapabilityContext } from "./capabilities";
 import { Thread } from "@/components/assistant-ui/elements/thread.aui";
 import { useDetails } from "@/features/observation/detailsStore";
 import { ChatTool, ChatToolUIs } from "./AffectTool";
@@ -26,6 +29,7 @@ import { useSessionTrace } from "@/features/observation/useSessionTrace";
 import { useAgentGraph } from "@/features/observation/hooks";
 
 const trace = vi.hoisted((): { calls: Call[] } => ({ calls: [] }));
+vi.mock("@/lib/platform", () => ({ platformRequest: vi.fn() }));
 vi.mock("@/features/observation/hooks", () => ({
   useAgentGraph: vi.fn(() => ({
     data: { nodes: [], edges: [], calls: trace.calls },
@@ -476,6 +480,82 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
+
+test.each(["save_agent_draft", "list_agent_drafts"])(
+  "only a local Task can activate a %s card, even for the same author",
+  async (toolName) => {
+    const query = new QueryClient();
+    const draft = {
+      name: "差额助手",
+      description: "",
+      instructions: "只报差额",
+    };
+    const card = (taskId?: string): ThreadMessage => {
+      const base = message("receipt", taskId);
+      if (base.role !== "assistant")
+        throw new Error("Expected assistant message");
+      return {
+        ...base,
+        content: [
+          {
+            type: "tool-call",
+            toolName,
+            toolCallId: "save",
+            args: {},
+            argsText: "{}",
+            result: JSON.stringify({
+              kind: "orchmesh.agent-draft",
+              status: "draft",
+              draft_id: "agent",
+              card_id: "original-card",
+              example: "总额 100，付款 90",
+              revision: 1,
+              changed_fields: [],
+              definition: draft,
+            }),
+          },
+        ],
+      };
+    };
+    vi.mocked(platformRequest).mockImplementation(async (path) =>
+      path === "/conversations"
+        ? []
+        : {
+            id: "agent",
+            owner_id: "owner",
+            revision: 1,
+            draft,
+            mcp_names: [],
+            successful_trials: [],
+          },
+    );
+    const authorChat = (taskId?: string) => (
+      <QueryClientProvider client={query}>
+        <CapabilityContext.Provider
+          value={{
+            authorId: "owner",
+            loading: false,
+            failed: false,
+            selectSkill: vi.fn(),
+          }}
+        >
+          <Harness messages={[card(taskId)]} />
+        </CapabilityContext.Provider>
+      </QueryClientProvider>
+    );
+    const view = render(authorChat());
+    expect(await screen.findByText("来自原对话，仅供查看。")).toBeVisible();
+    expect(screen.getByText("差额助手")).toBeVisible();
+    expect(
+      screen.queryByRole("button", { name: /查看配置|试运行|发布|对话修改/ }),
+    ).toBeNull();
+    expect(platformRequest).not.toHaveBeenCalled();
+    view.unmount();
+    render(authorChat("original-task"));
+    expect(await screen.findByRole("button", { name: "试运行" })).toBeEnabled();
+    query.clear();
+  },
+);
 
 test("tools retain their provenance without duplicate detail buttons", () => {
   render(

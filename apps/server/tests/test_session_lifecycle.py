@@ -8,7 +8,7 @@ from scenarios import admit, configure, start
 
 from orchmesh.platform.coordination import NoLongerActive, authorized
 from orchmesh.platform.lifecycle import advance, confirm_stop, finish
-from orchmesh.platform.operations import intent, record
+from orchmesh.platform.operations import begin_effect, record_evidence
 from orchmesh.platform.pauses import Action, pause
 from orchmesh.storage import SandboxBinding, Task, now_utc
 
@@ -70,16 +70,16 @@ async def test_review_and_receipt_race_preserves_one_resolution_and_blocks_resen
         begin = service.db.sessions.begin
         async with begin() as session:
             task = await authorized(session, token)
-            assert await intent(session, task, key, tool, args) is None
+            assert await begin_effect(session, task, key, tool, args) is None
         async with begin() as session:
             task = await authorized(session, token)
             with pytest.raises(CallDeferred):
-                await intent(session, task, key, tool, args)
-            blocked = await intent(session, task, "other", tool, {"value": 43})
+                await begin_effect(session, task, key, tool, args)
+            blocked = await begin_effect(session, task, "other", tool, {"value": 43})
             assert blocked["result"]["error"] == "PENDING_OPERATION"
 
         async def deliver():
-            return await record(service, token, key, tool, args, result)
+            return await record_evidence(service, token, key, tool, args, result)
 
         if arrival == "early":
             assert await deliver() == result
@@ -90,23 +90,31 @@ async def test_review_and_receipt_race_preserves_one_resolution_and_blocks_resen
                 [Action("write", "review", {"operation_id": key, "tool": tool})],
             )
         dest = f"/api/tasks/{tid}/answers"
-        data = {"pause_id": pid, "call_id": "write", "answer": {"acknowledge": True}}
+        data = {
+            "pause_id": pid,
+            "call_id": "write",
+            "answer": {"kind": "review", "acknowledge": True},
+        }
         if arrival == "during":
             assert await deliver() == result
         if arrival == "after":
             [action] = (await client.get(f"/api/conversations/{cid}")).json()[
-                "pending_questions"
+                "pending_actions"
             ]
-            review = action["questions"][0]
+            review = action["actions"][0]
             assert (
-                review["review"]
+                review["kind"] == "review"
                 and review["tool"] == tool
                 and "value" not in str(review)
             )
             for incorrect in (False, 1, "yes"):
                 assert (
                     await client.post(
-                        dest, json={**data, "answer": {"acknowledge": incorrect}}
+                        dest,
+                        json={
+                            **data,
+                            "answer": {"kind": "review", "acknowledge": incorrect},
+                        },
                     )
                 ).status_code == 422
             assert (await client.post(dest, json=data)).status_code == 200
@@ -117,11 +125,13 @@ async def test_review_and_receipt_race_preserves_one_resolution_and_blocks_resen
             decision = await advance(session, service, tid, pid)
         async with begin() as session:
             task = await authorized(session, decision.token)
-            saved = await intent(session, task, key, tool, args)
+            saved = await begin_effect(session, task, key, tool, args)
             assert saved["result"] == decision.results["write"]
             if arrival == "after":
                 assert saved["result"]["unknown"]
-                assert await intent(session, task, "changed-id", tool, args) == saved
+                duplicate = await begin_effect(session, task, "changed-id", tool, args)
+                assert duplicate["result"]["error"] == "UNCONFIRMED_OPERATION"
+                assert duplicate["result"]["operation_id"] == key
             else:
                 assert saved["result"] == result
         send = service.client.send_bulk_in_transaction
@@ -204,7 +214,7 @@ async def test_unknown_effect_is_not_retried_by_changing_local_execution_options
         token = await start(service, tid)
         async with service.db.sessions.begin() as session:
             task = await authorized(session, token)
-            assert await intent(session, task, "original", tool, first) is None
+            assert await begin_effect(session, task, "original", tool, first) is None
             pid = await pause(
                 session,
                 token,
@@ -212,12 +222,19 @@ async def test_unknown_effect_is_not_retried_by_changing_local_execution_options
             )
         response = await client.post(
             f"/api/tasks/{tid}/answers",
-            json={"pause_id": pid, "call_id": "call", "answer": {"acknowledge": True}},
+            json={
+                "pause_id": pid,
+                "call_id": "call",
+                "answer": {"kind": "review", "acknowledge": True},
+            },
         )
         assert response.is_success
         async with service.db.sessions.begin() as session:
             decision = await advance(session, service, tid, pid)
             task = await authorized(session, decision.token)
-            retry = await intent(session, task, "changed-id", tool, repeated)
-            assert retry and retry["result"]["unknown"]
-            assert await intent(session, task, "another", tool, distinct) is None
+            retry = await begin_effect(session, task, "changed-id", tool, repeated)
+            assert retry["result"]["error"] == "UNCONFIRMED_OPERATION"
+            assert retry["result"]["operation_id"] == "original"
+            # The prior call was uncertain. This call definitively did not run.
+            assert "unknown" not in retry["result"]
+            assert await begin_effect(session, task, "another", tool, distinct) is None

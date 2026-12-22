@@ -51,30 +51,28 @@ async def start(engine, owner, cid, key="main"):
         return await claim(session, tid)
 
 
-async def published(engine, owner, name="价格助手"):
+async def published(
+    engine, owner, name="价格助手", *, execution=False, shareable=False
+):
     import uuid
 
     from orchmesh.storage import AgentDefinition, AgentVersion
 
     agent_id = str(uuid.uuid4())
     vid = str(uuid.uuid4())
+    definition = {
+        "name": name,
+        "instructions": "只提供报价",
+        "shareable": shareable,
+        "tools": ["collaboration", "execution"] if execution else ["collaboration"],
+    }
     async with engine.db.sessions.begin() as session:
         session.add(
             AgentDefinition(
-                id=agent_id, owner_id=owner, name=name, published_version=vid
+                id=agent_id, owner_id=owner, draft=definition, published_version=vid
             )
         )
-        session.add(
-            AgentVersion(
-                id=vid,
-                agent_id=agent_id,
-                definition={
-                    "name": name,
-                    "instructions": "只提供报价",
-                    "tools": ["collaboration"],
-                },
-            )
-        )
+        session.add(AgentVersion(id=vid, agent_id=agent_id, definition=definition))
     return agent_id
 
 
@@ -91,31 +89,43 @@ async def test_two_branches_share_one_assignment_and_cannot_change_the_request(a
         cid = (await client.post("/api/conversations")).json()["id"]
         owner = uuid.UUID((await client.get("/api/me")).json()["id"])
         parent = await start(service, owner, cid)
-        agent = await published(service, owner)
-        branch = await delegate(service, parent, "a", agent, "汇总", "summary")
+        agent = await published(service, owner, execution=True, shareable=True)
+        branch = await delegate(service, parent, "a", agent, "汇总", delivery="report")
         async with service.db.sessions.begin() as session:
             peer = await claim(session, branch["task_id"])
-        order = (agent, "查价格", "price")
-        first = await delegate(service, parent, "b", *order)
-        assert await delegate(service, parent, "b", *order) == first
-        second = await delegate(service, peer, "c", *order)
+        order = {
+            "agent_id": agent,
+            "task": "查价格",
+            "delivery": "report",
+            "share_as": "华东报价",
+        }
+        first = await delegate(service, parent, "b", **order)
+        assert await delegate(service, parent, "b", **order) == first
+        second = await delegate(service, peer, "c", **{**order, "share_as": "价格参考"})
         assert first["task_id"] == second["task_id"]
         assert not first["reused"] and second["reused"]
-        for call, key in [("d", "price"), ("b", "changed")]:
+        for change in (
+            {"delivery": "original"},
+            {"task": "换内容"},
+            {"share_as": "换标题"},
+        ):
             with pytest.raises(HTTPException) as exc:
-                await delegate(service, parent, call, agent, "换内容", key)
+                await delegate(service, parent, "b", **{**order, **change})
             assert exc.value.status_code == 409
         assert service.client.enqueue_in_transaction.call_count == 3
         summary = await task_statuses(service, peer)
         assert len(summary) == 3
-        assert all("prompt" not in t for t in summary)
-        assert (
-            next(t for t in summary if t["id"] == first["task_id"])["parent_id"]
-            == parent.task_id
-        )
+        assert all("prompt" not in t and "id" not in t for t in summary)
+        assert all(t["delivery"] == "report" for t in summary if t["parent_id"])
+        shared = next(t for t in summary if t["task_id"] == first["task_id"])
+        assert shared["parent_id"] == parent.task_id
+        assert shared["share_as"] == "华东报价" and shared["assigned"]
+        assert not shared["collected"]
 
 
-async def series(app, client, count=2):
+async def series(
+    app, client, count=2, *, delivery="report", result_schema=None, share_as=None
+):
     import uuid
 
     from orchmesh.platform.coordination import claim, delegate
@@ -124,12 +134,21 @@ async def series(app, client, count=2):
     cid = (await client.post("/api/conversations")).json()["id"]
     owner = uuid.UUID((await client.get("/api/me")).json()["id"])
     root = await start(service, owner, cid)
-    agent = await published(service, owner)
+    agent = await published(
+        service, owner, execution=delivery != "report", shareable=share_as is not None
+    )
     children = []
     for i in range(count):
         tid = (
             await delegate(
-                service, root, f"call-{i}", agent, f"查价格 {i}", f"price-{i}"
+                service,
+                root,
+                f"call-{i}",
+                agent,
+                f"查价格 {i}",
+                share_as=share_as if i == 0 else None,
+                delivery=delivery,
+                result_schema=result_schema,
             )
         )["task_id"]
         async with service.db.sessions.begin() as session:
@@ -159,7 +178,10 @@ def answer_for(pause, value="华东"):
     return {
         "pause_id": pause,
         "call_id": "ask",
-        "answer": {"answers": [{"id": "地区", "selected": [value]}]},
+        "answer": {
+            "kind": "question",
+            "answers": [{"id": "地区", "selected": [value]}],
+        },
     }
 
 
@@ -266,7 +288,9 @@ async def test_cycles_include_automatic_join_and_reuse_does_not_own_stop(app):
             ready = await advance(session, service, a.task_id, left)
             assert ready.results["w"]["tasks"][0]["status"] == "cancelled"
         async with begin() as session:
-            await finish(session, service, ready.token, "succeeded", {})
+            await finish(
+                session, service, ready.token, "succeeded", {"summary": "done"}
+            )
         async with begin() as session:
             assert await advance(session, service, root.task_id, join) is None
         new = await start(service, root.owner, root.conversation_id, "next")
@@ -315,23 +339,25 @@ async def test_tree_limit_is_frozen_on_admission_and_does_not_block_reuse(app):
     import pytest
     from fastapi import HTTPException
 
-    from orchmesh.platform.coordination import claim, delegate
+    from orchmesh.platform.coordination import claim, delegate, reuse
 
     manager = configure(app)
     manager.settings.max_tasks_per_root = 3
     async with aclosing(await authenticated(app)) as client:
         owner = uuid.UUID((await client.get("/api/me")).json()["id"])
         cid = (await client.post("/api/conversations")).json()["id"]
-        agent = await published(manager, owner)
+        agent = await published(manager, owner, shareable=True)
         root = await start(manager, owner, cid)
         manager.settings.max_tasks_per_root = 99
-        child = await delegate(manager, root, "first", agent, "one", "one")
+        child = await delegate(manager, root, "first", agent, "one", delivery="report")
         async with manager.db.sessions.begin() as session:
             token = await claim(session, child["task_id"])
-        item = await delegate(manager, token, "second", agent, "two", "two")
+        item = await delegate(
+            manager, token, "second", agent, "two", share_as="Offer", delivery="report"
+        )
         with pytest.raises(HTTPException) as rejected:
-            await delegate(manager, token, "next", agent, "third", "three")
+            await delegate(manager, token, "next", agent, "third", delivery="report")
         assert rejected.value.status_code == 409
-        reused = await delegate(manager, root, "other", agent, "two", "two")
+        reused = await reuse(manager, root, "other", item["task_id"])
         assert reused["task_id"] == item["task_id"] and reused["reused"]
         assert manager.client.enqueue_in_transaction.call_count == 3

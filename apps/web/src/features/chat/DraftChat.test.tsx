@@ -137,14 +137,24 @@ test("agent inputs retain separate drafts and send only after the user submits",
   query.setQueryData(["capabilities", "new"], { skills: [] });
   const busy = vi.fn();
   const started = vi.fn();
-  function view(agentId: string | null) {
+  function view(agentId: string | null, blank = false) {
     return (
       <QueryClientProvider client={query}>
         <DraftChat
-          key={agentId ?? "ordinary"}
+          key={agentId ? agentId + String(blank) : "ordinary"}
           ownerId="alice"
           agent={
-            agentId ? { id: agentId, name: agentId, description: "" } : null
+            agentId
+              ? {
+                  id: agentId,
+                  name: agentId,
+                  description: "",
+                  published_version: "version-one",
+                  blank,
+                  tools: [],
+                  shareable: false,
+                }
+              : null
           }
           onBusyChange={busy}
           onStarted={started}
@@ -161,13 +171,28 @@ test("agent inputs retain separate drafts and send only after the user submits",
   fireEvent.change(screen.getByLabelText("草稿"), {
     target: { value: "绘制流程图" },
   });
+  rendered.rerender(view("mermaid-agent", true));
+  expect(screen.getByLabelText("草稿")).toHaveProperty("value", "");
+  expect(createSender).toHaveBeenLastCalledWith(
+    undefined,
+    expect.objectContaining({ id: "mermaid-agent", blank: true }),
+  );
+  fireEvent.change(screen.getByLabelText("草稿"), {
+    target: { value: "空白对话专用草稿" },
+  });
   rendered.rerender(view("map-agent"));
   expect(screen.getByLabelText("草稿")).toHaveProperty("value", "");
   rendered.rerender(view(null));
   expect(screen.getByLabelText("草稿")).toHaveProperty("value", "普通任务草稿");
   rendered.rerender(view("mermaid-agent"));
   expect(screen.getByLabelText("草稿")).toHaveProperty("value", "绘制流程图");
-  expect(createSender).toHaveBeenLastCalledWith(undefined, "mermaid-agent");
+  expect(createSender).toHaveBeenLastCalledWith(
+    undefined,
+    expect.objectContaining({
+      id: "mermaid-agent",
+      published_version: "version-one",
+    }),
+  );
   expect(send).not.toHaveBeenCalled();
 
   send.mockResolvedValueOnce("mermaid-conversation");

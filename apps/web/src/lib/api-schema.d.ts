@@ -560,6 +560,23 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/agents/{agent_id}/trials": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Trial */
+    post: operations["trial_api_agents__agent_id__trials_post"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/agents/{agent_id}/publish": {
     parameters: {
       query?: never;
@@ -571,6 +588,23 @@ export interface paths {
     put?: never;
     /** Publish */
     post: operations["publish_api_agents__agent_id__publish_post"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/agents/{agent_id}/unpublish": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Unpublish */
+    post: operations["unpublish_api_agents__agent_id__unpublish_post"];
     delete?: never;
     options?: never;
     head?: never;
@@ -991,6 +1025,23 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/conversations/{conversation_id}/upgrade": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Upgrade Conversation */
+    post: operations["upgrade_conversation_api_conversations__conversation_id__upgrade_post"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/conversations/{conversation_id}": {
     parameters: {
       query?: never;
@@ -1150,6 +1201,28 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
   schemas: {
+    /** Acknowledgement */
+    Acknowledgement: {
+      /**
+       * @description discriminator enum property added by openapi-typescript
+       * @enum {string}
+       */
+      kind: "review";
+      /** Acknowledge */
+      acknowledge: boolean;
+    };
+    /** ActionAnswer */
+    ActionAnswer: {
+      /** Pause Id */
+      pause_id: string;
+      /** Call Id */
+      call_id: string;
+      /** Answer */
+      answer:
+        | components["schemas"]["Answers"]
+        | components["schemas"]["Approval"]
+        | components["schemas"]["Acknowledgement"];
+    };
     /** AgentCallEdge */
     AgentCallEdge: {
       /** Id */
@@ -1174,6 +1247,31 @@ export interface components {
       status_counts: {
         [key: string]: number;
       };
+    };
+    /** AgentDraftInput */
+    AgentDraftInput: {
+      /** Name */
+      name: string;
+      /**
+       * Shareable
+       * @default false
+       */
+      shareable: boolean;
+      /**
+       * Description
+       * @default
+       */
+      description: string;
+      /** Instructions */
+      instructions: string;
+      /** Tools */
+      tools?: ("collaboration" | "execution" | "web")[];
+      /** Knowledge Ids */
+      knowledge_ids?: string[];
+      /** Skills */
+      skills?: components["schemas"]["SkillBinding"][];
+      /** Mcps */
+      mcps?: components["schemas"]["McpBinding"][];
     };
     /** AgentGraph */
     AgentGraph: {
@@ -1210,6 +1308,50 @@ export interface components {
       activity_counts: {
         [key: string]: number;
       };
+    };
+    /** Answers */
+    Answers: {
+      /**
+       * @description discriminator enum property added by openapi-typescript
+       * @enum {string}
+       */
+      kind: "question";
+      /** Answers */
+      answers: components["schemas"]["Choice"][];
+    };
+    /** Approval */
+    Approval: {
+      /**
+       * @description discriminator enum property added by openapi-typescript
+       * @enum {string}
+       */
+      kind: "approval";
+      /** Approved */
+      approved: boolean;
+      /** Reason */
+      reason?: string | null;
+    };
+    /** ApprovalCard */
+    ApprovalCard: {
+      /** Pause Id */
+      pause_id: string;
+      /** Call Id */
+      call_id: string;
+      /**
+       * @description discriminator enum property added by openapi-typescript
+       * @enum {string}
+       */
+      kind: "approval";
+      /** Deadline */
+      deadline: number;
+      /** Tool */
+      tool: string;
+      /** Connection */
+      connection: string;
+      /** Host */
+      host: string;
+      /** Arguments */
+      arguments: string;
     };
     /** Body_login_api_login_access_token_post */
     Body_login_api_login_access_token_post: {
@@ -1250,6 +1392,15 @@ export interface components {
       /** File */
       file: string;
     };
+    /** Choice */
+    Choice: {
+      /** Id */
+      id: string;
+      /** Selected */
+      selected?: string[];
+      /** Custom */
+      custom?: string | null;
+    };
     /** CommentBody */
     CommentBody: {
       /** Text */
@@ -1274,13 +1425,14 @@ export interface components {
     };
     /** ConversationCreate */
     ConversationCreate: {
+      /** Memory Enabled */
+      memory_enabled?: boolean | null;
       /** Agent Id */
       agent_id?: string | null;
-      /**
-       * Creator
-       * @default false
-       */
-      creator: boolean;
+      /** Trial Revision */
+      trial_revision?: number | null;
+      /** Expected Published Version */
+      expected_published_version?: string | null;
       /** Project Id */
       project_id?: string | null;
     };
@@ -1307,6 +1459,14 @@ export interface components {
       pinned: boolean;
       /** Archived */
       archived: boolean;
+      /** Agent Id */
+      agent_id: string | null;
+      /** Agent Version */
+      agent_version: string | null;
+      /** Trial Revision */
+      trial_revision: number | null;
+      /** Trial Card Id */
+      trial_card_id?: string | null;
       /**
        * Read Only
        * @default false
@@ -1326,30 +1486,12 @@ export interface components {
       /** Archived */
       archived?: boolean | null;
     };
-    /** Definition */
-    Definition: {
-      /** Name */
-      name: string;
-      /**
-       * Description
-       * @default
-       */
-      description: string;
-      /** Instructions */
-      instructions: string;
-      /** Tools */
-      tools?: ("collaboration" | "execution" | "web")[];
-      /** Knowledge Ids */
-      knowledge_ids?: string[];
-      /** Skills */
-      skills?: components["schemas"]["SkillBinding"][];
-      /** Mcps */
-      mcps?: components["schemas"]["McpBinding"][];
-    };
     /** DeleteAgents */
     DeleteAgents: {
-      /** Agent Ids */
-      agent_ids: string[];
+      /** Expected Revisions */
+      expected_revisions: {
+        [key: string]: number;
+      };
     };
     /** DeleteTasks */
     DeleteTasks: {
@@ -1381,6 +1523,33 @@ export interface components {
       path: string;
       /** Content */
       content: string;
+    };
+    /** EditDraft */
+    EditDraft: {
+      /** Name */
+      name: string;
+      /**
+       * Shareable
+       * @default false
+       */
+      shareable: boolean;
+      /**
+       * Description
+       * @default
+       */
+      description: string;
+      /** Instructions */
+      instructions: string;
+      /** Tools */
+      tools?: ("collaboration" | "execution" | "web")[];
+      /** Knowledge Ids */
+      knowledge_ids?: string[];
+      /** Skills */
+      skills?: components["schemas"]["SkillBinding"][];
+      /** Mcps */
+      mcps?: components["schemas"]["McpBinding"][];
+      /** Expected Revision */
+      expected_revision: number;
     };
     /** Entry */
     Entry: {
@@ -1577,18 +1746,20 @@ export interface components {
         [key: string]: unknown;
       };
     };
-    /** PendingTaskQuestions */
-    PendingTaskQuestions: {
+    /** OperationNotice */
+    OperationNotice: {
       /** Task Id */
       task_id: string;
-      /** Parent Id */
-      parent_id: string | null;
       /** Name */
       name: string;
-      /** Questions */
-      questions: {
-        [key: string]: unknown;
-      }[];
+      /** Operation Id */
+      operation_id: string;
+      /** Tool */
+      tool: string;
+      /** Registered At */
+      registered_at: number;
+      /** Acknowledged */
+      acknowledged: boolean;
     };
     /** ProjectRead */
     ProjectRead: {
@@ -1604,6 +1775,8 @@ export interface components {
     };
     /** Prompt */
     Prompt: {
+      /** Expected Published Version */
+      expected_published_version?: string | null;
       /** Request Id */
       request_id?: string;
       /** Text */
@@ -1635,19 +1808,53 @@ export interface components {
     };
     /** Publication */
     Publication: {
-      /** Confirm */
-      confirm: boolean;
+      /** Expected Revision */
+      expected_revision: number;
+      /** Trial Task Id */
+      trial_task_id: string;
     };
-    /** QuestionAnswer */
-    QuestionAnswer: {
+    /** QuestionCard */
+    QuestionCard: {
       /** Pause Id */
       pause_id: string;
       /** Call Id */
       call_id: string;
-      /** Answer */
-      answer: {
-        [key: string]: unknown;
-      };
+      /**
+       * @description discriminator enum property added by openapi-typescript
+       * @enum {string}
+       */
+      kind: "question";
+      /** Questions */
+      questions: components["schemas"]["QuestionItem"][];
+      /** Deadline */
+      deadline: number;
+    };
+    /** QuestionItem */
+    QuestionItem: {
+      /** Id */
+      id: string;
+      /** Question */
+      question: string;
+      /** Multi Select */
+      multi_select: boolean;
+      /** Options */
+      options: components["schemas"]["QuestionOption"][];
+    };
+    /**
+     * QuestionOption
+     * @description One choice the user can pick.
+     */
+    QuestionOption: {
+      /**
+       * Label
+       * @description Short option name, one to five words.
+       */
+      label: string;
+      /**
+       * Description
+       * @description What choosing this option means.
+       */
+      description?: string | null;
     };
     /** ReasoningPreference */
     ReasoningPreference: {
@@ -1668,6 +1875,27 @@ export interface components {
        * @default
        */
       reason: string;
+    };
+    /** ReviewCard */
+    ReviewCard: {
+      /** Pause Id */
+      pause_id: string;
+      /** Call Id */
+      call_id: string;
+      /**
+       * @description discriminator enum property added by openapi-typescript
+       * @enum {string}
+       */
+      kind: "review";
+      /** Tool */
+      tool: string;
+      /** Operation Id */
+      operation_id: string;
+    };
+    /** RevisionCheck */
+    RevisionCheck: {
+      /** Expected Revision */
+      expected_revision: number;
     };
     /** RunRead */
     RunRead: {
@@ -1767,8 +1995,15 @@ export interface components {
       run_id: string | null;
       /** Cursor */
       cursor: number;
-      /** Pending Questions */
-      pending_questions?: components["schemas"]["PendingTaskQuestions"][];
+      /**
+       * Stopping
+       * @default false
+       */
+      stopping: boolean;
+      /** Pending Actions */
+      pending_actions: components["schemas"]["TaskActions"][];
+      /** Notices */
+      notices: components["schemas"]["OperationNotice"][];
       /**
        * Read Only
        * @default false
@@ -1805,6 +2040,21 @@ export interface components {
       version: number;
       /** Request Id */
       request_id: string;
+    };
+    /** TaskActions */
+    TaskActions: {
+      /** Task Id */
+      task_id: string;
+      /** Parent Id */
+      parent_id: string | null;
+      /** Name */
+      name: string;
+      /** Actions */
+      actions: (
+        | components["schemas"]["QuestionCard"]
+        | components["schemas"]["ApprovalCard"]
+        | components["schemas"]["ReviewCard"]
+      )[];
     };
     /** TaskDetail */
     TaskDetail: {
@@ -1854,10 +2104,14 @@ export interface components {
       messages: {
         [key: string]: unknown;
       }[];
-      /** Questions */
-      questions: {
-        [key: string]: unknown;
-      }[];
+      /** Actions */
+      actions: (
+        | components["schemas"]["QuestionCard"]
+        | components["schemas"]["ApprovalCard"]
+        | components["schemas"]["ReviewCard"]
+      )[];
+      /** Notices */
+      notices: components["schemas"]["OperationNotice"][];
       /** Artifacts */
       artifacts: {
         [key: string]: unknown;
@@ -1968,6 +2222,31 @@ export interface components {
        */
       token_type: string;
     };
+    /** TrialRequest */
+    TrialRequest: {
+      /** Expected Revision */
+      expected_revision: number;
+      /** Prompt */
+      prompt: string;
+      /** Request Id */
+      request_id: string;
+      /**
+       * Card Id
+       * Format: uuid
+       */
+      card_id: string;
+    };
+    /** TrialStarted */
+    TrialStarted: {
+      /** Conversation Id */
+      conversation_id: string;
+      /** Task Id */
+      task_id: string;
+      /** Version Id */
+      version_id: string;
+      /** Revision */
+      revision: number;
+    };
     /** UserRead */
     UserRead: {
       /**
@@ -1996,6 +2275,11 @@ export interface components {
       input?: unknown;
       /** Context */
       ctx?: Record<string, never>;
+    };
+    /** VersionConsent */
+    VersionConsent: {
+      /** Expected Published Version */
+      expected_published_version: string;
     };
   };
   responses: never;
@@ -3249,7 +3533,7 @@ export interface operations {
     };
     requestBody: {
       content: {
-        "application/json": components["schemas"]["Definition"];
+        "application/json": components["schemas"]["AgentDraftInput"];
       };
     };
     responses: {
@@ -3319,7 +3603,7 @@ export interface operations {
     };
     requestBody: {
       content: {
-        "application/json": components["schemas"]["Definition"];
+        "application/json": components["schemas"]["EditDraft"];
       };
     };
     responses: {
@@ -3347,7 +3631,9 @@ export interface operations {
   };
   archive_api_agents__agent_id__delete: {
     parameters: {
-      query?: never;
+      query: {
+        expected_revision: number;
+      };
       header?: never;
       path: {
         agent_id: string;
@@ -3444,6 +3730,41 @@ export interface operations {
       };
     };
   };
+  trial_api_agents__agent_id__trials_post: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        agent_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["TrialRequest"];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["TrialStarted"];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["HTTPValidationError"];
+        };
+      };
+    };
+  };
   publish_api_agents__agent_id__publish_post: {
     parameters: {
       query?: never;
@@ -3456,6 +3777,43 @@ export interface operations {
     requestBody: {
       content: {
         "application/json": components["schemas"]["Publication"];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": {
+            [key: string]: unknown;
+          };
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["HTTPValidationError"];
+        };
+      };
+    };
+  };
+  unpublish_api_agents__agent_id__unpublish_post: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        agent_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["RevisionCheck"];
       };
     };
     responses: {
@@ -4441,6 +4799,41 @@ export interface operations {
       };
     };
   };
+  upgrade_conversation_api_conversations__conversation_id__upgrade_post: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        conversation_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["VersionConsent"];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ConversationRead"];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["HTTPValidationError"];
+        };
+      };
+    };
+  };
   snapshot_api_conversations__conversation_id__get: {
     parameters: {
       query?: never;
@@ -4748,7 +5141,7 @@ export interface operations {
     };
     requestBody: {
       content: {
-        "application/json": components["schemas"]["QuestionAnswer"];
+        "application/json": components["schemas"]["ActionAnswer"];
       };
     };
     responses: {

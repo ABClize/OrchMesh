@@ -10,7 +10,11 @@ import {
 } from "@/features/settings/PersonalSettings";
 import { ContextLibrary } from "@/features/platform/ContextLibrary";
 import { Library } from "@/features/platform/Library";
-import type { AgentChatTarget } from "@/features/platform/catalog";
+import {
+  usePublishedAgents,
+  type AgentChatTarget,
+} from "@/features/platform/catalog";
+import { AgentUpgrade } from "@/features/platform/AgentUpgrade";
 import { Navigation } from "@/features/conversations/Navigation";
 import { useConversationSelection } from "@/features/conversations/useConversationSelection";
 import { SidebarLayout } from "@/features/workspace/SidebarLayout";
@@ -46,6 +50,11 @@ import {
 import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { TooltipProvider } from "@/components/ui/tooltip";
+const AgentTrial = lazy(() =>
+  import("@/features/platform/AgentTrial").then((m) => ({
+    default: m.AgentTrial,
+  })),
+);
 const Chat = lazy(() =>
   import("@/features/chat/Chat").then((m) => ({ default: m.Chat })),
 );
@@ -175,6 +184,19 @@ function Workspace() {
     };
   }, [setId]);
   const currentConversation = conversations.data?.find((c) => c.id === id);
+  const editableAgent =
+    page === "chat" &&
+    currentConversation?.agent_id &&
+    !currentConversation.archived &&
+    !currentConversation.read_only
+      ? currentConversation
+      : null;
+  const trial = editableAgent?.trial_revision != null ? editableAgent : null;
+  const live = trial ? null : editableAgent;
+  const market = usePublishedAgents(!!live);
+  const published = market.data?.find((agent) => agent.id === live?.agent_id);
+  const needsUpgrade =
+    !!live && published?.published_version !== live.agent_version;
   const workspaceId = id
     ? (currentConversation?.directory_id ?? null)
     : projectId;
@@ -206,10 +228,10 @@ function Workspace() {
     query.setQueryData(["me"], null);
   }
   const busy = signIn.isPending || starting;
-  const newChat = () => {
+  const newChat = (agent: AgentChatTarget | null = null) => {
     requestNavigation(() => {
       setCreatorSkill(null);
-      setDraftAgent(null);
+      setDraftAgent(agent);
       setError("");
       activatePage("chat");
       setId(null);
@@ -337,7 +359,7 @@ function Workspace() {
               className="sidebar-new"
               icon={<SquarePen />}
               disabled={running || busy}
-              onClick={newChat}
+              onClick={() => newChat()}
             >
               新对话
             </AffectButton>
@@ -507,21 +529,7 @@ function Workspace() {
                 initialDraftId={agentDraftId}
                 ownerId={me.data.id}
                 onUnauthorized={clearSession}
-                onStart={async (agent) => {
-                  requestNavigation(() => {
-                    setDraftAgent({
-                      id: agent.id,
-                      name: agent.name,
-                      description: agent.description,
-                    });
-                    setCreatorSkill(null);
-                    setError("");
-                    setId(null);
-                    setProjectId(null);
-                    useChat.getState().reset();
-                    activatePage("chat");
-                  });
-                }}
+                onStart={newChat}
               />
             )}
             {page === "skills" && (
@@ -562,9 +570,35 @@ function Workspace() {
               <div className="chat-page min-h-0 flex-1 flex-col">
                 {restoring && !conversations.error ? (
                   <p className="p-6">正在恢复对话…</p>
+                ) : trial?.agent_id ? (
+                  <Suspense fallback={<p className="p-6">正在加载试运行…</p>}>
+                    <AgentTrial
+                      key={trial.id}
+                      agentId={trial.agent_id}
+                      conversationId={trial.id}
+                      ownerId={me.data.id}
+                      onUnauthorized={clearSession}
+                      onRestarted={setId}
+                    />
+                  </Suspense>
                 ) : id ? (
                   <Suspense fallback={<p className="p-6">正在加载对话…</p>}>
+                    {live && needsUpgrade && !running && (
+                      <AgentUpgrade
+                        key={live.id}
+                        conversationId={live.id}
+                        version={live.agent_version}
+                        published={published}
+                        loading={market.isPending}
+                        failed={market.isError}
+                        onStart={(agent) => newChat({ ...agent, blank: true })}
+                      />
+                    )}
                     <Chat
+                      versionBlocked={
+                        (!currentConversation || needsUpgrade) && !running
+                      }
+                      expectedVersion={live?.agent_version}
                       key={
                         id +
                         String(
@@ -584,7 +618,7 @@ function Workspace() {
                 ) : (
                   <Suspense fallback={<p className="p-6">正在准备工作空间…</p>}>
                     <DraftChat
-                      key={`${me.data.id}:${projectId ?? "default"}:${draftAgent?.id ?? "default"}:${creatorSkill ? `${creatorSkill}:${creatorInvocation}` : "ordinary"}`}
+                      key={`${me.data.id}:${projectId ?? "default"}:${draftAgent?.published_version ?? "default"}:${draftAgent?.blank ? "blank" : "normal"}:${creatorSkill ? `${creatorSkill}:${creatorInvocation}` : "ordinary"}`}
                       ownerId={me.data.id}
                       projectId={projectId}
                       agent={draftAgent}

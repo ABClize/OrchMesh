@@ -212,8 +212,6 @@ async def select_capabilities(
             raise HTTPException(422, "此技能不允许用户显式调用")
     bound.update(selected)
     definition["skills"] = list(bound.values())
-    if skills:
-        definition["input_capabilities"] = request_identity(skills)
 
 
 async def authorize_invocation(session, definition, user_text: str | None):
@@ -253,7 +251,12 @@ async def _conversation_bindings(session, owner, conversation_id):
         return [], False
     conversation = (
         await session.execute(
-            select(Conversation.agent_id, Conversation.skill_trial).where(
+            select(
+                Conversation.agent_id,
+                Conversation.skill_trial,
+                Conversation.trial_revision,
+                Conversation.agent_version,
+            ).where(
                 Conversation.id == conversation_id,
                 Conversation.user_id == owner,
             )
@@ -269,21 +272,24 @@ async def _conversation_bindings(session, owner, conversation_id):
     if not agent_id:
         return [], False
     active = (
-        AgentDefinition.id == agent_id.removeprefix("draft:"),
+        AgentDefinition.id == agent_id,
         AgentDefinition.archived.is_(False),
     )
-    if agent_id.startswith("draft:"):
+    if conversation.trial_revision is not None:
         stmt = select(AgentDefinition.draft["skills"]).where(
-            *active, AgentDefinition.owner_id == owner
+            *active,
+            AgentDefinition.owner_id == owner,
+            AgentDefinition.revision == conversation.trial_revision,
         )
     else:
         stmt = (
             select(AgentVersion.definition["skills"])
             .select_from(AgentDefinition)
-            .outerjoin(
+            .join(
                 AgentVersion,
                 and_(
                     AgentVersion.id == AgentDefinition.published_version,
+                    AgentVersion.id == conversation.agent_version,
                     AgentVersion.agent_id == AgentDefinition.id,
                 ),
             )
@@ -291,8 +297,10 @@ async def _conversation_bindings(session, owner, conversation_id):
         )
     row = (await session.execute(stmt)).one_or_none()
     if row is None:
-        raise HTTPException(404, "智能体不存在")
-    return row[0] or [], False
+        # An owned historical window can still be viewed after an edit,
+        # withdrawal or release. Never substitute the personal Skill menu.
+        return [], True
+    return row[0] or [], conversation.trial_revision is not None
 
 
 def router(auth, db):
@@ -304,7 +312,7 @@ def router(auth, db):
         conversation_id: str | None = None,
     ) -> dict:
         async with db.sessions() as session:
-            bound, trial = await _conversation_bindings(
+            bound, restricted = await _conversation_bindings(
                 session, user.id, conversation_id
             )
             skills, fixed_names = [], set()
@@ -338,7 +346,7 @@ def router(auth, db):
                             binding.get("kind", "published"),
                             "当前智能体",
                         )
-            if not trial:
+            if not restricted:
                 public, private = await _personal_choices(session, user.id)
                 for item in public:
                     if item.invocable is not False and item.name not in fixed_names:

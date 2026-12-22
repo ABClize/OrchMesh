@@ -148,12 +148,15 @@ async def test_only_explicit_agents_keep_their_own_skill_configuration(
                 json={"name": "Custom", "instructions": "Custom", "skills": []},
             )
         ).json()
-        for body in ({"agent_id": "draft:" + agent["id"]}, {"creator": True}):
+        for body in (
+            {"agent_id": agent["id"], "trial_revision": agent["revision"]},
+            {},
+        ):
             cid = (await client.post("/api/conversations", json=body)).json()["id"]
             task_id = await manager.admit(owner, cid, "Own config", "first:" + cid)
             async with app.state.db.sessions() as session:
                 skills = (await session.get(Task, task_id)).definition.get("skills")
-                assert bool(skills) == bool(body.get("creator"))
+                assert bool(skills) == (not body)
 
 
 async def test_builtin_runtime_notes_are_only_sent_when_reading_the_bound_skill(
@@ -168,7 +171,7 @@ async def test_builtin_runtime_notes_are_only_sent_when_reading_the_bound_skill(
         path = "/skills/skill-creator/SKILL.md"
         assert path not in turn.instructions
         assert "skill-creator" not in turn.instructions
-        assert turn.creators == ("skill-creator",)
+        assert turn.creators == {"skill-creator": default_skill["revision"]}
         assert not turn.preload
         assert "scripts.package_skill" not in turn.instructions
         assert "skill_guidance" not in turn.instructions
@@ -182,4 +185,41 @@ async def test_builtin_runtime_notes_are_only_sent_when_reading_the_bound_skill(
         )
         assert "scripts.package_skill" not in page
         assert page.startswith("2\t")
+        assert not (manager.settings.data_dir / "boxlite").exists()
+
+
+async def test_custom_agent_reads_builtin_skill_without_author_notes(
+    app, default_skill
+):
+    import uuid
+
+    manager = configure(app)
+    async with aclosing(await authenticated(app)) as client:
+        owner = uuid.UUID((await client.get("/api/me")).json()["id"])
+        response = await client.post(
+            "/api/agents",
+            json={
+                "name": "Reader",
+                "instructions": "Read the bound skill.",
+                "tools": [],
+                "skills": [
+                    {"id": "creator-default", "revision": default_skill["revision"]}
+                ],
+            },
+        )
+        agent = response.raise_for_status().json()
+        conversation = await client.post(
+            "/api/conversations",
+            json={"agent_id": agent["id"], "trial_revision": agent["revision"]},
+        )
+        cid = conversation.raise_for_status().json()["id"]
+        tid = await manager.admit(owner, cid, "Read", "read-builtin")
+        token = await start(manager, tid)
+        excerpt = await invoke(
+            manager,
+            token,
+            "read",
+            {"path": "/skills/skill-creator/SKILL.md", "limit": 1},
+        )
+        assert excerpt == "1\t---"
         assert not (manager.settings.data_dir / "boxlite").exists()

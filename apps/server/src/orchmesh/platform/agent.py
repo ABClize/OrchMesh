@@ -7,6 +7,11 @@ from pydantic_ai import (
     Conversation,
     DeferredToolRequests,
     ModelResolutionContext,
+    TextOutput,
+    ToolApproved,
+    ToolDenied,
+    ToolOutput,
+    UnexpectedModelBehavior,
 )
 from pydantic_ai.capabilities import AbstractCapability, ResolveModelId
 from pydantic_ai.durable_exec.dbos import DBOSDurability
@@ -15,8 +20,11 @@ from pydantic_ai_harness import AskUser
 
 from ..models import resolve_provider
 from . import tools, transcript
-from .context import fit_history
+from .context import cost, window
+from .context_model import ContextModel
+from .delivery import DeliveryFailure, deliver_result, mcp_response, report
 from .dependencies import RunDeps
+from .interactions import ApprovalDecision
 from .tasks import Tasks
 from .turn import Turn
 
@@ -31,7 +39,9 @@ def resolve(ctx: ModelResolutionContext[RunDeps], model_id: str):
     profile = app.settings.resolve_model(route["key"])
     if profile.snapshot(route["reasoning"]) != route:
         raise ValueError("The model endpoint changed during a turn")
-    return resolve_provider(app.http, profile, route["reasoning"])
+    model = resolve_provider(app.http, profile, route["reasoning"])
+    flags = ctx.deps.turn.builtin
+    return ContextModel(model, ctx.deps) if flags.memory or flags.recall else model
 
 
 class InspectRequest(AbstractCapability[RunDeps]):
@@ -45,26 +55,42 @@ class InspectRequest(AbstractCapability[RunDeps]):
             _, params = request_context.model.prepare_request(
                 request_context.model_settings, request_context.model_request_parameters
             )
-            tools_for_request = list(params.declared_function_tools)
-            start = fit_history(
-                ctx.deps.turn.model,
+            tools_for_request = [*params.declared_function_tools, *params.output_tools]
+            turn = ctx.deps.turn
+            view = window(
+                turn.model,
                 request_context.messages,
                 tools_for_request,
-                ctx.deps.turn.offset,
+                turn.offset,
+                turn.material,
             )
-            omitted = ctx.deps.turn.history_base + start
+            omitted = turn.history_base + turn.history_positions.get(
+                view.start, view.start
+            )
             last.metadata = {
                 **(last.metadata or {}),
                 "orchmesh_tools": [d.name for d in tools_for_request],
+                "orchmesh_context": {
+                    "policy": "v2.11",
+                    "check_history_at_send": turn.builtin.recall,
+                    "estimated_message_tokens_before_context": cost(view.messages),
+                    "tight": view.tight,
+                    "reference_data": bool(turn.material),
+                    "check_preferences_at_send": turn.builtin.memory,
+                },
                 **({"orchmesh_history_from": omitted} if omitted else {}),
             }
-            if start:
-                return replace(
-                    request_context, messages=request_context.messages[start:]
-                )
+            if view.messages is not request_context.messages:
+                return replace(request_context, messages=view.messages)
         return request_context
 
     async def after_model_request(self, ctx, *, request_context, response):
+        # Pydantic AI's graceful strategy splits function batches at output tools.
+        # Operation keys and pending actions both rely on response-wide call IDs.
+        calls = response.tool_calls
+        if len({call.tool_call_id for call in calls}) != len(calls):
+            raise UnexpectedModelBehavior("Duplicate tool call ID in one response")
+
         # The public stream omits private reasoning. Only use its first visible
         # event if it falls inside this response's recorded request interval.
         live = ctx.deps.app.live.get(ctx.deps.turn.token.task_id)
@@ -111,17 +137,62 @@ async def run(
     results = None
     pending = conversation.deferred_tool_requests
     if answers is not None or pending is not None:
-        if not answers or pending is None or pending.approvals:
+        if not answers or pending is None:
             raise ValueError("Unexpected deferred batch")
-        results = pending.build_results(calls=answers)
+        calls = answers.copy()
+        approvals = {}
+        metadata = {}
+        for call in pending.approvals:
+            cid = call.tool_call_id
+            decision = calls.pop(cid, None)
+            proposal = pending.metadata.get(cid, {}).get("proposal", {})
+            if (
+                not isinstance(decision, ApprovalDecision)
+                or decision.operation_id != proposal.get("operation_id")
+                or call.tool_name != proposal.get("tool")
+            ):
+                raise ValueError("Approval does not match the pending tool")
+            if decision.approved:
+                approvals[cid] = ToolApproved()
+                metadata[cid] = {
+                    "pause_id": decision.pause_id,
+                    "operation_id": decision.operation_id,
+                }
+            else:
+                approvals[cid] = ToolDenied(
+                    "未执行。请不要重复请求同一操作。原因：" + decision.reason
+                )
+        if any(isinstance(value, ApprovalDecision) for value in calls.values()):
+            raise ValueError("Unexpected approval decision")
+        for call in pending.calls:
+            cid = call.tool_call_id
+            key = pending.metadata.get(cid, {}).get("operation_id")
+            if key and cid in calls and call.tool_name.startswith("mcp__"):
+                calls[cid] = mcp_response(turn.delivery, key, calls[cid])
+        results = pending.build_results(
+            calls=calls, approvals=approvals, metadata=metadata
+        )
         if pending.remaining(results) is not None:
             raise ValueError("Incomplete deferred batch")
 
+    # Only the selected final form can end the run. Deferred calls are
+    # intermediate work and remain available in every mode, including replay.
+    output = None
+    if turn.delivery == "report":
+        output = [TextOutput(report), DeferredToolRequests]
+    elif turn.delivery in ("original", "structured"):
+        output = [
+            ToolOutput(deliver_result, name="deliver_result"),
+            ToolOutput(DeliveryFailure, name="cannot_deliver"),
+            DeferredToolRequests,
+        ]
     return await runtime.run(
         turn.prompt if results is None else None,
         conversation=conversation,
+        output_type=output,
         deferred_tool_results=results,
         deps=RunDeps(app, turn),
+        # AgentSpec would compile {{...}} in author text against RunDeps.
         instructions=turn.instructions,
         timeout=turn.timeout,
         usage_limits=UsageLimits(request_limit=turn.request_limit),

@@ -180,7 +180,7 @@ export function ContextLibrary() {
             >
               <p className="text-sm text-muted-foreground">
                 {kind === "memory"
-                  ? "保存你的偏好，例如回答语言和写作风格，供后续任务使用。"
+                  ? "在直接对话中使用你的语言、写作风格等偏好。试运行和委派任务不会读取或保存个人记忆。"
                   : "保存产品介绍、业务规则等资料，再到智能体编辑页添加使用。"}
               </p>
               {kind === "memory" && (
@@ -188,7 +188,7 @@ export function ContextLibrary() {
                   <span>
                     在后续任务中使用个人记忆
                     <span className="mt-1 block text-xs text-muted-foreground">
-                      关闭后保留已保存的内容，可随时重新启用。
+                      关闭后停止读取和写入偏好，已有条目和聊天记录保留。
                     </span>
                   </span>
                   <Switch

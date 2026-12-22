@@ -19,6 +19,7 @@ from .admin_tasks import (
     task_session_page,
     with_session_order,
 )
+from .platform.publication import Revision, check_revision
 from .storage import SETTLED, AgentDefinition, AgentVersion, Skill, Task, User
 
 FINISHED = SETTLED
@@ -37,9 +38,9 @@ class DeletedTasks(BaseModel):
 
 class DeleteAgents(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    agent_ids: list[Annotated[str, Field(min_length=1, max_length=64)]] = Field(
-        min_length=1, max_length=50
-    )
+    expected_revisions: dict[
+        Annotated[str, Field(min_length=1, max_length=64)], Revision
+    ] = Field(min_length=1, max_length=50)
 
 
 class DeletedAgents(BaseModel):
@@ -279,7 +280,9 @@ def router(auth, db, manager):
             select(AgentDefinition, User.email, AgentVersion.definition)
             .outerjoin(User, AgentDefinition.owner_id == User.id)
             .outerjoin(
-                AgentVersion, AgentDefinition.published_version == AgentVersion.id
+                AgentVersion,
+                (AgentDefinition.published_version == AgentVersion.id)
+                & (AgentVersion.agent_id == AgentDefinition.id),
             )
         )
         if owner_id:
@@ -331,6 +334,7 @@ def router(auth, db, manager):
                 "items": [
                     {
                         "id": a.id,
+                        "revision": a.revision,
                         "name": a.name,
                         "description": a.description,
                         "published_version": a.published_version,
@@ -357,23 +361,25 @@ def router(auth, db, manager):
 
     @api.post("/agents/delete")
     async def delete_agents(body: DeleteAgents) -> DeletedAgents:
-        identifiers = sorted(set(body.agent_ids))
+        revisions = body.expected_revisions
         async with db.sessions.begin() as session:
             agents = list(
                 await session.scalars(
                     select(AgentDefinition)
-                    .where(AgentDefinition.id.in_(identifiers))
+                    .where(AgentDefinition.id.in_(revisions.keys()))
                     .order_by(AgentDefinition.id)
                     .with_for_update()
                 )
             )
-            if len(agents) != len(identifiers):
+            if len(agents) != len(revisions):
                 raise HTTPException(404, "部分智能体不存在，请刷新列表后重试。")
+            for agent in agents:
+                check_revision(agent, revisions[agent.id])
             deleted = sum(not agent.archived for agent in agents)
             for agent in agents:
                 # Same archival semantics as the catalog's single-agent deletion:
                 # immutable versions, admitted tasks and history remain available.
-                agent.archived = True
+                agent.withdraw(archive=True)
         return DeletedAgents(deleted_agents=deleted)
 
     return api

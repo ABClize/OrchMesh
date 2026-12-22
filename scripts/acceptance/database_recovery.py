@@ -112,11 +112,14 @@ def run(data, model, pg):
         """).fetchone()
         db.execute("DROP TRIGGER reject_request ON task")
         _, tid = app.start("approve", "one", cid)
-        pending = app.wait(cid, tid, "waiting")["questions"][0]
+        pending = app.wait(cid, tid, "waiting")["actions"][0]
         answer = {
-            "call_id": pending["callId"],
-            "pause_id": pending["pauseId"],
-            "answer": {"answers": [{"id": "option", "custom": "AGREE"}]},
+            "call_id": pending["call_id"],
+            "pause_id": pending["pause_id"],
+            "answer": {
+                "kind": "question",
+                "answers": [{"id": "option", "custom": "AGREE"}],
+            },
         }
         path = f"tasks/{tid}/answers"
         response = app.client.post(path, json=answer)
@@ -128,7 +131,7 @@ def run(data, model, pg):
             "SELECT 1 FROM dbos.notifications WHERE destination_uuid=%s", (tid,)
         ).fetchone()
         db.execute("DROP TRIGGER reject_answer ON pending_action")
-        assert app.wait(cid, tid, "waiting")["questions"] == [pending]
+        assert app.wait(cid, tid, "waiting")["actions"] == [pending]
         assert model.actions == ["ask"]
         print(
             "PASS failed admission and answer roll back their DBOS messages", flush=True
@@ -140,13 +143,13 @@ def run(data, model, pg):
         with conn:
             assert recovered == dsn
             assert app.process.poll() is None
-            assert app.wait(cid, tid, "waiting")["questions"] == [pending]
+            assert app.wait(cid, tid, "waiting")["actions"] == [pending]
             # During reconnection a committed answer can miss LISTEN/NOTIFY.
             # DBOS 3.9 rechecks persisted messages every 60 s in this case.
             start = time.monotonic()
             app(path, **answer)
             rows = app.tasks(cid)
-            assert rows[0]["questions"] == []
+            assert rows[0]["actions"] == []
             assert app.wait(cid, tid, seconds=90)["result"] == "resumed"
             elapsed = time.monotonic() - start
             print(f"Answer to completion after database restart: {elapsed:.2f}s")

@@ -1,6 +1,7 @@
 """Verify explicit collection into a live VM, later tasks and historical forks."""
 
 import json
+import re
 import secrets
 import shlex
 import tempfile
@@ -25,6 +26,16 @@ class Delivery:
 
     def __call__(self, user, seen, body):
         names = {tool["function"]["name"] for tool in body["tools"]}
+        if user.endswith("previous slot output"):
+            assert "orchmesh.evidence" in user and "slot-ready" in user
+            match = re.search(r'"ref":"([a-f0-9]{24})"', user)
+            assert match and "read_tool_result" in names
+            if "receipt" not in seen:
+                return call("receipt", "read_tool_result", ref=match[1])
+            page = json.loads(seen["receipt"])
+            assert page["history"] and page["source"] == "run_command"
+            assert "slot-ready" in page["text"]
+            return {"content": "recalled"}
         if user in ("occupy", "blocked", "next-slot") or "CALCULATE" in user:
             if "workspace" not in seen:
                 return call("workspace", "load_capability", id="workspace")
@@ -56,7 +67,9 @@ class Delivery:
             if "publish" not in seen:
                 return call("publish", "present", files=[{"path": "subtotal.txt"}])
             assert "@artifacts/" in seen["publish"]
-            return {"content": "Subtotal available"}
+            (file,) = json.loads(seen["publish"])["files"]
+            assert "deliver_result" in names
+            return call("select", "deliver_result", ref=file["id"])
         if "SUMMARY" in user:
             if "collaboration" not in seen:
                 return call("collaboration", "load_capability", id="collaboration")
@@ -66,7 +79,7 @@ class Delivery:
                     "start_agent_task",
                     agent_id=self.agent,
                     task="CALCULATE",
-                    work_key="numbers",
+                    delivery="original",
                 )
             child = json.loads(seen["delegate"])["task_id"]
             if "wait" not in seen:
@@ -88,7 +101,11 @@ class Delivery:
             assert "before-collection" in seen["prepare"]
             if "collect" not in seen:
                 return call("collect", "get_task_result", task_id=child)
-            (file,) = json.loads(seen["collect"])["artifacts"]
+            page = json.loads(seen["collect"])
+            (file,) = page["artifacts"]
+            assert page["delivery"] == "original"
+            assert page["original"]["id"] == file["id"]
+            assert page["result"] == "subtotal=29\n"
             self.path = file["input_path"]
             assert self.path == f"/inputs/{file['id']}/subtotal.txt"
             if "check" not in seen:
@@ -112,17 +129,18 @@ class Delivery:
 
 
 def check(app, db, model):
-    agent = app(
+    draft = app(
         "agents",
         name="Accounting",
         description="Deliver subtotal",
         instructions="Calculate a subtotal.",
         tools=["execution"],
-    )["id"]
+    )
+    agent = draft["id"]
     model.scenario.agent = agent
-    trial = app.start("TRIAL", "trial", agent_id="draft:" + agent)
+    trial = app.start_trial(draft)
     app.wait(*trial)
-    app(f"agents/{agent}/publish", confirm=True)
+    app.publish(agent, trial[1])
     cid, root = app.start("SUMMARY", "summary")
     result = app.wait(cid, root, seconds=120)
     assert result["result"] == "combined"
@@ -175,6 +193,12 @@ def one_slot(app, db, scenario):
     print(
         "PASS one guest slot, cancelled waiter, independent chat, released slot reused"
     )
+    _, follow = app.start("previous slot output", "old-command", first)
+    assert app.wait(first, follow)["result"] == "recalled"
+    assert not db.execute(
+        "SELECT 1 FROM sandbox_binding WHERE task_id=%s", (follow,)
+    ).fetchone()
+    print("PASS recalled the earlier command after shutdown without a new guest")
 
 
 if __name__ == "__main__":

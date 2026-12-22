@@ -1,6 +1,6 @@
 # 在一次对话里创建、修改、试跑和发布智能体
 
-2026-12-21 · OrchMesh `b1f4b5f` · 产品与架构建议，运行代码未切换
+2026-12-21 · OrchMesh `b1f4b5f` · 调研时的建议。后续实现见 [v2.18 默认对话创建智能体](../architecture/agent-platform-v2.md#在默认对话里创建智能体)
 
 [双账号与恢复实验](agent-authoring-experiments-20261221.md) · [Pydantic AI、Harness 和 DBOS](agent-authoring-pydantic-20261221.md) · [n8n、Dify、Hermes 和 ADK](agent-authoring-peers-20261221.md) · [发布与版本](agent-publication-20261221.md)
 

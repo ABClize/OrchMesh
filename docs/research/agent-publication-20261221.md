@@ -1,6 +1,6 @@
 # 发布智能体时，怎样保证用户用到的就是作者试过的那一版
 
-2026-12-21 · OrchMesh `b1f4b5f` · 设计建议，尚未切换运行代码
+2026-12-21 · OrchMesh `b1f4b5f` · 调研时的设计建议。后续实现见 [v2.17 发布与版本](../architecture/agent-platform-v2.md#智能体怎样从草稿变成线上版本)
 
 [服务对照与复现](agent-publication-experiments-20261221.md) · [AgentSpec 源码与离线实验](agent-publication-spec-20261221.md) · [Dify 和 n8n 源码](agent-publication-peers-20261221.md) · [资源授权](resource-grants-20261221.md)
 

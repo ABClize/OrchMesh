@@ -135,3 +135,17 @@ test("memory switch preserves the saved state on failure and updates after retry
   await waitFor(() => expect(toggle).not.toBeChecked());
   expect(screen.queryByRole("alert")).toBeNull();
 });
+
+test("memory editor displays the per-entry budget and where preferences apply", async () => {
+  setup();
+  fireEvent.mouseDown(screen.getByRole("tab", { name: "个人记忆" }), {
+    button: 0,
+    ctrlKey: false,
+  });
+  expect(await screen.findByText(/试运行和委派任务/)).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "添加记忆" }));
+  const field = screen.getByLabelText("内容");
+  expect(field).toHaveAttribute("maxlength", "1024");
+  fireEvent.change(field, { target: { value: "简体中文" } });
+  expect(screen.getByText("4 / 1024")).toBeVisible();
+});

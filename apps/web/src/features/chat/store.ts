@@ -1,3 +1,4 @@
+import type { components } from "@/lib/api-schema";
 import { create } from "zustand";
 import {
   projectPiThreadMessages,
@@ -23,21 +24,18 @@ export type PiMessage = {
   stopReason?: string;
   errorMessage?: string;
 };
-export type Snapshot = {
-  messages: PiMessage[];
-  status: string;
-  run_id: string | null;
-  cursor: number;
-  pending_questions?: {
-    task_id: string;
-    parent_id: string | null;
-    name: string;
-    questions: Record<string, unknown>[];
-  }[];
-  read_only?: boolean;
-  history_notice?: string | null;
-  error?: string | null;
-};
+export type Snapshot = Pick<
+  components["schemas"]["Snapshot"],
+  "status" | "run_id" | "cursor" | "error" | "history_notice"
+> &
+  Partial<
+    Pick<
+      components["schemas"]["Snapshot"],
+      "pending_actions" | "notices" | "read_only" | "stopping"
+    >
+  > & {
+    messages: PiMessage[];
+  };
 type State = Snapshot & {
   reset: () => void;
   snapshot: (snapshot: Snapshot) => void;
@@ -51,7 +49,9 @@ const empty: Snapshot = {
   error: null,
   read_only: false,
   history_notice: null,
-  pending_questions: [],
+  stopping: false,
+  pending_actions: [],
+  notices: [],
 };
 
 export const useChat = create<State>((set) => ({

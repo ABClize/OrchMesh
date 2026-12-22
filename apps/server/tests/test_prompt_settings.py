@@ -7,7 +7,7 @@ from test_model_settings import admin
 from test_models import profiles
 
 from orchmesh.prompt_settings import DEFAULTS, read_prompts
-from orchmesh.storage import Conversation, Task
+from orchmesh.storage import Task
 
 
 async def test_prompt_permissions_persistence_conflicts_validation_and_restore(app):
@@ -44,7 +44,7 @@ async def test_prompt_permissions_persistence_conflicts_validation_and_restore(a
         assert restored.json()["prompts"] == DEFAULTS.model_dump()
 
 
-async def test_prompt_admission_snapshot_and_legacy_creator(app):
+async def test_prompt_admission_snapshot(app):
     manager = app.state.manager
     manager.settings.models = profiles()
     manager.client = Mock()
@@ -69,10 +69,6 @@ async def test_prompt_admission_snapshot_and_legacy_creator(app):
             assert task.inputs.execution_spec["platform_prompt"] == DEFAULTS.platform
         await complete(manager, before)
         after = await manager.admit(owner, cid, "after", "after")
-        builder_cid = (await client.post("/api/conversations")).json()["id"]
-        async with app.state.db.sessions.begin() as session:
-            (await session.get(Conversation, builder_cid)).creator = True
-        builder = await manager.admit(owner, builder_cid, "builder", "builder")
         async with app.state.db.sessions() as session:
             assert (await session.get(Task, after)).definition[
                 "instructions"
@@ -80,9 +76,6 @@ async def test_prompt_admission_snapshot_and_legacy_creator(app):
             assert (await session.get(Task, after)).inputs.execution_spec[
                 "platform_prompt"
             ] == "New common rules"
-            assert (await session.get(Task, builder)).definition[
-                "instructions"
-            ] == "New assistant"
             assert (await session.get(Task, before)).inputs.execution_spec[
                 "platform_prompt"
             ] == DEFAULTS.platform

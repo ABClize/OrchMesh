@@ -9,11 +9,8 @@ import { ReasoningSettings } from "./ReasoningSettings";
 import { RequestTiming, RequestTimingProvider } from "./RequestTiming";
 import { useComposerDraft } from "./useComposerDraft";
 import { TaskInputs } from "../platform/TaskInputs";
-import {
-  ChatQuestionsProvider,
-  ChatRunIndicator,
-  PendingChatQuestions,
-} from "./ChatQuestions";
+import { ChatRunIndicator } from "./ChatQuestions";
+import { TaskActions } from "@/features/observation/TaskActions";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AssistantRuntimeProvider,
@@ -59,6 +56,8 @@ export function Chat({
   reasoning = "default",
   modelId,
   trial = false,
+  versionBlocked = false,
+  expectedVersion,
 }: {
   id: string;
   ownerId: string;
@@ -68,6 +67,8 @@ export function Chat({
   reasoning?: string;
   modelId?: string | null;
   trial?: boolean;
+  versionBlocked?: boolean;
+  expectedVersion?: string | null;
 }) {
   const capabilities = useCapabilityChoices(id);
   const [skillSelection, setSkillSelection] = useSkillSelection(ownerId, id);
@@ -85,6 +86,12 @@ export function Chat({
   const source = useRef<AbortController | null>(null);
   const [loading, setLoading] = useState(true);
   const [connectionError, setConnectionError] = useState(false);
+  const notice =
+    state.error ||
+    (connectionError && "连接中断，正在重新获取任务进度。") ||
+    (state.stopping && "正在停止，等待任务清理完成。") ||
+    (state.status === "expired" && "等待已超时。可发送新消息继续。") ||
+    (state.status === "cancelled" && "已停止。已经发生的外部操作无法撤销。");
   const messages = useMemo(
     () => toThreadMessages(state.messages, state.status),
     [state.messages, state.status],
@@ -167,7 +174,7 @@ export function Chat({
     convertMessage: (message) => message,
     isRunning: state.status === "running",
     isLoading: loading,
-    isDisabled: readOnly || savingModel,
+    isDisabled: readOnly || savingModel || versionBlocked,
     onNew: async (message) => {
       const text = message.content
         .filter((p) => p.type === "text")
@@ -176,8 +183,9 @@ export function Chat({
       useChat.setState({
         status: "running",
         error: null,
+        stopping: false,
         run_id: null,
-        pending_questions: [],
+        pending_actions: [],
       });
       try {
         admission.current = draft.send(text, () =>
@@ -188,16 +196,19 @@ export function Chat({
               skills: skillSelection,
             }),
             messageQuote(message.metadata),
+            expectedVersion,
           ),
         );
         const taskId = await admission.current;
         if (!mounted.current) return;
         useChat.setState({ run_id: taskId });
         setSkillSelection([]);
+        if (trial) void query.invalidateQueries({ queryKey: ["agents"] });
         void query.invalidateQueries({ queryKey: ["conversations", ownerId] });
         subscribe();
       } catch (error) {
         if (!mounted.current) return;
+        void query.invalidateQueries({ queryKey: ["agents"] });
         useChat.setState({ status: "failed", error: (error as Error).message });
         throw error;
       } finally {
@@ -210,9 +221,9 @@ export function Chat({
       const taskId = admission.current
         ? await admission.current.catch(() => null)
         : useChat.getState().run_id;
-      if (!taskId) return;
+      if (!taskId || useChat.getState().stopping) return;
       try {
-        const { error } = await api.POST(
+        const { data, error } = await api.POST(
           "/api/conversations/{conversation_id}/stop",
           {
             params: { path: { conversation_id: id } },
@@ -220,6 +231,18 @@ export function Chat({
           },
         );
         if (error) throw error;
+        const latest = useChat.getState();
+        if (
+          mounted.current &&
+          data?.status === "cancelling" &&
+          latest.run_id === taskId &&
+          latest.status === "running"
+        )
+          useChat.setState({
+            stopping: true,
+            error: null,
+            pending_actions: [],
+          });
       } catch {
         const latest = useChat.getState();
         if (
@@ -239,6 +262,10 @@ export function Chat({
   return (
     <CapabilityContext.Provider
       value={{
+        authorId:
+          readOnly || trial || expectedVersion || versionBlocked
+            ? undefined
+            : ownerId,
         choices: capabilities.data,
         loading: capabilities.isPending,
         failed: capabilities.isError,
@@ -249,72 +276,67 @@ export function Chat({
       <AssistantRuntimeProvider runtime={runtime}>
         <ChatToolUIs />
         <RequestTimingProvider conversationId={id}>
-          <ChatQuestionsProvider
-            pendingQuestions={state.pending_questions}
-            readOnly={readOnly}
-          >
-            <div className="flex min-h-0 flex-1 flex-col">
-              {storageError && (
-                <Alert className="mx-auto mt-3 max-w-3xl">
-                  <AlertDescription>
-                    浏览器无法保存草稿，刷新前请先复制输入内容。
-                  </AlertDescription>
-                </Alert>
-              )}
-              {readOnly && (
-                <Alert className="mx-auto mt-3 max-w-3xl">
-                  <AlertDescription>
-                    {archived
-                      ? "此对话已归档，恢复后可继续。"
-                      : "此对话仅供查看。要继续，请从菜单选择「在新对话继续」。"}
-                  </AlertDescription>
-                </Alert>
-              )}
-              {state.history_notice && (
-                <Alert className="mx-auto mt-3 max-w-3xl">
-                  <AlertDescription>{state.history_notice}</AlertDescription>
-                </Alert>
-              )}
-              {(state.error ||
-                connectionError ||
-                state.status === "cancelled" ||
-                state.status === "expired") && (
-                <Alert className="mx-auto mt-3 max-w-3xl">
-                  <AlertDescription>
-                    {state.error ||
-                      (connectionError
-                        ? "连接中断，正在重新获取任务进度。"
-                        : state.status === "expired"
-                          ? "等待已超时。可发送新消息继续。"
-                          : "已停止。已经发生的外部操作无法撤销。")}
-                  </AlertDescription>
-                </Alert>
-              )}
-              <div className="chat-conversation-view flex min-h-0 flex-1 flex-col">
-                <Thread
-                  components={trial ? trialComponents : components}
-                  readOnly={readOnly}
-                  messagesFooter={<PendingChatQuestions messages={messages} />}
-                  composerActions={
-                    !readOnly ? (
-                      <>
-                        <TaskInputs
-                          id={id}
-                          disabled={loading || state.status === "running"}
-                        />
-                        <ReasoningSettings
-                          id={id}
-                          value={reasoning}
-                          modelId={modelId}
-                          running={loading || state.status === "running"}
-                        />
-                      </>
-                    ) : undefined
-                  }
-                />
-              </div>
+          <div className="flex min-h-0 flex-1 flex-col">
+            {storageError && (
+              <Alert className="mx-auto mt-3 max-w-3xl">
+                <AlertDescription>
+                  浏览器无法保存草稿，刷新前请先复制输入内容。
+                </AlertDescription>
+              </Alert>
+            )}
+            {readOnly && (
+              <Alert className="mx-auto mt-3 max-w-3xl">
+                <AlertDescription>
+                  {archived
+                    ? "此对话已归档，恢复后可继续。"
+                    : "此对话仅供查看。要继续，请从菜单选择「在新对话继续」。"}
+                </AlertDescription>
+              </Alert>
+            )}
+            {state.history_notice && (
+              <Alert className="mx-auto mt-3 max-w-3xl">
+                <AlertDescription>{state.history_notice}</AlertDescription>
+              </Alert>
+            )}
+            {notice && (
+              <Alert className="mx-auto mt-3 max-w-3xl">
+                <AlertDescription>{notice}</AlertDescription>
+              </Alert>
+            )}
+            <div className="chat-conversation-view flex min-h-0 flex-1 flex-col">
+              <Thread
+                components={trial ? trialComponents : components}
+                readOnly={readOnly || versionBlocked}
+                messagesFooter={
+                  <TaskActions
+                    groups={
+                      state.status === "running" && !state.stopping
+                        ? state.pending_actions
+                        : []
+                    }
+                    notices={state.notices}
+                    readOnly={readOnly || connectionError || !!state.error}
+                  />
+                }
+                composerActions={
+                  !readOnly ? (
+                    <>
+                      <TaskInputs
+                        id={id}
+                        disabled={loading || state.status === "running"}
+                      />
+                      <ReasoningSettings
+                        id={id}
+                        value={reasoning}
+                        modelId={modelId}
+                        running={loading || state.status === "running"}
+                      />
+                    </>
+                  ) : undefined
+                }
+              />
             </div>
-          </ChatQuestionsProvider>
+          </div>
         </RequestTimingProvider>
       </AssistantRuntimeProvider>
     </CapabilityContext.Provider>

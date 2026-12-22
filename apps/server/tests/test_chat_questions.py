@@ -24,12 +24,12 @@ async def test_chat_snapshot_exposes_only_owned_current_pending_questions(app):
             pid = await pause(session, child, [question()])
         snapshot = (await client.get(url)).json()
         assert snapshot["status"] == "running" and snapshot["run_id"] == root.task_id
-        [prompt] = snapshot["pending_questions"]
+        [prompt] = snapshot["pending_actions"]
         assert (
             prompt["task_id"] == child.task_id and prompt["parent_id"] == root.task_id
         )
-        [item] = prompt["questions"]
-        assert item["pauseId"] == pid and item["callId"] == "ask"
+        [item] = prompt["actions"]
+        assert item["pause_id"] == pid and item["call_id"] == "ask"
         assert item["questions"][0]["id"] == "地区" and item["deadline"]
         assert (await other.get(url)).status_code == 404
         assert (await other.post(answer, json=answer_for(pid))).status_code == 404
@@ -41,15 +41,15 @@ async def test_chat_snapshot_exposes_only_owned_current_pending_questions(app):
             data["answer"]["answers"][0]["selected"] = choices
             assert (await client.post(answer, json=data)).status_code == 422
         assert (await client.post(answer, json=answer_for(pid))).status_code == 200
-        assert not (await client.get(url)).json()["pending_questions"]
+        assert not (await client.get(url)).json()["pending_actions"]
         async with begin() as session:
             resume = await advance(session, service, child.task_id, pid)
             later = await pause(session, resume.token, [question()])
         # Same model call id on a different turn is a different question.
         assert later != pid
         assert (await client.post(answer, json=answer_for(pid))).status_code == 200
-        [remaining] = (await client.get(url)).json()["pending_questions"]
-        assert remaining["questions"][0]["pauseId"] == later
+        [remaining] = (await client.get(url)).json()["pending_actions"]
+        assert remaining["actions"][0]["pause_id"] == later
         assert (
             await client.post(answer, json=answer_for(later, "华南"))
         ).status_code == 200
@@ -63,7 +63,7 @@ async def test_expired_answer_rejected_and_new_run_admitted_only_after_publicati
         data = {"text": "continue", "request_id": "next"}
         async with service.db.sessions.begin() as session:
             pid = await pause(session, root, [question()], question_timeout=-1)
-        assert not (await client.get(url)).json()["pending_questions"]
+        assert not (await client.get(url)).json()["pending_actions"]
         assert (
             await client.post(
                 f"/api/tasks/{root.task_id}/answers", json=answer_for(pid)

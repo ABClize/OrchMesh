@@ -16,6 +16,7 @@ from sqlalchemy import select, true
 from ..auth import bearer
 from ..storage import (
     ACTIVE,
+    AgentDefinition,
     Artifact,
     Conversation,
     Delegation,
@@ -25,7 +26,8 @@ from ..storage import (
     utc,
 )
 from . import transcript
-from .views import file_summary, open_actions, questions
+from .interactions import HumanAction, OperationNotice
+from .views import file_summary, human_actions, open_actions, operation_notices
 
 
 class TaskNode(BaseModel):
@@ -94,8 +96,8 @@ class AgentGraph(BaseModel):
 
 def agent_key(task: Task) -> str:
     if task.agent_id:
-        return "agent:" + task.agent_id.removeprefix("draft:")
-    if task.version_id in ("assistant-v1", "builder-v1"):
+        return "agent:" + task.agent_id
+    if task.version_id == "assistant-v1":
         return "builtin:" + task.version_id.removesuffix("-v1")
     # Unknown historical identity must not merge unrelated agents by display name.
     return "unknown:" + task.id
@@ -108,15 +110,23 @@ def observe_mcps(task: Task, messages: list[dict], *, attached: bool) -> list[Mc
         for binding in task.inputs.execution_spec.get("mcps", [])
         if isinstance(binding.get("name"), str) and isinstance(binding.get("id"), str)
     }
-    results = {
-        message.get("toolCallId"): message
-        for message in messages
-        if message.get("role") == "toolResult"
-    }
-    calls: dict[str, McpCall] = {}
+    calls: list[McpCall] = []
+    pending: dict[str, McpCall] = {}
     for message in messages:
+        if message.get("role") == "toolResult":
+            key = message.get("toolCallId")
+            if isinstance(key, str) and (call := pending.pop(key, None)):
+                call.status = (
+                    "unknown"
+                    if message.get("isUnknown")
+                    else "failed"
+                    if message.get("isError")
+                    else "completed"
+                )
         if message.get("role") != "assistant":
             continue
+        # A later local tool may reuse an earlier MCP call ID.
+        pending.clear()
         for block in message.get("content", []):
             if block.get("type") != "toolCall":
                 continue
@@ -124,7 +134,7 @@ def observe_mcps(task: Task, messages: list[dict], *, attached: bool) -> list[Mc
             if not isinstance(name, str) or not isinstance(call_id, str):
                 continue
             match = re.fullmatch(r"mcp__([a-z][a-z0-9-]{0,31})__(.+)", name)
-            if not match:
+            if not match or call_id in pending:
                 continue
             server, tool = match.groups()
             # Frozen bindings identify a shared connection across agents. Older
@@ -134,26 +144,23 @@ def observe_mcps(task: Task, messages: list[dict], *, attached: bool) -> list[Mc
                 if server in bindings
                 else "mcp:task:" + task.id + ":" + server
             )
-            result = results.get(call_id)
-            status = (
-                ("failed" if result.get("isError") else "completed")
-                if result is not None
-                else "executing"
-                if attached and task.status in ACTIVE
-                else "stopped"
-                if task.status == "cancelled"
-                else "unknown"
-            )
-            calls[call_id] = McpCall(
+            pending[call_id] = McpCall(
                 id=task.id + ":" + call_id,
                 task_id=task.id,
                 agent_node_id=agent_key(task),
                 mcp_id=mcp_id,
                 server_name=server,
                 tool_name=tool,
-                status=status,
+                status=(
+                    "executing"
+                    if attached and task.status in ACTIVE
+                    else "stopped"
+                    if task.status == "cancelled"
+                    else "unknown"
+                ),
             )
-    return list(calls.values())
+            calls.append(pending[call_id])
+    return calls
 
 
 def aggregate_graph(tasks: list[Task], calls: list[TaskNode]) -> AgentGraph:
@@ -172,9 +179,7 @@ def aggregate_graph(tasks: list[Task], calls: list[TaskNode]) -> AgentGraph:
         nodes.append(
             AgentNode(
                 id=key,
-                agent_id=latest.agent_id.removeprefix("draft:")
-                if latest.agent_id
-                else None,
+                agent_id=latest.agent_id,
                 name=latest.name,
                 version_ids=sorted({c.version_id for c in items if c.version_id}),
                 task_ids=[c.id for c in items],
@@ -201,7 +206,8 @@ def aggregate_graph(tasks: list[Task], calls: list[TaskNode]) -> AgentGraph:
 
 class TaskDetail(TaskNode):
     messages: list[dict]
-    questions: list[dict]
+    actions: list[HumanAction]
+    notices: list[OperationNotice]
     artifacts: list[dict]
     result: str | None = None
 
@@ -347,6 +353,8 @@ class Observation:
             activity = (
                 "waiting_review"
                 if "review" in reasons
+                else "waiting_approval"
+                if "approval" in reasons
                 else "waiting_user"
                 if "question" in reasons
                 else "waiting_dependency"
@@ -477,7 +485,10 @@ class Observation:
             return TaskDetail(
                 **node.model_dump(),
                 messages=await transcript.display(session, task, self.manager.live),
-                questions=questions(pending[task_id]),
+                actions=human_actions(pending[task_id]),
+                notices=await operation_notices(
+                    session, task.owner_id, task.conversation_id, task.id
+                ),
                 artifacts=[file_summary(f) for f in files],
                 result=(task.resolution or {}).get("summary"),
             )
@@ -627,6 +638,14 @@ def router(auth, manager) -> APIRouter:
     ) -> dict:
         task = await observation.owned_task(task_id, user)
         async with manager.db.sessions() as session:
+            if task.agent_id and not user.is_superuser:
+                author = await session.scalar(
+                    select(AgentDefinition.owner_id).where(
+                        AgentDefinition.id == task.agent_id
+                    )
+                )
+                if author != user.id:
+                    return {"available": False, "snapshot": None}
             snapshot = await transcript.effective_prompt(session, task)
             return {"available": snapshot is not None, "snapshot": snapshot}
 

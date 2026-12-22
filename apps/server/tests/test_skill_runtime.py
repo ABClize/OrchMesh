@@ -63,7 +63,7 @@ async def test_file_tools_follow_only_admitted_authority(app, bound, executing):
             not {"request_execution", "bash", "save_skill_draft", "save_agent_draft"}
             & available
         )
-        assert ("test-skill" in prepared.instructions) == bound
+        assert ("test-skill" in prepared.material) == bound
         assert "Private body" not in prepared.instructions
         assert ("read" in available) == (bound or executing)
         for name in ("run_command", "write", "edit", "present"):
@@ -72,15 +72,24 @@ async def test_file_tools_follow_only_admitted_authority(app, bound, executing):
         if bound:
             args = {"path": "/skills/test-skill/SKILL.md"}
             assert "Private body" in await invoke(service, token, "read", args, "read")
-            for tool, pattern in [("grep", "print"), ("glob", "*.py")]:
+            script = "/skills/test-skill/scripts/example.py"
+            for tool, args, expected in [
+                ("glob", {"pattern": "*.py"}, script),
+                (
+                    "grep",
+                    {"pattern": "^print", "include_glob": "*.py"},
+                    f"{script}:1:print('sample')",
+                ),
+                ("grep", {"pattern": "print", "include_glob": "*.md"}, "No matches"),
+            ]:
                 matches = await invoke(
                     service,
                     token,
                     tool,
-                    {"path": "/skills", "pattern": pattern},
+                    {"path": "/skills", **args},
                     "search",
                 )
-                assert "example.py" in matches
+                assert matches == expected
         if not executing:
             for tool, pattern in [("grep", "print"), ("glob", "*.py")]:
                 if bound:

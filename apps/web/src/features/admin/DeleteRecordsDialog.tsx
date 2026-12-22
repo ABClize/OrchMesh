@@ -32,9 +32,15 @@ export function DeleteRecordsDialog({
     setBusy(true);
     setError("");
     try {
-      const identifiers = rows.map((row) => row.id);
+      const expected_revisions = Object.fromEntries(
+        rows.map(({ id, revision }) => {
+          if (revision == null)
+            throw new Error("缺少修订号，请刷新列表后重新选择。");
+          return [id, revision];
+        }),
+      );
       await platformRequest("/admin/agents/delete", "POST", {
-        agent_ids: identifiers,
+        expected_revisions,
       });
       await query.invalidateQueries({
         predicate: (item) =>
@@ -73,7 +79,7 @@ export function DeleteRecordsDialog({
             <li key={row.id} className="flex flex-col gap-1 py-2">
               <span className="line-clamp-2">{row.name}</span>
               <span className="text-xs text-muted-foreground">
-                {row.owner} · {row.id.slice(0, 8)}
+                {row.owner} · {row.id.slice(0, 8)} · 修订 {row.revision}
               </span>
             </li>
           ))}

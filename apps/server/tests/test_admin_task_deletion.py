@@ -127,7 +127,7 @@ async def test_remove_tree_preserves_history_files_and_request_identity(
                     operation_id="receipt",
                     tool="present",
                     writer_epoch=1,
-                    input_ref="digest",
+                    effect_ref="digest",
                     receipt={"result": {"saved": True}},
                 )
             )

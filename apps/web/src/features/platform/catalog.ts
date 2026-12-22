@@ -1,24 +1,85 @@
 import { useState } from "react";
-import { useQueryClient } from "@tanstack/react-query";
-export type Agent = {
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { platformRequest } from "@/lib/platform";
+import type { components } from "@/lib/api-schema";
+
+type AgentSummary = {
   id: string;
-  archived?: boolean;
   name: string;
   description: string;
+};
+
+export type PublishedAgent = AgentSummary & {
+  published_version: string;
+  tools: string[];
+  shareable: boolean;
+};
+
+export type AgentChatTarget = PublishedAgent & { blank?: boolean };
+
+export type Agent = AgentSummary & {
+  archived?: boolean;
   published_version: string | null;
+  revision: number;
+  candidate_version: string | null;
   has_unpublished_changes: boolean;
   draft_error: string | null;
   draft: {
     name: string;
     description: string;
     instructions: string;
+    shareable?: boolean;
     tools?: string[];
     knowledge_ids?: string[];
     skills?: { id: string; revision: string }[];
     mcps?: { id: string; name?: string }[];
   };
 };
-export type AgentChatTarget = Pick<Agent, "id" | "name" | "description">;
+export type AgentDetail = Agent & {
+  owner_id: string;
+  mcp_names: string[];
+  successful_trials: {
+    id: string;
+    conversation_id: string;
+    prompt: string;
+    result: string;
+    model: string;
+    tools: string[];
+    failed_tools?: string[];
+  }[];
+};
+
+export function useTrialConversations(ownerId: string, enabled = true) {
+  return useQuery({
+    queryKey: ["conversations", ownerId],
+    enabled,
+    queryFn: ({ signal }) =>
+      platformRequest<components["schemas"]["ConversationRead"][]>(
+        "/conversations",
+        "GET",
+        undefined,
+        signal,
+      ),
+  });
+}
+
+export function usePublishedAgents(enabled = true) {
+  return useQuery({
+    queryKey: ["agents", "market"],
+    queryFn: ({ signal }) =>
+      platformRequest<PublishedAgent[]>("/agents", "GET", undefined, signal),
+    enabled,
+    refetchOnWindowFocus: true,
+  });
+}
+
+export function startTrial(agent: Agent) {
+  return platformRequest<{ id: string }>("/conversations", "POST", {
+    agent_id: agent.id,
+    trial_revision: agent.revision,
+  });
+}
+
 export type AgentMcpChoice = {
   id: string;
   name: string;
@@ -56,6 +117,7 @@ export function useCatalogAction() {
       return true;
     } catch (cause) {
       setError((cause as Error).message);
+      void query.invalidateQueries({ queryKey: ["agents"] });
       return false;
     } finally {
       setBusy(false);

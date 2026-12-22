@@ -13,6 +13,8 @@ const agent: Agent = {
   published_version: "published-v1",
   has_unpublished_changes: true,
   draft_error: null,
+  revision: 4,
+  candidate_version: "candidate-1",
   draft: {
     name: "销售助手",
     description: "分析销售报表",
@@ -23,28 +25,41 @@ const agent: Agent = {
 
 function page(value = agent, mine = true) {
   const actions = {
+    onTrial: vi.fn(),
+    onUnpublish: vi.fn(),
     onStart: vi.fn(),
     onEdit: vi.fn(),
     onPublish: vi.fn(),
     onComments: vi.fn(),
     onDelete: vi.fn(),
   };
-  render(<AgentCard agent={value} mine={mine} busy={false} {...actions} />);
+  const card = mine
+    ? value
+    : {
+        id: value.id,
+        name: value.name,
+        description: value.description,
+        published_version: "published-v1",
+        shareable: false,
+        tools: ["web"],
+      };
+  render(<AgentCard agent={card} busy={false} {...actions} />);
   return actions;
 }
 
 test("unpublished changes keep editing, draft trials and published use distinct", () => {
-  const { onEdit, onStart } = page();
+  const { onEdit, onStart, onTrial } = page();
   expect(screen.getByText("有未发布修改")).toBeTruthy();
   expect(screen.getByText("编号 12345678")).toBeTruthy();
   expect(
-    screen.getByText("这里显示当前草稿；已发布版本尚未更新。"),
+    screen.getByText("这里显示当前草稿，已发布版本保持不变。"),
   ).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "编辑" }));
   expect(onEdit).toHaveBeenCalledOnce();
   fireEvent.click(screen.getByRole("button", { name: "试运行草稿" }));
   fireEvent.click(screen.getByRole("button", { name: "开始对话" }));
-  expect(onStart.mock.calls).toEqual([[true], [false]]);
+  expect(onTrial).toHaveBeenCalledWith(agent);
+  expect(onStart).toHaveBeenCalledOnce();
 });
 
 test("invalid draft remains editable and does not block the published version", () => {
@@ -62,7 +77,7 @@ test("invalid draft remains editable and does not block the published version", 
   fireEvent.click(screen.getByRole("button", { name: "编辑" }));
   expect(onEdit).toHaveBeenCalledOnce();
   fireEvent.click(screen.getByRole("button", { name: "开始对话" }));
-  expect(onStart).toHaveBeenCalledWith(false);
+  expect(onStart).toHaveBeenCalledOnce();
 });
 
 test("public cards expose only the published version and preserve the identifier", () => {
@@ -73,13 +88,13 @@ test("public cards expose only the published version and preserve the identifier
   expect(screen.queryByRole("button", { name: "试运行草稿" })).toBeNull();
   expect(screen.getByText("编号 12345678")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "开始对话" }));
-  expect(onStart).toHaveBeenCalledWith(false);
+  expect(onStart).toHaveBeenCalledOnce();
 });
 
 test("unpublished agents have no misleading published-version action", () => {
-  const { onStart } = page({ ...agent, published_version: null });
+  const { onTrial } = page({ ...agent, published_version: null });
   expect(screen.getByText("草稿")).toBeTruthy();
   expect(screen.queryByRole("button", { name: "开始对话" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "试运行草稿" }));
-  expect(onStart).toHaveBeenCalledWith(true);
+  expect(onTrial).toHaveBeenCalledOnce();
 });

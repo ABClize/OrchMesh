@@ -35,7 +35,9 @@ async def freeze_fork(settings, session, source: Conversation, task_id: str | No
     files = or_(
         owned & Artifact.task_id.in_(allowed),
         owned
-        & Artifact.task_id.in_(collected_outputs(source.user_id, source.id, allowed)),
+        & Artifact.task_id.in_(
+            await collected_outputs(session, source.user_id, source.id, allowed)
+        ),
         Artifact.id.in_(inherited.get("input_ids", [])),
         Artifact.id.in_([g["id"] for g in grants]),
     )

@@ -16,7 +16,7 @@ from migration import ROOT, migrate
 from postgres import until
 
 
-def call(label, name, **kwargs):
+def call(label, name, /, **kwargs):
     return {
         "tool_calls": [
             {
@@ -143,6 +143,22 @@ class API:
         cid = cid or self("conversations", **options)["id"]
         return cid, self(f"conversations/{cid}/runs", text=text, request_id=key)["id"]
 
+    def start_trial(self, draft, text="TRIAL", key="trial"):
+        return self.start(
+            text, key, agent_id=draft["id"], trial_revision=draft["revision"]
+        )
+
+    def publish(self, agent, trial_id):
+        path = f"agents/{agent}"
+        current = self.get(path)
+        published = self(
+            f"{path}/publish",
+            expected_revision=current["revision"],
+            trial_task_id=trial_id,
+        )
+        assert published["published_version"] == current["candidate_version"]
+        return published
+
     def tasks(self, cid):
         return self.get(f"conversations/{cid}/tasks")
 
@@ -177,6 +193,8 @@ def service_env(data, model, password, dsn, *, checkout=ROOT):
         "ORCHMESH_SEARCH_API_KEY": "",
         "ORCHMESH_PUBLIC_DNS_URL": "",
         "ORCHMESH_MCP_TRUSTED_ORIGINS": "[]",
+        "ORCHMESH_MCP_TRUSTED_TOOLS": "{}",
+        "ORCHMESH_MCP_RECEIPT_TOOLS": "{}",
     }
 
 
@@ -188,7 +206,7 @@ def api(data, model, password, dsn, *, checkout=ROOT, overrides=None):
     env = service_env(data, model, password, dsn, checkout=checkout)
     env["ORCHMESH_PORT"] = str(port)
     env.update(overrides or {})
-    migrate(env, "upgrade", "head")
+    migrate(env, "upgrade", "head", server=checkout / "apps/server")
     proc = subprocess.Popen(
         [
             sys.executable,

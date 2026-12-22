@@ -56,14 +56,22 @@ test-db-upgrade:
 
 test-platform-recovery: test-db-upgrade
 	$(ACCEPT)/runtime_recovery.py
+	$(ACCEPT)/human_interaction.py
 	$(ACCEPT)/toolsets.py
 	$(ACCEPT)/capabilities.py
+	$(ACCEPT)/context_window.py
+	$(ACCEPT)/preference_writes.py
+	$(ACCEPT)/local_effects.py
+	$(ACCEPT)/agent_publication.py
+	$(ACCEPT)/agent_authoring.py
 	$(ACCEPT)/platform_recovery.py
 	$(ACCEPT)/database_recovery.py
 	$(ACCEPT)/collaboration.py
+	$(ACCEPT)/delivery_recovery.py
 	$(ACCEPT)/history_recovery.py
 	$(ACCEPT)/task_failures.py
 	$(ACCEPT)/mcp_recovery.py
+	$(ACCEPT)/remote_receipts.py
 	$(ACCEPT)/skill_review.py
 
 test-sandbox:

@@ -6,9 +6,6 @@ from collections.abc import AsyncIterator, Iterator, KeysView
 from contextlib import asynccontextmanager, contextmanager
 from typing import Any
 
-from fastapi import HTTPException
-from sqlalchemy.exc import IntegrityError
-
 from ..config import Settings
 from ..storage import Database
 from .admission import admit_root
@@ -63,22 +60,15 @@ class Tasks(Dispatch):
         *,
         skills: list[dict] | None = None,
         quote: str | None = None,
-        agent_id: str | None = None,
+        expected_published_version: str | None = None,
     ) -> str:
-        try:
-            return await admit_root(
-                self,
-                owner,
-                conversation_id,
-                prompt,
-                request_id,
-                skills=skills,
-                quote=quote,
-                agent_id=agent_id,
-            )
-        except IntegrityError as exc:
-            # The same key may race between *different* locked conversations.
-            # Never turn an unrelated storage error into a successful admission.
-            if "uq_task_request" not in str(exc.orig):
-                raise
-            raise HTTPException(409, "请求编号已被使用") from None
+        return await admit_root(
+            self,
+            owner,
+            conversation_id,
+            prompt,
+            request_id,
+            skills=skills,
+            quote=quote,
+            expected_published_version=expected_published_version,
+        )

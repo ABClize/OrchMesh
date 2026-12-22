@@ -66,15 +66,26 @@ test("Pi tool results attach to original call without becoming duplicate bubbles
 test("changing conversation clears private actions, history and task id", () => {
   useChat.setState({
     run_id: "private",
-    pending_questions: [
-      { task_id: "private", parent_id: null, name: "Private", questions: [] },
+    notices: [
+      {
+        task_id: "private",
+        operation_id: "private",
+        registered_at: 123,
+        tool: "private",
+        name: "private",
+        acknowledged: false,
+      },
+    ],
+    pending_actions: [
+      { task_id: "private", parent_id: null, name: "Private", actions: [] },
     ],
     messages: [{ role: "user", content: "private" }],
   });
   useChat.getState().reset();
   expect(useChat.getState()).toMatchObject({
     run_id: null,
-    pending_questions: [],
+    pending_actions: [],
+    notices: [],
     messages: [],
   });
 });

@@ -19,7 +19,9 @@ from pydantic_ai.messages import (
 from sqlalchemy import text
 
 from ..storage import Task, now_utc, utc
-from .history import for_next_task, store
+from .history import completed, store
+from .operations import UNKNOWN_RECEIPT
+from .outputs import project_outputs
 
 
 def milliseconds(stamp: datetime) -> int:
@@ -66,14 +68,32 @@ def assistant_part(part) -> dict | None:
     return None
 
 
+def successful_return(part: ToolReturnPart) -> bool:
+    """A tool may return normally with a failure or an unconfirmed effect."""
+    value = part.content
+    return part.outcome == "success" and not (
+        isinstance(value, dict)
+        and bool(value.get("error") or value.get("unknown") or value.get("exit_code"))
+    )
+
+
 def result(part: ToolReturnPart | RetryPromptPart, publication: str | None) -> dict:
     invalid = isinstance(part, RetryPromptPart) or part.outcome == "retried"
     value: Any = "工具参数需要修正" if invalid else part.content
-    failed = isinstance(part, RetryPromptPart) or part.outcome != "success"
+    failed = isinstance(part, RetryPromptPart) or not successful_return(part)
+    unknown = False
+    if (
+        not failed
+        and isinstance(part, ToolReturnPart)
+        and part.tool_name in {"save_agent_draft", "list_agent_drafts"}
+        and isinstance(part.metadata, dict)
+        and isinstance(value, dict)
+        and value.get("kind") == "orchmesh.agent-draft"
+        and isinstance(part.metadata.get("agent_card"), dict)
+    ):
+        value = part.metadata["agent_card"]
     if isinstance(value, dict):
-        failed = failed or bool(
-            value.get("error") or value.get("unknown") or value.get("exit_code")
-        )
+        unknown = value.get("kind") == UNKNOWN_RECEIPT and value.get("unknown") is True
         if (
             part.tool_name == "present"
             and value.get("kind") == "orchmesh.files.v1"
@@ -96,6 +116,7 @@ def result(part: ToolReturnPart | RetryPromptPart, publication: str | None) -> d
         "role": "toolResult",
         "toolCallId": part.tool_call_id,
         "isError": failed,
+        **({"isUnknown": True} if unknown else {}),
         "content": [{"type": "text", "text": rendered}],
         "timestamp": milliseconds(part.timestamp),
     }
@@ -119,6 +140,19 @@ def timing(response: ModelResponse) -> dict:
         and milliseconds(start) <= seen <= milliseconds(end)
         else None,
     }
+
+
+def _can_show_arguments(part: ToolReturnPart | RetryPromptPart) -> bool:
+    if not isinstance(part, ToolReturnPart) or part.outcome != "success":
+        return False
+    if part.tool_name == "remember_preference":
+        return False
+    if part.tool_name == "ask_user_question" or not isinstance(part.content, dict):
+        # The keys of a validated answer are user-facing question headers.
+        return True
+    # A successful framework call can still report a rejected or unknown
+    # operation. A nonzero command exit confirms execution.
+    return not (part.content.get("error") or part.content.get("unknown"))
 
 
 def project(messages, *, publication: str | None = None) -> list[dict]:
@@ -172,23 +206,14 @@ def project(messages, *, publication: str | None = None) -> list[dict]:
                 ):
                     reply = result(part, publication)
                     pair = pending.pop(part.tool_call_id, None)
-                    if (
-                        pair
-                        and isinstance(part, ToolReturnPart)
-                        and part.outcome == "success"
-                        # Acknowledgement of an unknown write is not a receipt.
-                        and not (
-                            isinstance(part.content, dict)
-                            and part.content.get("unknown")
-                        )
-                    ):
+                    if pair and _can_show_arguments(part):
                         call, block = pair
                         if call.tool_name == part.tool_name:
                             block["arguments"] = arguments(call)
                     out.append(reply)
     # Do not change the saved history prefix when an answer arrives.
     for call, block in pending.values():
-        if call.tool_name in {"ask_user_question", "wait_for_tasks"}:
+        if call.tool_name in {"ask_user_question", "wait_for_tasks", "get_task_result"}:
             block["arguments"] = arguments(call)
     return out
 
@@ -221,6 +246,27 @@ async def entries(session, task: Task):
         limit *= 2
 
 
+def _distinct_mcp_ids(messages: list[dict]) -> None:
+    """Disambiguate reused provider IDs on the display copy, including live calls."""
+    seen: set[str] = set()
+    pending: dict[str, str] = {}
+    for index, message in enumerate(messages):
+        if message["role"] == "toolResult":
+            raw = message["toolCallId"]
+            message["toolCallId"] = pending.pop(raw, raw)
+        elif message["role"] == "assistant":
+            pending.clear()
+            for block in message["content"]:
+                if block["type"] != "toolCall":
+                    continue
+                raw = block["id"]
+                if block["name"].startswith("mcp__"):
+                    while block["id"] in seen:
+                        block["id"] += f":{index}"
+                    pending[raw] = block["id"]
+                seen.add(block["id"])
+
+
 async def display(session, task: Task, live=None) -> list[dict]:
     if task.legacy:
         return (
@@ -244,6 +290,7 @@ async def display(session, task: Task, live=None) -> list[dict]:
     if messages[0]["role"] == "user":
         # Preserve the original request even when the model also received a quote.
         messages[0] = user_message(task)
+    _distinct_mcp_ids(messages)
     return messages
 
 
@@ -291,12 +338,23 @@ async def effective_prompt(session, task):
     if not any(isinstance(e.message, ModelRequest) for e in own):
         return None
     inherited = len(root.messages) - len(own)
-    if inherited:
-        root = for_next_task(root, inherited)
     for i in reversed(range(len(root.messages))):
         m = root.messages[i]
         if isinstance(m, ModelRequest):
             start = (m.metadata or {}).get("orchmesh_history_from", 0)
+            details = (m.metadata or {}).get("orchmesh_context", {})
+            visible = project(
+                completed(list(root.messages[start:inherited])), publication="succeeded"
+            )
+            visible.extend(
+                project(
+                    project_outputs(
+                        list(root.messages[inherited : i + 1]),
+                        tight=bool(details.get("tight")),
+                    ),
+                    publication=task.outcome,
+                )
+            )
             return {
                 "captured_at": utc(m.timestamp or task.created_at).isoformat(),
                 "task_id": task.id,
@@ -305,11 +363,21 @@ async def effective_prompt(session, task):
                 "boundary": "pydantic-ai-request",
                 "input": {
                     "system": m.instructions,
-                    "messages": project(
-                        root.messages[start : i + 1], publication="succeeded"
-                    ),
+                    "messages": visible,
                     "tools": (m.metadata or {}).get("orchmesh_tools", []),
                     "omitted_messages": start,
+                    "context": {
+                        key: details[key]
+                        for key in (
+                            "policy",
+                            "estimated_message_tokens_before_context",
+                            "tight",
+                            "reference_data",
+                            "check_preferences_at_send",
+                            "check_history_at_send",
+                        )
+                        if key in details
+                    },
                 },
             }
     return None

@@ -79,7 +79,12 @@ export function AdminDataTable({
 }) {
   const [selecting, setSelecting] = useState(false);
   const showSelection = selecting;
-  const scope = JSON.stringify({ offset, filters });
+  const scope = JSON.stringify({
+    offset,
+    filters,
+    // A background refresh must not move a selection to a newer draft.
+    revisions: page?.items.map(({ id, revision }) => [id, revision]),
+  });
   const [selection, setSelection] = useState<{
     scope: string;
     rows: RowSelectionState;
@@ -142,7 +147,7 @@ export function AdminDataTable({
         enableHiding: false,
         cell: ({ row: { original: row } }) => (
           <div className="flex min-w-0 flex-col gap-1">
-            {section === "users" || !onOpen ? (
+            {section === "users" || !onOpen || row.status === "已删除" ? (
               <span className="line-clamp-2 break-words">
                 {section === "users" ? row.email : row.name}
               </span>
@@ -208,47 +213,48 @@ export function AdminDataTable({
         header: "操作",
         size: 72,
         enableHiding: false,
-        cell: ({ row: { original: row } }) => (
-          <DropdownMenu modal={false}>
-            <DropdownMenuTrigger asChild>
-              <Button
-                variant="ghost"
-                size="icon-sm"
-                aria-label={`记录 ${row.id.slice(0, 8)} 的操作`}
-              >
-                <MoreHorizontal />
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="w-44">
-              <DropdownMenuGroup>
-                {section === "agents" && onOpen && (
-                  <DropdownMenuItem onSelect={() => onOpen(row)}>
-                    {row.status === "已删除" ? "查看智能体" : "编辑智能体"}
-                  </DropdownMenuItem>
-                )}
-                {section === "users" && (
-                  <DropdownMenuItem onSelect={() => onAgents(row)}>
-                    查看智能体
-                  </DropdownMenuItem>
-                )}
-              </DropdownMenuGroup>
-              {section === "agents" && row.status !== "已删除" && (
-                <>
-                  <DropdownMenuSeparator />
-                  <DropdownMenuGroup>
-                    <DropdownMenuItem
-                      variant="destructive"
-                      onSelect={() => onDelete([row], () => {})}
-                    >
-                      <Trash2 />
-                      删除智能体
+        cell: ({ row: { original: row } }) =>
+          section === "agents" && row.status === "已删除" ? null : (
+            <DropdownMenu modal={false}>
+              <DropdownMenuTrigger asChild>
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  aria-label={`记录 ${row.id.slice(0, 8)} 的操作`}
+                >
+                  <MoreHorizontal />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="w-44">
+                <DropdownMenuGroup>
+                  {section === "agents" && onOpen && (
+                    <DropdownMenuItem onSelect={() => onOpen(row)}>
+                      编辑智能体
                     </DropdownMenuItem>
-                  </DropdownMenuGroup>
-                </>
-              )}
-            </DropdownMenuContent>
-          </DropdownMenu>
-        ),
+                  )}
+                  {section === "users" && (
+                    <DropdownMenuItem onSelect={() => onAgents(row)}>
+                      查看智能体
+                    </DropdownMenuItem>
+                  )}
+                </DropdownMenuGroup>
+                {section === "agents" && (
+                  <>
+                    <DropdownMenuSeparator />
+                    <DropdownMenuGroup>
+                      <DropdownMenuItem
+                        variant="destructive"
+                        onSelect={() => onDelete([row], () => {})}
+                      >
+                        <Trash2 />
+                        删除智能体
+                      </DropdownMenuItem>
+                    </DropdownMenuGroup>
+                  </>
+                )}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          ),
       },
     ],
     [section, entityName, onOpen, onAgents, onDelete, showSelection],

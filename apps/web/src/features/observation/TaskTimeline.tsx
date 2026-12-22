@@ -154,7 +154,13 @@ export function TaskTimeline({
 }: Props) {
   const progressId = useId();
   const completed = calls.filter((item) => item.status === "succeeded").length;
-  const attention = ["waiting_review", "waiting_user", "failed", "expired"]
+  const attention = [
+    "waiting_review",
+    "waiting_approval",
+    "waiting_user",
+    "failed",
+    "expired",
+  ]
     .map((activity) =>
       calls.find((item) => item.id !== call.id && item.activity === activity),
     )

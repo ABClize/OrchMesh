@@ -5,6 +5,7 @@ from contextlib import aclosing
 
 import pytest
 from conftest import authenticated
+from fastapi import HTTPException
 from scenarios import admit, configure, start
 from sqlalchemy import select
 from test_task_coordination import published
@@ -40,7 +41,12 @@ async def test_continuation_copies_history_pointer_and_checkpoint_without_a_vm(a
             assert await session.scalar(select(SandboxBinding)) is None
         next_token = await start(service, next_task)
         child = await delegate(
-            service, next_token, "c", await published(service, owner), "work", "key"
+            service,
+            next_token,
+            "c",
+            await published(service, owner),
+            "work",
+            delivery="report",
         )
         other = (await client.post("/api/conversations")).json()["id"]
         other_task = await service.admit(owner, other, "work", "3")
@@ -88,7 +94,7 @@ async def test_interrupted_tasks_never_promote_their_unfinished_history(app, out
             assert inputs.execution_spec["checkpoint"] == "a" * 64
 
 
-async def test_published_permission_revocation_applies_to_next_task(app):
+async def test_new_version_requires_consent_and_never_changes_an_admitted_task(app):
     service = configure(app)
     async with aclosing(await authenticated(app)) as client:
         owner = uuid.UUID((await client.get("/api/me")).json()["id"])
@@ -96,7 +102,7 @@ async def test_published_permission_revocation_applies_to_next_task(app):
             session.add(
                 AgentDefinition(
                     id="executor",
-                    name="Executor",
+                    draft={"name": "Executor"},
                     owner_id=owner,
                     published_version="v1",
                 )
@@ -121,6 +127,15 @@ async def test_published_permission_revocation_applies_to_next_task(app):
         async with service.db.sessions.begin() as session:
             (await session.get(AgentDefinition, "executor")).published_version = "v2"
             await finish(session, service, token, "succeeded", {})
+        assert await service.admit(owner, cid, "one", "1") == first
+        with pytest.raises(HTTPException) as changed:
+            await service.admit(owner, cid, "two", "2")
+        assert changed.value.status_code == 409
+        path = f"/api/conversations/{cid}/upgrade"
+        stale = await client.post(path, json={"expected_published_version": "v1"})
+        assert stale.status_code == 409
+        accepted = await client.post(path, json={"expected_published_version": "v2"})
+        assert accepted.raise_for_status().json()["agent_version"] == "v2"
         second = await service.admit(owner, cid, "two", "2")
         token = await start(service, second)
         async with service.db.sessions() as session:

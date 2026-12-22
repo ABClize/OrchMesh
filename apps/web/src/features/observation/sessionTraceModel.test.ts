@@ -1,3 +1,4 @@
+import { recordCaption } from "./trajectoryPresentation";
 import { describe, expect, it } from "vitest";
 import {
   nextTaskBoundary,
@@ -357,4 +358,17 @@ describe("platform Task boundaries", () => {
     expect(nextTaskBoundary([queued], queued)).toBe(0);
     expect(sessionRecords(scope, [])).toEqual([]);
   });
+});
+
+it("distinguishes a live result wait from a running tool and a partial history", () => {
+  for (const name of ["wait_for_tasks", "get_task_result", "read"]) {
+    const [item] = sessionRecords(scope, [
+      event(1, "tool/call", { name, callId: "one" }),
+    ]);
+    expect(recordCaption(item, false, true)).toBe(
+      name === "read" ? "执行中" : "等待中",
+    );
+    expect(recordCaption(item, true, true)).toBe("还有后续记录");
+    expect(recordCaption(item, false, false)).toBe("未记录结束");
+  }
 });

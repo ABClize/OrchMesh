@@ -1,7 +1,7 @@
 import { Button } from "@/components/ui/button";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { FeedNotice } from "./Feedback";
-import { TaskQuestions } from "./TaskQuestions";
+import { TaskActions } from "./TaskActions";
 import { useTaskObservation } from "./hooks";
 import { pendingDependencies, type Call } from "./model";
 
@@ -27,10 +27,14 @@ export function TaskFeedback({
     },
   );
   const error = task?.error || call.error;
-  const questions = !!task?.questions.length;
+  const actions = task?.status === "waiting" ? task.actions : [];
+  const disconnected = ["error", "reconnecting", "connecting"].includes(
+    feed.connection,
+  );
   if (
     !error &&
-    !questions &&
+    !actions.length &&
+    !task?.notices.length &&
     !waiting.length &&
     !reused.length &&
     !["error", "reconnecting"].includes(feed.connection)
@@ -75,7 +79,20 @@ export function TaskFeedback({
           ))}
         </div>
       )}
-      {task && questions && <TaskQuestions task={task} readOnly={readOnly} />}
+      {task && (
+        <TaskActions
+          groups={[
+            {
+              task_id: task.id,
+              parent_id: task.parent_id,
+              name: task.name,
+              actions,
+            },
+          ]}
+          notices={task.notices}
+          readOnly={readOnly || disconnected}
+        />
+      )}
     </div>
   );
 }

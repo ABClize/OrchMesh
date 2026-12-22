@@ -60,7 +60,13 @@ async def test_tool_names_do_not_change_model_input_or_reveal_credentials():
         model_request_parameters=ModelRequestParameters(function_tools=[spec]),
     )
     assert await InspectRequest().prepare_model_request(ctx, value) is value
-    assert req.metadata == {"other": "value", "orchmesh_tools": ["lookup"]}
+    assert req.metadata["other"] == "value" and req.metadata["orchmesh_tools"] == [
+        "lookup"
+    ]
+    assert (
+        req.metadata["orchmesh_context"]["estimated_message_tokens_before_context"] > 0
+    )
+    assert "private" not in str(req.metadata)
     assert req.instructions == "instruction" and req.parts[0].content == "text"
 
 
@@ -155,7 +161,23 @@ async def test_prompt_has_scoped_enabled_preferences_and_never_reveals_model_sec
                 return await prepare(session, await session.get(Task, tid), token)
 
         prepared = await read()
-        assert "my-style" in prepared.instructions
+        from orchmesh.platform.context_model import ContextModel
+
+        async def sent(turn):
+            params = ModelRequestParameters()
+            model = ContextModel(StubModel(), RunDeps(service, turn))
+            original = [ModelRequest.user_text_prompt(turn.prompt)]
+            view = await model._messages(original, None, params)
+            assert "my-style" not in str(original)
+            return str(view)
+
+        assert "my-style" not in str(prepared)
+        assert "my-style" in await sent(prepared)
+        visible = await sent(prepared)
+        assert "orchmesh.preferences" in visible
+        assert not any(
+            v in visible for v in ("foreign", "other-owner", "retired-memory")
+        )
         assert "reference" in prepared.prompt and prepared.prompt.endswith("do work")
         assert not any(
             v in str(prepared)
@@ -164,7 +186,8 @@ async def test_prompt_has_scoped_enabled_preferences_and_never_reveals_model_sec
         async with service.db.sessions.begin() as session:
             session.add(Preference(owner_id=owner, memory_enabled=False))
         refreshed = await read()
-        assert "my-style" not in refreshed.instructions
+        assert "my-style" not in str(refreshed)
+        assert "my-style" not in await sent(prepared)
         assert "remember_preference" not in toolset(refreshed).tools
 
 
@@ -245,3 +268,45 @@ def test_request_window_keeps_whole_turns_and_never_drops_current_tools():
     with pytest.raises(InputTooLarge):
         fit_history(schema, recent, [huge], 0)
     assert len(history) == 7 and history[0].parts[0].content.startswith("very old")
+
+
+async def test_untrusted_material_sent_only_in_request_user_data(app):
+    from pydantic_ai import Agent
+    from pydantic_ai.models.function import FunctionModel
+
+    service = configure(app)
+    async with aclosing(await authenticated(app)) as client:
+        owner = uuid.UUID((await client.get("/api/me")).json()["id"])
+        cid = (await client.post("/api/conversations")).json()["id"]
+        tid = await service.admit(owner, cid, "real request", "one")
+        token = await start(service, tid)
+        async with service.db.sessions() as session:
+            task = await session.get(Task, tid)
+            task.inputs.execution_spec["definition"]["skills"] = [
+                {
+                    "id": "draft",
+                    "name": "custom",
+                    "kind": "draft",
+                    "description": "untrusted-skill",
+                    "revision": "draft",
+                }
+            ]
+            task.inputs.execution_spec["grants"] = [
+                {"id": "upload", "name": "untrusted-file"}
+            ]
+            turn = await prepare(session, task, token)
+
+    async def model(messages, info):
+        assert messages[-1].parts[0].content.endswith("real request")
+        for item in ("untrusted-skill", "untrusted-file"):
+            assert item not in info.instructions
+            assert item in messages[-1].parts[0].content
+        return ModelResponse([TextPart("ok")])
+
+    runtime = Agent(
+        FunctionModel(model), deps_type=RunDeps, capabilities=[InspectRequest()]
+    )
+    result = await runtime.run(
+        turn.prompt, deps=RunDeps(service, turn), instructions=turn.instructions
+    )
+    assert "untrusted-" not in str(result.conversation.messages)

@@ -370,6 +370,25 @@ test("expanded records retain task identity and wait semantics without fabricati
   expect(spans[1].name).toBe("等待任意一个任务完成");
   expect(spans[1].label).toBe("等待中");
   expect(spans[1].record?.name).toBe("wait_for_tasks");
+  const single = collaborationSpans(
+    [root],
+    {
+      root: {
+        events: [
+          { ...event, data: { ...event.data, name: "get_task_result" } },
+        ],
+        after: 1,
+        available: true,
+        loading: false,
+      },
+    },
+    new Set(["root"]),
+  );
+  expect(single[1]).toMatchObject({
+    name: "等待并领取结果",
+    label: "等待中",
+    record: { name: "get_task_result" },
+  });
   const old = collaborationSpans(
     [{ ...root, status: "succeeded", activity: "succeeded" }],
     {},

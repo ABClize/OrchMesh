@@ -14,7 +14,6 @@ from sqlalchemy.exc import IntegrityError
 
 from ..storage import (
     Conversation,
-    Operation,
     Skill,
     SkillDraft,
     SkillRevision,
@@ -24,7 +23,7 @@ from ..storage import (
 from . import workfiles
 from .authoring import skill_author
 from .coordination import authorized
-from .operations import check_receipt, local_receipt
+from .operations import apply_local, before_write
 from .skills import (
     MAX_BYTES,
     extract_upload,
@@ -178,7 +177,7 @@ async def save_directory(
     return item
 
 
-async def draft_author(session, token, key, args):
+async def draft_author(session, token):
     saved = await authorized(session, token)
     conversation = await session.get(Conversation, saved.conversation_id)
     if not skill_author(saved, conversation):
@@ -186,17 +185,14 @@ async def draft_author(session, token, key, args):
             "SKILL_AUTHORING_UNAVAILABLE",
             "仅本人默认 OrchMesh 任务可以保存技能草稿。",
         )
-    receipt = await session.get(Operation, (saved.id, key))
-    if receipt:
-        return saved, check_receipt(receipt, "save_skill_draft", args)
-    return saved, None
+    return saved
 
 
 async def save_from_task(engine, token, args, key):
     """Prepare a bounded package outside SQL, then atomically commit draft + receipt."""
     async with engine.db.sessions.begin() as session:
-        _, prior = await draft_author(session, token, key, args)
-        if prior:
+        task = await draft_author(session, token)
+        if prior := await before_write(session, task.id, key, "save_skill_draft", args):
             return prior["result"]
     if bool(args.get("id")) != (args.get("version") is not None):
         raise PlatformToolError(
@@ -218,20 +214,18 @@ async def save_from_task(engine, token, args, key):
         with tempfile.TemporaryDirectory() as temporary:
             root = extract_upload(archive, "bundle.zip", Path(temporary))
             bundle = await prepare_bundle(root)
-        async with engine.db.sessions.begin() as session:
-            saved, prior = await draft_author(session, token, key, args)
-            if prior:
-                return prior["result"]
+
+        async def save(session, task, args):
             item = await save_directory(
                 session,
                 engine.settings,
-                saved.owner_id,
+                task.owner_id,
                 bundle,
                 identifier=args.get("id"),
                 version=args.get("version"),
-                source_task_id=saved.id,
+                source_task_id=task.id,
             )
-            result = {
+            return {
                 "kind": "orchmesh.skill-draft",
                 "draft_id": item.id,
                 "version": item.version,
@@ -239,8 +233,10 @@ async def save_from_task(engine, token, args, key):
                 "status": "draft",
                 "name": bundle.definition["name"],
             }
-            session.add(local_receipt(saved, key, "save_skill_draft", args, result))
-            return result
+
+        async with engine.db.sessions.begin() as session:
+            task = await draft_author(session, token)
+            return await apply_local(session, task, key, "save_skill_draft", args, save)
     except HTTPException as error:
         if error.status_code == 404:
             raise PlatformToolError(

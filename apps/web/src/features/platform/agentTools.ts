@@ -1,8 +1,11 @@
+export const sharingNotice =
+  "仅当委派方填写共享说明（share_as）时，同一主任务下的其他获授权助手才能复用这项任务，领取全部交付物，包括可能写入结果的后续回答。";
+
 export const agentTools = [
   {
     id: "collaboration",
     name: "调用其他智能体",
-    description: "允许将部分任务交给其他已发布的智能体，并获取结果。",
+    description: "允许委派任务、复用已共享的任务并领取结果。",
   },
   {
     id: "execution",

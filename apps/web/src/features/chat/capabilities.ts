@@ -15,6 +15,7 @@ export type SkillChoice = {
 export type CapabilityChoices = { skills: SkillChoice[] };
 export type CapabilitySelection = { skills: SkillChoice[] };
 export const CapabilityContext = createContext<{
+  authorId?: string;
   choices?: CapabilityChoices;
   loading: boolean;
   failed: boolean;

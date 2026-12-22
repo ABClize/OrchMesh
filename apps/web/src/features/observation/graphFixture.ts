@@ -28,14 +28,14 @@ export const fixture: AgentGraph = {
   calls: [
     call("r1", "r1", "succeeded", "v1"),
     call("child", "r1", "failed", "v2"),
-    call("r2", "r2", "running", "draft:agent"),
+    call("r2", "r2", "running", "v3"),
   ],
   nodes: [
     {
       id: "opaque-node",
       agent_id: "agent",
       name: "latest",
-      version_ids: ["v1", "v2", "draft:agent"],
+      version_ids: ["v1", "v2", "v3"],
       task_ids: ["r1", "child", "r2"],
       call_count: 3,
       active_count: 1,

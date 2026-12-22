@@ -11,8 +11,8 @@ from test_model_settings import admin
 from test_models import profiles
 from toolkit import all_tools, toolset
 
-from orchmesh.platform.catalog import freeze_definition
 from orchmesh.platform.coordination import Claim
+from orchmesh.platform.publication import freeze_definition
 from orchmesh.platform.turn import prepare
 from orchmesh.storage import AgentDefinition, AgentVersion, Skill, SkillRevision, Task
 
@@ -106,11 +106,15 @@ async def test_skill_permissions_binding_and_immutable_tasks(app, tmp_path):
         )
         agent = (await client.post("/api/agents", json=definition)).json()
         assert (
-            await other.put("/api/agents/" + agent["id"], json=definition)
+            await other.put(
+                "/api/agents/" + agent["id"],
+                json={**definition, "expected_revision": agent["revision"]},
+            )
         ).status_code == 404
         cid = (
             await client.post(
-                "/api/conversations", json={"agent_id": "draft:" + agent["id"]}
+                "/api/conversations",
+                json={"agent_id": agent["id"], "trial_revision": agent["revision"]},
             )
         ).json()["id"]
         # Existing task uses the same admission path as browser execution.
@@ -171,7 +175,10 @@ async def test_skill_permissions_binding_and_immutable_tasks(app, tmp_path):
             **definition,
             "skills": [{"id": skill["id"], "revision": changed.json()["revision"]}],
         }
-        saved = await client.put("/api/agents/" + agent["id"], json=updated_definition)
+        saved = await client.put(
+            "/api/agents/" + agent["id"],
+            json={**updated_definition, "expected_revision": record.revision},
+        )
         assert saved.status_code == 200, saved.text
         async with app.state.db.sessions() as s:
             record = await s.get(AgentDefinition, agent["id"])
@@ -263,11 +270,21 @@ async def test_skill_delete_requires_unbinding_active_drafts_including_other_own
         ]
         assert (
             await other.put(
-                f"/api/agents/{agent['id']}", json={**definition, "skills": []}
+                f"/api/agents/{agent['id']}",
+                json={
+                    **definition,
+                    "skills": [],
+                    "expected_revision": agent["revision"],
+                },
             )
         ).status_code == 200
         archived = (await other.post("/api/agents", json=definition)).json()
-        assert (await other.delete(f"/api/agents/{archived['id']}")).status_code == 200
+        assert (
+            await other.delete(
+                f"/api/agents/{archived['id']}",
+                params={"expected_revision": archived["revision"]},
+            )
+        ).status_code == 200
         assert (await client.get(path)).json()["used_by"] == []
         assert (
             await client.delete(path, params={"revision": item["revision"]})
@@ -295,7 +312,6 @@ async def test_skill_zip_paths_and_format(app):
 
 
 async def test_disabled_skills_and_builder_admin_boundary(app):
-    from orchmesh.storage import Conversation
 
     client, owner = await admin(app)
     other = await authenticated(app, "two@example.com")
@@ -308,16 +324,16 @@ async def test_disabled_skills_and_builder_admin_boundary(app):
                 "/api/skills/upload", files={"file": ("proof.zip", bundle())}
             )
         ).json()
-        cid = (await other.post("/api/conversations", json={"creator": True})).json()[
-            "id"
-        ]
+        assert (
+            await other.post("/api/conversations", json={"creator": True})
+        ).status_code == 422
+        cid = (await other.post("/api/conversations")).json()["id"]
         import uuid
 
         user_id = uuid.UUID((await other.get("/api/me")).json()["id"])
         tid = await manager.admit(user_id, cid, "builder", "builder")
         async with app.state.db.sessions() as s:
             task = await s.get(Task, tid)
-            assert (await s.get(Conversation, cid)).creator
             turn = await prepare(s, task, Claim.current(task))
             assert "import_skill" not in toolset(turn).tools
         assert (

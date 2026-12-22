@@ -45,45 +45,53 @@ def respond(user, seen, body):
 
 
 def answer(question, value):
-    key = question["callId"]
+    key = question["call_id"]
     return {
-        "pause_id": question["pauseId"],
+        "pause_id": question["pause_id"],
         "call_id": key,
-        "answer": {"answers": [{"id": key, "selected": [value]}]},
+        "answer": {"kind": "question", "answers": [{"id": key, "selected": [value]}]},
     }
 
 
-def submit(app, tid, question, value):
-    return app.client.post(
-        f"tasks/{tid}/answers", json=answer(question, value)
-    ).status_code
+def submit(app, tid, question, value, *, baseline=False):
+    # Only optional context benchmarks run against an exported, pre-v2.15 tree.
+    if baseline:
+        key = question["callId"]
+        body = {
+            "pause_id": question["pauseId"],
+            "call_id": key,
+            "answer": {"answers": [{"id": key, "selected": [value]}]},
+        }
+    else:
+        body = answer(question, value)
+    return app.client.post(f"tasks/{tid}/answers", json=body).status_code
 
 
 def resume_batch(data, model, admin, pg):
     dsn, db = connect(*pg)
     with db, api(data, model, admin, dsn) as app:
         cid, tid = app.start("ROUTES", "routes")
-        first = {q["callId"]: q for q in app.wait(cid, tid, "waiting")["questions"]}
+        first = {q["call_id"]: q for q in app.wait(cid, tid, "waiting")["actions"]}
         assert set(first) == {"city", "port"}
-        assert first["city"]["pauseId"] == first["port"]["pauseId"]
+        assert first["city"]["pause_id"] == first["port"]["pause_id"]
         assert submit(app, tid, first["city"], "East") == 200
-        assert app.wait(cid, tid, "waiting")["questions"] == [first["port"]]
+        assert app.wait(cid, tid, "waiting")["actions"] == [first["port"]]
         assert len(model.requests) == 1
 
     docker("kill", pg[0])
     docker("start", pg[0])
     dsn, db = connect(*pg)
     with db, api(data, model, admin, dsn) as app:
-        assert app.wait(cid, tid, "waiting")["questions"] == [first["port"]]
+        assert app.wait(cid, tid, "waiting")["actions"] == [first["port"]]
         assert submit(app, tid, first["city"], "East") == 200
         assert submit(app, tid, first["city"], "West") == 409
         assert submit(app, tid, first["port"], "West") == 200
         for (key,) in BATCHES[1:]:
             # An answer commits before the workflow advances to the next pause.
             (q,) = until(
-                lambda: app.wait(cid, tid, "waiting")["questions"], f"waiting for {key}"
+                lambda: app.wait(cid, tid, "waiting")["actions"], f"waiting for {key}"
             )
-            assert q["callId"] == key
+            assert q["call_id"] == key
             assert submit(app, tid, q, "East") == 200
         assert app.wait(cid, tid)["result"] == "DONE"
         assert model.actions == [group[0] for group in BATCHES] + ["DONE"]
@@ -177,10 +185,10 @@ async def lifespans(data, admin, model):
         except RuntimeError as exc:
             assert "already owns" in str(exc)
         path, tid = await start_task(client, "AFTER")
-        (question,) = (await wait(client, path, tid, "waiting"))["questions"]
-        assert question["callId"] == "resume"
+        (question,) = (await wait(client, path, tid, "waiting"))["actions"]
+        assert question["call_id"] == "resume"
     async with running(create_app(), admin) as client:
-        assert (await wait(client, path, tid, "waiting"))["questions"] == [question]
+        assert (await wait(client, path, tid, "waiting"))["actions"] == [question]
         response = await client.post(
             f"tasks/{tid}/answers", json=answer(question, "East")
         )

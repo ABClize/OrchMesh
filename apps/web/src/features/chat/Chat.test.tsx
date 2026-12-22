@@ -169,7 +169,7 @@ afterEach(() => {
   localStorage.clear();
   vi.clearAllMocks();
 });
-function page(archived = false) {
+function page(archived = false, expectedVersion?: string) {
   const query = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
@@ -190,6 +190,7 @@ function page(archived = false) {
           ownerId="owner"
           onUnauthorized={vi.fn()}
           archived={archived}
+          expectedVersion={expectedVersion}
         />
         {open && <aside aria-label="详情测试">详情已打开</aside>}
       </>
@@ -270,6 +271,7 @@ test("sending another request keeps details open and the chat mounted", async ()
       "接着处理",
       { skills: [] },
       undefined,
+      undefined,
     ),
   );
   expect(useDetails.getState().target?.conversationId).toBe("conversation");
@@ -294,6 +296,7 @@ test("the native composer quote is included when asking a follow-up", async () =
       "解释一下",
       { skills: [] },
       "引用原文",
+      undefined,
     ),
   );
 });
@@ -314,6 +317,7 @@ test("dismissing a quote sends the question without the discarded context", asyn
       "conversation",
       "继续",
       { skills: [] },
+      undefined,
       undefined,
     ),
   );
@@ -357,4 +361,27 @@ test("stopping during admission waits for this submission's own task id", async 
       },
     ),
   );
+});
+
+test("a rejected stale version invalidates the market without replaying the prompt", async () => {
+  snapshot = { ...snapshot, status: "succeeded", run_id: null };
+  send.mockRejectedValueOnce(new Error("智能体已更新，请确认版本。"));
+  page(false, "v1");
+  const query = clients[0];
+  query.setQueryData(["agents", "market"], [{ published_version: "v1" }]);
+  await screen.findByText("历史回复");
+  fireEvent.change(screen.getByRole("textbox", { name: "草稿" }), {
+    target: { value: "旧窗口发起下一项" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "发送测试" }));
+  expect(await screen.findByText("智能体已更新，请确认版本。")).toBeVisible();
+  expect(query.getQueryState(["agents", "market"])?.isInvalidated).toBe(true);
+  expect(send).toHaveBeenCalledWith(
+    "conversation",
+    "旧窗口发起下一项",
+    { skills: [] },
+    undefined,
+    "v1",
+  );
+  expect(send).toHaveBeenCalledOnce();
 });

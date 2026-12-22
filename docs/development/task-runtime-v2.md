@@ -1,6 +1,6 @@
 # V2 运行、升级与验收
 
-2026-12-21 · 适用于 `orchmesh-v2.6` · [执行架构](../architecture/agent-platform-v2.md) · [安装入口](../../README.md) · [环境变量](../../.env.example)
+2026-12-22 · 适用于 `orchmesh-v2.19` · [执行架构](../architecture/agent-platform-v2.md) · [安装入口](../../README.md) · [环境变量](../../.env.example)
 
 **范围**　单台 Linux 主机，一个 FastAPI 服务进程，PostgreSQL 保存业务、DBOS 与 Harness 数据，本机目录保存密钥、文件和虚拟机状态。代码推送不会迁移已有服务。启动 `make dev` 或 `make run` 会先运行 `alembic upgrade head`。
 
@@ -19,10 +19,13 @@
 | `MAX_TASKS_PER_ROOT` | 32 | 一次协作包含主任务在内的工作总数。复用不重复计数 |
 | `TASK_REQUEST_LIMIT` | 50 | 每 Task 的模型请求预算，恢复提问继续累计 |
 | `RUN_TIMEOUT` / `QUESTION_TIMEOUT` | 1,800 秒 / 86,400 秒 | 一轮 Agent 运行和一次提问的期限。任务可以跨多轮 |
+| `APPROVAL_TIMEOUT` | 900 秒 | 从创建审批起计算。到期未答或仍在等同批其他结果，原批准均失效 |
 | `MAX_ACTIVE_SANDBOXES` | 4 | 已申请、运行中和待确认退出的 VM 总数。等待名额 15 秒仍无空位时工具返回 `SANDBOX_BUSY` |
 | `SANDBOX_MEMORY_MIB` / `SANDBOX_CHECKPOINT_MIB` | 1,024 / 64 | 每台 VM 的内存、每次保存普通工作文件的总量。最多 10,000 个条目。把大型临时依赖装在 `/tmp`，需要续用的脚本写入 `/workspace` |
 | `SANDBOX_DEPENDENCY_HOSTS` | `[]` | 虚拟机默认断网。示例 `["pypi.org","files.pythonhosted.org"]`。显式域名放行会引入 DNS 和站点访问，不保证阻断所有数据外发 |
 | `MCP_TRUSTED_ORIGINS` | `[]` | 私有 MCP 服务的精确来源，例如 `["http://127.0.0.1:8765"]`。该来源向整个平台用户开放直接连接，服务本身还需鉴权 |
+| `MCP_TRUSTED_TOOLS` | `{}` | 免单次审批的完整 URL 和远端原始工具名。例如 `{"https://tools.example.org/mcp":["lookup_order"]}`。对所有用户生效，限管理员核实过的工具 |
+| `MCP_RECEIPT_TOOLS` | `{}` | [按操作号查证](#配置-mcp-回执查证)。单独配置受信的只读查询，默认关闭，不会授予执行权限 |
 
 网页读取和 MCP 从平台端发起，独立于 VM。普通 `web_fetch` 用 Pydantic AI 的受限下载。若本地网络返回代理合成 IP，可选择配置 `ORCHMESH_PUBLIC_DNS_URL` 指向可信的 HTTPS DNS JSON 服务。此选项会把域名发送给该解析器，并允许网页读取使用已设置的 HTTP 代理。不能靠放行任意内网地址解决解析失败。`web_search` 需要单独的 `ORCHMESH_SEARCH_API_KEY`。MCP 修改 URL 后须重新填写认证，保存同一配置不影响正在运行的授权。
 
@@ -84,9 +87,231 @@ docker compose exec -T db pg_restore -U orchmesh --single-transaction \
 
 **区分 DBOS 库升级与工作流协议升级。** DBOS 3.3.0 → 3.9.0 的实验沿用相同工作流代码和应用版本，验证已保存步骤和等待可接管。V1 → V2 更换了 Agent 和业务工作流，必须离线排空。
 
-本次执行版本为 [`orchmesh-v2.6`](../../apps/server/src/orchmesh/platform/dispatch.py)，继续使用 `orchmesh-tasks-v2` 队列。v2.6 调整了能力加载步骤、历史输入和 MCP 授权快照。从 v2.5 或更早版本切换时，先用旧服务把上面三项 V2 检查排空，再停止旧服务并切换。无需重建业务表。不要更改存量工作流的版本号来强制重放。
+本次执行版本为 [`orchmesh-v2.19`](../../apps/server/src/orchmesh/platform/dispatch.py)，继续使用 `orchmesh-tasks-v2` 队列。先用旧服务把上面三项 V2 检查排空，再停旧服务、备份、同步切换前后端。启动入口会执行 `alembic upgrade head`。不要改写存量工作流的版本号来强制重放。
 
-**按需 MCP 连接需要先测试一次。** 升级后若旧记录只有工具名和简介，连接页会提示“测试连接”。由连接所有者点击，成功后新任务才能使用这份工具目录。新建连接、更改配置或远端工具定义变化后也要重新测试。旧任务不会自动换用新修订。全量模式的连接沿用原有流程。管理员已保存的提示词会继续生效，如需启用新版默认文案，请先核对自定义内容。
+- [v2.14 委派迁移](../../apps/server/migrations/platform_versions/t20261222_task_discovery.py)移除子任务工作键索引，保留根请求唯一性。原有发布版本默认关闭共享，需要作者显式开启并发布。
+- [v2.15 人工介入迁移](../../apps/server/migrations/platform_versions/u20261222_human_actions.py)增加单次审批，将旧的已知悉标记迁到独立时间字段，保留真实回执。回退需恢复切换前备份。旧客户端的问答格式已移除，打开中的页面需刷新。
+- [v2.16 操作迁移](../../apps/server/migrations/platform_versions/v20261222_effects.py)将原摘要保留为 `effect_ref`。过去未保存完整参数的文件和命令记录缺少 `request_ref`，只能查重，不能用于精确重放。旧操作不会自动绑定查证工具。回退需恢复备份。
+- [v2.17 发布迁移](../../apps/server/migrations/platform_versions/w20261222_publication.py)将名称和描述统一到草稿，保留旧版本及历史任务。旧试跑只能查看，重新开窗验证。线上对话以最后一次主任务为基准，没有版本证据的旧窗口先提示确认。客户端与 API 应同时切换，旧发布参数、`creator` 和 `draft:` 路径已停用。
+- [v2.18 创建流程迁移](../../apps/server/migrations/platform_versions/x20261222_trial_card.py)只增加可空的 `conversation.trial_card_id`，不追溯关联旧卡。新稿的 `tools` 默认空列表，已有显式配置和发布版本保持原样。v2.19 启动时加载内置 `agent-creator` v11，保留历史绑定，无新增数据库迁移。创建能力引导仅在默认助手有可信创建权限时加入，不覆盖管理员自定义提示词。
+
+**已有 MCP 绑定的旧发布会下架。** 旧版本没有固定获准的连接与工具目录，迁移保留草稿、历史和配置，不替作者确认当前服务。作者需测试连接，核对账号与可调用工具，重新试运行并发布。全量与按需两种模式均须检测成功且目录非空才可绑定。若凭据、地址或工具定义改变，先重新检测，再试跑和发布。默认助手仍支持未检测的个人全量连接。管理员已保存的提示词继续生效，请检查自定义的改稿和发布说明。
+
+## v2.19 创建引导与失败后继续
+
+[真实模型前后对照](live-authoring-20261222.md#v219-复测) · [平台边界](../architecture/agent-platform-v2.md#在默认对话里创建智能体)
+
+发布范围固定为所有平台用户，任务复用是单独的选项。缺少当前候选的成功试跑时，请求发布核对卡会得到试运行卡。任务失败前已保存的草稿可在同对话下一次请求中定位。复验沿用下方服务脚本，另覆盖两种复用设置、无成功试跑、跨会话隔离和已归档草稿。
+
+## v2.18 对话创建智能体验收
+
+[架构和职责](../architecture/agent-platform-v2.md#在默认对话里创建智能体) · [原始调研](../research/agent-authoring-20261221.md) · [服务脚本](../../scripts/acceptance/agent_authoring.py) · [真实模型验收与发布范围误判](live-authoring-20261222.md)
+
+在根目录运行 `uv run --directory apps/server --locked python ../../scripts/acceptance/agent_authoring.py`，也可随 `make test-platform-recovery` 运行。使用临时 PostgreSQL、真实 HTTP 服务和 DBOS。本地脚本模型按预设顺序请求工具，可以验证权限、数据、重放和界面，无法衡量真实模型理解任意表述的准确率。
+
+| 验收项 | 检查方法 |
+| --- | --- |
+| 创建和修改 | 从默认对话发起，自然语言触发按需加载。核对同一 ID 只有指令变化，样例没有写进定义。比较调试页与模型实收的短回执，确认草稿正文和建议样例只在卡片展开 |
+| 私有试跑 | 用四个同号请求提交一次样例。检查新建一个对话和一个根任务。另一账号和过期修订均被拒绝。样例要求擅自改稿，实际调用被拦截。只有作者提交的内容进入这次试跑 |
+| 中断恢复 | 在追问时停止临时 API，强制停止并重启临时 PostgreSQL，恢复卡片与原问题。重复提交返回原任务。回答后可看到原始结果，发送“确认发布”只生成核对卡 |
+| 发布和副作用 | 选择成功样例，核对模型、工具使用和共享范围。失败和结果未知的调用单列。重试样例会开新对话，如有回执未知，先去目标系统核实。作者确认后核对线上版本与原候选一致 |
+
+本轮 Chromium 验收从新建分区报价助手开始。在输入框写好“只把东区报价改成 12 元”，再点「对话修改」，检查目标和原文都保留。用修改过的样例试跑，刷新后回答追问。390 像素宽度下先取消再确认，只有确认发出发布请求。另一轮在试跑中切到分支，确认继承卡片只读。回到原对话停止试跑，再次提交成功。两轮均核对了数据库中的发布版本及所选 `accepted_trial_task_id`。
+
+2026-12-22 本地复验通过 `make check`、`make test`（611 项后端、496 项前端）、`make test-platform-recovery`、`make test-sandbox` 和 `make test-restore`。调整调试投影和失败调用提示后另跑创建、发布两个服务脚本，均通过。上述脚本未迁移业务库或调用付费模型。
+
+同日另用真实模型验证对话创建流程。两次发布都绑定了作者选定的成功试跑，但助手多次把关闭任务复用解释为仅作者能用。**发布后所有平台用户都可使用**，请以确认弹窗为准。模型对换货分单规则也出现了误判，见[试跑对照](live-authoring-20261222.md)。
+
+## v2.17 发布和版本验收
+
+[架构和职责](../architecture/agent-platform-v2.md#智能体怎样从草稿变成线上版本) · [原始调研](../research/agent-publication-20261221.md)
+
+从仓库根目录运行 `make test-platform-recovery`。若只复查发布流程，用 `uv run --directory apps/server --locked python ../../scripts/acceptance/agent_publication.py`。脚本启动临时 PostgreSQL、实际 API、DBOS 和本地模型替身，包含停止和重新启动临时数据库的故障演练。
+
+| 场景 | 验收依据 |
+| --- | --- |
+| 存稿与入队回滚 | [平台测试](../../apps/server/tests/test_platform.py)验证入队失败不留下候选、试跑绑定或 Task。网页与[助手改稿](../../apps/server/tests/test_agent_authoring.py)互相识别过期修订 |
+| 确认发布 | [两账号服务验收](../../scripts/acceptance/agent_publication.py)核对字面量双大括号、手动 Skill、两次示例共用一个版本、四个并发确认只有一条发布依据。不同示例、资料变化或原窗口过期均不能替换确认 |
+| 继续对话 | 发布 V2 时 V1 正在追问。重启应用和数据库后用 V1 回答，重发原请求返回同一任务。旧窗口、历史分支和过期确认被拦截。比较同意沿用资料和另开空白对话的模型输入 |
+| 撤权 | [MCP 服务验收](../../scripts/acceptance/mcp_recovery.py)轮换凭据并重新检测，原版受理失败，重新试跑发布后可用。[跨分支用例](../../apps/server/tests/test_shared_tasks.py)验证 Skill 停用、连接和参数目录变动后不能借旧共享关系领取结果 |
+| 网页操作 | 临时实例使用两次成功示例，手动选择较早的一条，直接查询 PostgreSQL 核对 `accepted_trial_task_id`。在旧对话同意升级，确认同屏依次显示两版的回复 |
+
+### 2026-12-22 本地复验
+
+- `make check`、`make test` 通过，后端 603 项，前端 77 个文件共 482 项。旧试跑窗口的技能菜单调整后，另跑能力、发布和提示词测试 28 项通过。
+- `make test-platform-recovery`、`make test-sandbox`、`make test-restore` 通过。覆盖迁移、DBOS 接管、发布、协作、两种 MCP 加载模式、BoxLite 虚机和离线还原。
+- Chromium 中用两个试跑样例选择较早的一条发布，核对版本表和任务记录一致。另一轮从升级提示新建空白对话，数据库中记忆开关关闭，模型输入中没有旧对话、试跑样例和预置记忆。再次打开失效试跑，技能菜单返回空列表，原答复仍可查看。
+- 使用隔离账号、本地脚本模型和临时数据库。没有调用付费模型，也没有迁移或部署现有服务。
+
+## v2.16 工具执行验收
+
+### 配置 MCP 回执查证
+
+普通 MCP 服务无需改动。以下是 OrchMesh 与接收方的**可选约定**，没有相应能力时保留默认空配置。管理员需确认查询只读、按原账号隔离，且记录与实际业务提交一致。不要依据工具描述或工具自报的幂等性启用。
+
+```dotenv
+ORCHMESH_MCP_RECEIPT_TOOLS={"https://tools.example.org/mcp":{"create_ticket":"lookup_receipt"}}
+```
+
+1. 映射按完整 URL 和远端原始工具名匹配。平台把 `lookup_receipt` 从模型工具中移除，`create_ticket` 仍需正常授权。派发时通过 SDK 的 `metadata` 传递 `_meta["orchmesh.dev/operation"]`。接收方应将这个操作号与原请求、业务结果一起持久保存。
+2. 如果工具报错、丢失响应，或重放遇到只有意图的记录，平台按原连接调用 `lookup_receipt(operation_id=原号)`。每次进入查证路径只读一次，限时 15 秒。中途再次崩溃时可能重新查询。没有定时轮询、自动补发或通过此接口发起新写入的功能。
+3. 查询返回结构化对象，字段为 `state="committed"`、`operation_id`、`tool="create_ticket"`、`request_hash` 和非空值 `result`。平台对照操作号、工具名和完整参数摘要，并重新检查连接授权。匹配后从 `result` 还原原调用，回执标记 `via_lookup=true`。查不到、超时、身份不符或授权失效时转人工核实。
+
+接收方可按以下方式计算 `request_hash`。使用原写工具实际收到的参数对象，保留 JSON 的类型，避免补默认值或改变数字表示。
+
+```python
+import hashlib
+import json
+
+def request_hash(args: dict) -> str:
+    canonical = json.dumps([args], sort_keys=True, ensure_ascii=False,
+                           separators=(",", ":"), allow_nan=False)
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+```
+
+### 故障复验
+
+| 验收入口 | 必须看到的结果 |
+| --- | --- |
+| [站内事务](../../scripts/acceptance/local_effects.py) | 强制在提交回执时失败。偏好、草稿、委派和 DBOS 子工作流一并回滚。解除故障后只运行一个子任务 |
+| [跨输出工具的重复调用](../../scripts/acceptance/delivery_recovery.py) | 同一响应中两次写入复用编号，中间夹着交付工具。整批拒绝，登记和远端请求均为零 |
+| [MCP 查询实验](../../scripts/acceptance/remote_receipts.py) | 接收方已写入、工作进程尚未记回执时强停。恢复后一次写入、一次只读查证。另测查无记录、错号、错工具、参数不符、查证失败及途中撤权 |
+| [普通 MCP](../../scripts/acceptance/mcp_recovery.py) 和 [SDK 输入续交](../../apps/server/tests/test_mcp_continuation.py) | 先提交后报错、超大答复、含空字符的答复、要求续交输入均不能再次写入 |
+| [真实 BoxLite](../../scripts/acceptance/sandbox_recovery.py) | 文件版本不符时拒写。命令先写文件再以 7 退出，核实只有一处修改。超时或进程中断后不自动重发 |
+
+运行时的职责和保证范围见[工具如何避免重复执行](../architecture/agent-platform-v2.md#工具如何避免重复执行)。服务验收使用一次性 PostgreSQL、DBOS、本机 MCP 和脚本模型。接入供应商前应另行验证其查证协议。
+
+**2026-12-22 故障记录**
+
+- `make check` 与 `make test` 通过，后端 591 项，前端 77 个文件共 470 项。区分原操作未知与后续请求未执行后，另复跑 61 项相关测试及 HTTP、SSE 服务验收，均通过。未调用付费模型或外部业务系统。
+- `make test-platform-recovery`、`make test-sandbox`、`make test-restore` 通过。模拟接收方先提交工单，再中断工作进程。恢复后按原号查回凭证，接收方总计收到一次写请求、一次查证请求。查证中途撤权的场景未公开原回执。
+- [单独中断 PostgreSQL](../../scripts/acceptance/database_recovery.py)时，重连后提交的答复本次用时 59.39 秒才完成。若 DBOS 3.9 的监听连接错过即时通知，会在约 60 秒的周期中复查持久消息。它不保证所有恢复都能在 60 秒内结束。答复只结算一次，数据库离线时已收到的模型响应也没有导致第二次请求。
+- 真实 BoxLite 下，命令退出码为 7，退出前的文件变更仍然存在。工作进程在命令中途退出时，原操作进入人工核实，未按新调用编号重复写入。
+
+## v2.15 人工介入验收
+
+**上线前检查 MCP 配置。** 默认执行外部 MCP 工具前需要任务所有者批准。允许访问某个网络来源不会免除审批。仅当指定服务的原始工具在所有账户和参数下都适合免审时才配置 `ORCHMESH_MCP_TRUSTED_TOOLS`。工具描述、自报只读和用户在聊天中说“同意”都无法跳过审批。批准页完整展示模型传入的参数，凭据请保存在连接配置中。
+
+**客户端约定。** 从会话快照和事件的 `pending_actions` 按任务读取卡片，或读取任务详情的 `actions`。提交到 `POST /api/tasks/{task_id}/answers`，携带卡片原有的 `pause_id`、`call_id` 和 `answer`。由服务端恢复任务。遇到 409 后重读当前卡片，422 时核对答复类型和原题。独立的 `notices` 只供查看，不产生按钮。
+
+| 答复用途 | `answer` 示例 |
+| --- | --- |
+| 回答问题 | `{"kind":"question","answers":[{"id":"city","selected":["East"]}]}` |
+| 允许这一次 | `{"kind":"approval","approved":true}` |
+| 拒绝，可说明原因 | `{"kind":"approval","approved":false,"reason":"只准备草稿"}` |
+| 知悉结果未知 | `{"kind":"review","acknowledge":true}` |
+
+[运行规则](../architecture/agent-platform-v2.md#人工介入和恢复)对应下列验证。服务用临时 PostgreSQL、DBOS、本机 MCP 和脚本模型，覆盖重放和真实 HTTP 交互。真实模型如何措辞和选择工具需另测。
+
+| 入口 | 核对内容 |
+| --- | --- |
+| [审批边界](../../apps/server/tests/test_human_actions.py) | 越权、换参数和编号、不可展示参数、核对工具期间过期、派发前停止、重复派发 |
+| [迟到回执](../../apps/server/tests/test_late_receipts.py) | 知悉、停止和过期后回执到达，原有答复及任务结局不变 |
+| [服务验收](../../scripts/acceptance/human_interaction.py) | 混合提问和审批、并发答复、拒绝、撤权、过期、停止、批准后进程和数据库重启、丢失回执后的提醒。已纳入 `make test-platform-recovery` |
+| [迁移](../../scripts/acceptance/migration.py) | 同一任务下已知悉、尚无回执、真实回执三种记录同时存在，升级后各自保持语义 |
+
+**2026-12-22 本机结果**
+
+- `make check`、`make test` 通过。后端 568 项，前端 470 项。另在审批过期检查调整后复跑审批、迟到回执及 MCP 相关测试，29 项通过。
+- `make test-platform-recovery`、`make test-sandbox`、`make test-restore` 通过。最后单独重跑迁移、人工介入及 MCP 恢复脚本。批准后重启只派发一次，等同批回答和核对远端工具期间过期均未派发。停止等待中的工作流时 DBOS 偶尔记录 `DBOSAwaitedWorkflowCancelledError`，任务正常进入取消终态。
+- Chromium 以 390 像素宽度连接临时服务。在同批审批和提问中先拒绝并填写原因，刷新后只剩原题。回答后任务完成，两次提交均返回 200，远端操作数为零。另用模拟 API 检查 320、390、1366 像素宽度下的卡片和提交内容。
+
+## v2.14 多智能体协作验收
+
+[运行规则](../architecture/agent-platform-v2.md#创建等待领取是三种关系)对应下列测试。服务验收使用临时 PostgreSQL、DBOS 和本地脚本模型。它能复现工具顺序和故障窗口，不能衡量真实模型选择复用的准确率。
+
+| 入口 | 核对内容 |
+| --- | --- |
+| [共享授权与重放](../../apps/server/tests/test_shared_tasks.py) | 相同私有任务独立创建，跨根、自己和祖先不可加入。原调用重放保持原候选，排除候选不绕过完全相同的请求。换版本、下架和未知操作分别检查 |
+| [等待组合](../../apps/server/tests/test_wait_graph.py) | 任一完成有出口时允许等待，全部完成产生闭环时拒绝。混合等待、父子收尾和取消确认分别检查 |
+| [协作服务](../../scripts/acceptance/collaboration.py) | 单名额下发现、候选复查、加入、自动等待，两次中断前后保持相同领取结果。双名额下并发同一共享请求，只执行一次。分别停止创建方和复用方 |
+| [交付恢复](../../scripts/acceptance/delivery_recovery.py) | 同批状态等待、按路径领取和过大字段读取，重启后按原调用号分别返回。无效交付不授予文件，也不重发外部操作 |
+| [分支停止界面](../../apps/web/src/features/observation/ConversationDetails.test.tsx) | 预览创建树、仍会执行的工作和可能缺少交付的调用方。提交任务号，失败可重试 |
+
+`make check`、`make test` 和 `make test-platform-recovery` 覆盖上述入口。`make test-sandbox` 和 `make test-restore` 另验 KVM 文件交付与还原。付费真实模型和浏览器操作单列验收。下文的旧版本数据保留原测试条件。
+
+### 2026-12-22 本地复验
+
+- **代码与接口**　`make check` 通过。后端全量运行通过 558 项，随后补充了相同共享任务失败后的重做限制，以及[跨任务回读时重新核对授权](../../apps/server/tests/test_evidence.py)两项测试，均通过定向复验。最终收集到 560 项。前端生产构建以及 77 个测试文件的 460 项用例通过。
+- **服务与沙盒**　`make test-platform-recovery`、`make test-sandbox` 和 `make test-restore` 通过。补充的过大字段场景单独重跑交付恢复脚本，通过了同批等待和领取、重启后按原调用号请求缩小读取范围、外部调用只派发一次的检查。
+- **浏览器**　使用本机 Chromium、临时管理员与独立数据库。两条分支共享同一项等待用户回答的工作。在创建方打开停止预览，列出该分支和共享子任务。退出预览，改为停止复用方。页面与服务查询均显示只有复用方已停止，根任务、创建方和共享子任务继续等待。另核对编辑页的共享说明，以及任务详情和时间线的等待标签。
+- **未覆盖**　本轮未调用付费模型。脚本模型按指定流程发起工具请求，无法判断真实模型会不会误选候选、漏掉可复用任务或在共享说明中写入敏感内容。
+
+## 工具执行与故障恢复验收
+
+v2.13 落实[工具副作用调研](../research/tool-effects-20261221.md)的通用防重部分，沿用现有操作表、核实待办与 DBOS 通知。普通 MCP 暂无可信的只读分类，派发后报错的查询也可能要求核实。知悉只允许任务继续，不能授权重发。请先在接收方核对实际记录。此版本没有接收方专用查单接口。
+
+- [MCP 服务验收](../../scripts/acceptance/mcp_recovery.py)使用脚本模型、真实本地 MCP、临时 PostgreSQL 和 DBOS。服务先写入再报错，模型换调用号再次请求，修复前实际写入两次。修复后用户知悉、换号、同一对话发起新任务，合计只写入一次。超大回执测试也只派发一次，未保存超限正文。
+- [协作图验收](../../apps/server/tests/test_mcp_observation.py)分别检查跨步骤复用模型调用号时的进行中、完成、失败和结果未知。投影为每次出现分配独立显示编号，保留原始会话和待办号。
+- [协作边界](../../apps/server/tests/test_async_collaboration.py)覆盖同连接改名、不同连接与不同参数。[偏好写入](../../apps/server/tests/test_preferences.py)检查未决期间不写入新偏好，仍可取回旧回执。
+
+## 上下文与长期记忆验收
+
+### v2.11 结构化交付的业务约束
+
+[规则与采购单示例](../architecture/agent-platform-v2.md#结构化数据怎样进入计算) · [真实模型对照与复现步骤](live-calculation-20261222.md)
+
+- [声明测试](../../apps/server/tests/test_result_schema.py)检查字段、严格类型、数值上下限、十进制步长、重复行键、复用冲突和摘要。只允许结构化委派填写 `result_schema`。缺失或规则非法时，先纠正委派参数，尚未产生子任务。
+- [结算测试](../../apps/server/tests/test_schema_settlement.py)覆盖 MCP、授权输入、`present`、迟到回执和延迟结算。收到失败状态须停止使用这份数据。核对错误路径、父任务声明和授权来源，不能靠放宽规则或补写缺省值继续计算。
+- `make test-platform-recovery` 的[强停恢复](../../scripts/acceptance/delivery_recovery.py)核对冻结声明、原始回执、文件和规则摘要。第二份单据只在第 100 条出现类型错误，父助手只读第 48 条也不能拿到文件。该验收使用确定性模型替身。真实模型脚本另需本地 KVM、镜像、可用模型配置和付费授权。
+
+### v2.10 委派时指定交付类型
+
+[执行设计](../architecture/agent-platform-v2.md#子任务如何直接交付原件) · [真实模型对照](live-contracts-20261222.md)
+
+- `make test-platform-recovery` 包含[强停恢复](../../scripts/acceptance/delivery_recovery.py)。结构化回执已经入库，子助手尚未完成时强停服务。重启后故意让模型先发错误文字，确认同一引用可继续交付，只有一次外部派发。
+- `make test-sandbox` 包含[文件交付](../../scripts/acceptance/sandbox_delivery.py)。子任务通过 `present` 提交后选择原件，父任务领取前无权查看，领取后在自己的 VM 中只读使用。
+- [交付约束测试](../../apps/server/tests/test_delivery_contract.py)覆盖无来源能力、暂停后的迟到回执、延迟结算、结构化格式、字段精度和只发布选中的原件。模型拒绝交付或结果不符合要求时，先检查子任务状态和错误，不能将失败当作空的成功报告。
+
+### v2.9 子任务直接交付
+
+[原件交付设计](../architecture/agent-platform-v2.md#子任务如何直接交付原件) · [真实模型复测](live-delivery-20261222.md)
+
+- [接管验收](../../scripts/acceptance/delivery_recovery.py)在子任务已经获得结构化回执、尚未选择交付时强停服务。恢复后选择原引用，父任务按 JSON 路径领取，下载文件比对 SHA-256 与原始数据。该项已加入 `make test-platform-recovery`。
+- [交付与领取测试](../../apps/server/tests/test_child_delivery.py)和[文件校验](../../apps/server/tests/test_delivery_files.py)覆盖事务回滚、伪造引用、授权变更、取消、二进制、路径、摘要、行号和 JSON 类型。使用 `get_task_result` 无需启动新虚拟机。
+- 短台账两组最终对照中，父助手的领取次数从 5 降至 2。首次试验及没有原件的纯文本对照另列，不能将特定场景的 token 降幅外推到所有委派。
+
+### v2.8 跨任务原件和主动召回
+
+[真实模型复测](live-recall-20261222.md)使用重构前 v2.7 工作区和 v2.8，重新跑了两组 22 轮长对话。能核对来源的命中从 11/20 升至 20/20。其中五类跨轮追问从 1/10 升至 10/10。两组主流程总 token 增加 8.0%。跨轮追问本身减少 1.5%。用量包含父子任务，按供应商返回的 usage 计算。
+
+- [窗口验收](../../scripts/acceptance/context_window.py)省略 12 条历史后，在第一次请求中自动找回早期要求，再用显式检索核实。另一对话的同名资料没有混入。偏好和历史依据使用独立的数据标记。等待重启和同轮关闭偏好后都不再附加。
+- [来源与撤权](../../apps/server/tests/test_evidence.py)验证授权过期、错误分支、未领取结果、工具修订、输入和技能版本。后台只查业务记录与 Harness 分支，查询不连接第三方工具。
+- [MCP 故障恢复](../../scripts/acceptance/mcp_recovery.py)用 14.8 万字符的本地回执测试中间位置取证、换任务自动定位及显式翻页，核对原操作次数。普通问候不需要旧回执。
+- [52 轮短对话](../../scripts/acceptance/history_cost.py)中，104 条原始消息仍完整。DBOS 的 `read_turn` 序列化输出合计 315,284 字符，最大 8,680。单任务 `DBOS.getResult` 合计 172,636 字符，最大 3,324。祖先 ID 增加了输入快照体积。数据读取和模型 token 需分别评估。
+
+### 历史基线 v2.6 到 v2.7
+
+[第一次真实模型对照](live-context-20261222.md)中，v2.7 总 token 减少 31.4%，关键问题命中从 20/20 降到 11/20。下方记录该次改造当时的确定性测试，运行当前代码会得到当前版本的结果。
+
+2026-12-22 · [独立双轴审查](runtime-review-20261222.md) · [设计与边界](../architecture/agent-platform-v2.md#每次实际发给模型什么)
+
+对照使用提交 `e39b621` 和当时的 v2.7 工作区，锁定 Pydantic AI 2.83.0、Harness 0.83.0、DBOS 3.9.0。两次均启动独立 PostgreSQL、应用进程、DBOS 与 Harness，使用本地 OpenAI Chat Completions 协议的确定性模型替身。没有向外部模型发请求。以下命令在仓库根目录执行，导出目录只需包含被测版本的运行文件。
+
+```sh
+base=$(mktemp -d)
+git archive e39b621 apps/server scripts/acceptance tools/skill-import deploy | tar -x -C "$base"
+uv run --directory apps/server --locked python ../../scripts/acceptance/context_window.py --baseline "$base"
+```
+
+| 相同场景 | v2.6 | v2.7 |
+| --- | --- | --- |
+| 5 个连续任务各读取 200 行 Skill，再发送收尾问题 | 11 次请求，合计 337,458 字节 | 11 次请求，合计 81,504 字节，减少 75.8% |
+| 长工具回执 | 每份发送 13,451 字符，收尾时仍有 2 份旧读取 | 每份只发送约 1,356 字符的预览与引用，原件仍有 13,451 字符，跨任务重复发送 0 份 |
+| 旧报价约束 | 裁去 10 条历史，无回查工具 | 裁去 12 条历史后，查回本分支的 731 元，没有混入别的对话中同关键词的 992 元 |
+| 用户偏好 | 进入系统提示。开关测试后原始会话中有 3 条带测试标记的记录 | 只在用户资料区出现。Harness 存档中测试标记为 0 条 |
+| 等待重启、同轮调用工具间关闭开关 | 等待后生效。同轮仍带偏好 | 两种情况下下一次请求均未再附带偏好 |
+
+**本地验证**　`make check`、`make test`、`make test-platform-recovery` 通过，包含生产构建、API 漂移、391 项后端测试、77 个前端测试文件的 452 项测试。6 个改动的验收脚本也单独通过 Pyright。`make test-sandbox test-restore` 使用本机 KVM、BoxLite 和临时镜像，验证工作区接管、命令超时、取消、交付与离线还原。上游遥测接口仍有弃用警告，构建仍提示部分分包超过 500 kB。页面使用 Vitest 和 jsdom 验证，未执行真实浏览器验收。
+
+按每次 HTTP 的 `messages` 和 `tools` 紧凑 JSON 统计字节。实际节省随任务和工具变化。历史检索样例多用一次请求。测试脚本指定了工具调用，不代表真实模型会主动找回证据，也没有测量供应商计费或语义准确率。
+
+- PostgreSQL 断线与应用进程接管后继续原有问题，数据库离线期间已收到的模型回答没有重复请求。额外用 FunctionModel 验证大回执与待答调用同批出现，保存会话再重建 Agent 后仍能读取原文中间证据，原工具仅执行一次。
+- [上下文脚本](../../scripts/acceptance/context_window.py)与[并发写入脚本](../../scripts/acceptance/preference_writes.py)已加入 `make test-platform-recovery`。4 个独立任务写相同偏好，数据库只留 1 条用户条目和 4 份操作回执。并发手动创建和首次切换开关各测了 8 次。
+- [协作验收](../../scripts/acceptance/collaboration.py)在等待和收到长结果预览时分别中断进程，接管后取回中间证据，领取只登记一次。完整报告仍在子任务。另测未获委派的任务无法翻页和文件独立分页。
+- [MCP 验收](../../scripts/acceptance/mcp_recovery.py)使用真实本地 MCP 服务，14.8 万字符的回执从中部取证只派发一次，后续任务不再收到原件或读回工具。另测真实外部操作结果丢失、人工确认和禁止重复执行。
+- `make benchmark-history` 使用 52 个连续短任务、104 条消息，最后一次模型输入保留全部问题。`read_turn` 的序列化输出合计 246,404 字符，最大 6,044。`DBOS.getResult` 合计 172,208，最大 3,320。标识和压缩率会影响每次结果。该测试不代表原始数据库或完整分支读取成本恒定。
+- **运行限制**　只约束模型请求副本和继承快照。Harness 按原始分支保存和加载历史。大量大回执仍占数据库和读取内存。原文超过工具自身上限时不能靠分页恢复。发布前仍需在实际部署环境验证真实模型选择工具的效果。
 
 ## 默认助手按需加载验收
 
@@ -189,7 +414,7 @@ uv run --directory apps/server --locked python ../../scripts/acceptance/capabili
 
 ### 本机 KVM 与还原
 
-- `make test-sandbox` 运行[真实虚拟机与进程接管](../../scripts/acceptance/sandbox_recovery.py)及[跨任务交付](../../scripts/acceptance/sandbox_delivery.py)。纯查阅 Skill 不开机。六个工具复用同一个非 root、默认离线环境，输入与技能只读。验证文本和二进制下载、分支隔离、等待释放 VM、回答后恢复文件、技能脚本修正。Worker 被杀后接回同一台可确认身份的 VM，文件只追加一次。命令中断且结果未知时进入核实。超时从 1 秒改为 8 秒后，原命令没有重发，也没有多开 VM。停止须确认退出。子任务只交付领取的文件，临时目录不可见。单名额下取消排队者后其他会话仍能使用该名额。
+- `make test-sandbox` 运行[真实虚拟机与进程接管](../../scripts/acceptance/sandbox_recovery.py)及[跨任务交付](../../scripts/acceptance/sandbox_delivery.py)。纯查阅 Skill 不开机。六个工具复用同一个非 root、默认离线环境，输入与技能只读。验证文本和二进制下载、分支隔离、等待释放 VM、回答后恢复文件、技能脚本修正。Worker 被杀后接回同一台可确认身份的 VM，文件只追加一次。命令中断且结果未知时进入核实。超时从 1 秒改为 8 秒后，原命令没有重发，也没有多开 VM。停止须确认退出。子任务只交付领取的文件，临时目录不可见。单名额下取消排队者后其他会话仍能使用该名额。旧虚拟机退出后，新 Task 可根据授权找回上一次的命令输出，回读不新建虚拟机。
 - `make test-restore` 完成[离线还原](../../scripts/acceptance/restore.py)。排空后导出临时数据库和工作文件，在空库还原，不复制运行中的 VM。验证原账号、加密的 MCP 配置、历史、授权下载、相同请求去重，随后在新 VM 中接着使用原工作区。
 - `make test-sandbox-network` 需要外网。[两台虚拟机](../../scripts/acceptance/sandbox_network.py)分别只放行 PyPI 或 npm 的站点。两次允许的 HTTPS 请求都得到 200，另一个站点均被拦截。这项测试只覆盖指定目标。
 - 在干净的源码导出目录用独立 Compose 项目运行 `make setup`、`make run`，登录临时管理员账号、打开构建后的首页，在真实 VM 中运行 Python。桌面浏览器另用可控模型和真实服务检查刷新后恢复子任务提问、回答、下载字节、下一条消息读文件、停止和问题关闭。1280×720 和 390×844 视口均检查过，窄屏无横向溢出。

@@ -4,18 +4,28 @@ import uuid
 from dataclasses import dataclass
 
 from fastapi import HTTPException
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..storage import Artifact, Delegation, Task, TaskInput, User, now_utc
+from ..storage import Artifact, Delegation, Task, User, now_utc
 from .admission import (
-    Submission,
-    check_identity,
+    DelegatedSubmission,
+    ShareTitle,
     create_task,
-    file_grants,
+    delegable_files,
     owned_conversation,
 )
-from .operations import unconfirmed_tasks
+from .artifacts import current_shares
+from .delivery import Delivery, original, requirement
+from .operations import (
+    OperationConflict,
+    apply_local,
+    identity,
+    outstanding,
+    pending_result,
+    unconfirmed_tasks,
+)
+from .result_pages import result_page
 from .views import file_summary
 
 
@@ -109,6 +119,14 @@ def same_tree(task: Task):
     )
 
 
+def ancestors(actor: Task, tree: dict[str, Task]) -> set[str]:
+    ids: set[str] = set()
+    while actor.parent_id and actor.parent_id not in ids:
+        ids.add(actor.parent_id)
+        actor = tree[actor.parent_id]
+    return ids
+
+
 async def claim(session: AsyncSession, tid: str) -> Claim:
     task = await locked_task(session, tid)
     if task.status != "accepted":
@@ -119,16 +137,242 @@ async def claim(session: AsyncSession, tid: str) -> Claim:
 
 
 def status(task: Task) -> dict:
-    return {
-        "id": task.id,
+    data = {
         "task_id": task.id,
         "parent_id": task.parent_id,
         "agent_id": task.agent_id,
         "version_id": task.version_id,
         "name": task.inputs.execution_spec["agent_name"],
         "status": task.status,
-        "work_key": task.request_key if task.parent_id else None,
+        "delivery": requirement(task),
     }
+    if data["delivery"] == "structured" and task.outcome in (
+        "failed",
+        "expired",
+        "cancelled",
+    ):
+        data["unavailable"] = (
+            "本次结构化交付已终止，没有可领取的数据或文件。"
+            "停止依赖这份数据的计算，不要搜索工作区或补造数据。"
+            "按用户指定的失败方式答复。"
+        )
+    return data
+
+
+async def _tree(session: AsyncSession, actor: Task) -> dict[str, Task]:
+    rows = await session.scalars(same_tree(actor).order_by(Task.created_at, Task.id))
+    return {task.id: task for task in rows}
+
+
+async def _shared(
+    session: AsyncSession, actor: Task, targets: list[Task]
+) -> dict[str, str]:
+    """Only expose opted-in titles for current versions with identical input grants."""
+    offered = {t.id: t for t in targets if t.inputs.request_body.get("share_as")}
+    if not offered:
+        return {}
+    valid = await current_shares(session, offered.keys())
+    tasks = [offered[tid] for tid in valid]
+    available = await delegable_files(
+        session,
+        actor,
+        {key for t in tasks for key in t.inputs.request_body["input_ids"]},
+    )
+    return {
+        t.id: t.inputs.request_body["share_as"]
+        for t in tasks
+        if [available.get(key) for key in t.inputs.request_body["input_ids"]]
+        == t.inputs.execution_spec["grants"]
+    }
+
+
+def _joinable(task: Task) -> bool:
+    return not task.stop_requested_at and task.outcome in (None, "succeeded")
+
+
+async def _offers(
+    session: AsyncSession, actor: Task, tree: dict[str, Task]
+) -> dict[str, str]:
+    excluded = ancestors(actor, tree) | {actor.id}
+    return await _shared(
+        session, actor, [t for t in tree.values() if t.id not in excluded]
+    )
+
+
+async def task_statuses(service, token: Claim) -> list[dict]:
+    async with service.db.sessions.begin() as session:
+        actor = await authorized(session, token, collaboration=True)
+        tree = await _tree(session, actor)
+        offers = await _offers(session, actor, tree)
+        shared = {tid: title for tid, title in offers.items() if _joinable(tree[tid])}
+        rows = await session.scalars(
+            select(Delegation).where(Delegation.caller_id == actor.id)
+        )
+        assigned = {row.target_id: row for row in rows}
+        return [
+            {
+                **status(t),
+                "is_self": t.id == actor.id,
+                "created_by_me": t.parent_id == actor.id,
+                "assigned": t.id in assigned,
+                "collected": t.id in assigned
+                and assigned[t.id].collected_at is not None,
+                "can_reuse": t.id in shared and t.id not in assigned,
+                **({"share_as": shared[t.id]} if t.id in shared else {}),
+            }
+            for t in tree.values()
+        ]
+
+
+def _match(tree, shared, request, retry_of, reviewed):
+    """Only identical assignments auto-join. Titles are public hints, never keys."""
+    candidates = []
+    for tid, title in shared.items():
+        t = tree[tid]
+        body = t.inputs.request_body
+        if (
+            t.agent_id != request.agent_id
+            or (request.version_id and request.version_id != t.version_id)
+            or t.inputs.retry_of != retry_of
+            or body["input_ids"] != request.input_ids
+            or requirement(t) != request.delivery
+            or identity(body.get("result_schema")) != identity(request.result_schema)
+        ):
+            continue
+        if t.prompt == request.prompt:
+            if not _joinable(t):
+                raise HTTPException(
+                    409,
+                    "相同共享任务已停止或未成功。请由创建方核实后用 retry_of 重做。",
+                )
+            return tid, []
+        if _joinable(t) and tid not in reviewed:
+            candidates.append({"task_id": tid, "share_as": title, "status": t.status})
+    return None, candidates
+
+
+async def _create(session, service, conv, actor, tree, request, retry_of):
+    root = tree[actor.root_id]
+    if len(tree) >= root.inputs.execution_spec["max_tasks_per_root"]:
+        raise HTTPException(
+            409, "已达到本次协作的任务数上限。请复用已有任务或直接完成。"
+        )
+    for tid in await session.scalars(unconfirmed_tasks(actor)):
+        previous = tree[tid]
+        if tid == retry_of or (
+            previous.agent_id == request.agent_id
+            and previous.prompt.strip() == request.prompt.strip()
+            and previous.inputs.request_body.get("input_ids", []) == request.input_ids
+        ):
+            raise HTTPException(409, "上次委派有操作未能核实，不能自动重做。")
+    return await create_task(
+        session,
+        service.settings,
+        service,
+        conv,
+        request,
+        parent=actor,
+        retry_of=retry_of,
+    )
+
+
+async def _assign(
+    service,
+    token: Claim,
+    call_id: str,
+    *,
+    target_id: str | None = None,
+    request: DelegatedSubmission | None = None,
+    retry_of: str | None = None,
+    reviewed: list[str] | None = None,
+) -> dict:
+    name = "start_agent_task" if request else "reuse_agent_task"
+    args = (
+        {
+            **request.model_dump(mode="json"),
+            "retry_of": retry_of,
+            "reviewed_task_ids": reviewed,
+        }
+        if request
+        else {"task_id": target_id}
+    )
+
+    async def assign(session: AsyncSession, actor: Task, data: dict) -> dict:
+        selected = data.get("task_id")
+        tree = await _tree(session, actor)
+        root = tree[actor.root_id]
+        if root.outcome or root.stop_requested_at:
+            raise NoLongerActive
+        if retry_of is not None:
+            prior = tree.get(retry_of)
+            if (
+                not prior
+                or prior.parent_id != actor.id
+                or prior.outcome not in ("failed", "expired", "cancelled")
+            ):
+                raise HTTPException(409, "只能重做自己委派且未成功的已结束工作")
+        if request is None:
+            if (
+                selected is None
+                or selected not in await _offers(session, actor, tree)
+                or not _joinable(tree[selected])
+            ):
+                raise HTTPException(404, "Shared task unavailable")
+        elif request.share_as:
+            shared = await _offers(session, actor, tree)
+            selected, candidates = _match(
+                tree, shared, request, retry_of, reviewed or []
+            )
+            if candidates:
+                return {
+                    "candidates": candidates,
+                    "message": (
+                        "尚未创建任务。合适时调用 reuse_agent_task，"
+                        "否则将排除的编号放入 reviewed_task_ids 后再次委派。"
+                    ),
+                }
+
+        if selected:
+            target = tree[selected]
+        else:
+            target = await _create(
+                session, service, conv, actor, tree, request, retry_of
+            )
+        if not selected or not await session.scalar(
+            select(Delegation).where(
+                Delegation.caller_id == actor.id, Delegation.target_id == target.id
+            )
+        ):
+            session.add(
+                Delegation(
+                    caller_id=actor.id,
+                    turn_id=token.turn_id,
+                    call_id=call_id,
+                    target_id=target.id,
+                    reused=selected is not None,
+                )
+            )
+        return {
+            "task_id": target.id,
+            "parent_id": target.parent_id,
+            "version_id": target.version_id,
+            "reused": selected is not None,
+            "delivery": requirement(target),
+        }
+
+    # Conversation, root and caller stay locked through enqueue and receipt.
+    # A candidates-only response must replay even when the offers change.
+    async with service.db.sessions.begin() as session:
+        conv = await owned_conversation(session, token.owner, token.conversation_id)
+        actor = await authorized(session, token, collaboration=True)
+        try:
+            return await apply_local(session, actor, call_id, name, args, assign)
+        except OperationConflict:
+            raise HTTPException(409, "原调用已用于另一项工作") from None
+
+
+async def reuse(service, token: Claim, call_id: str, task_id: str) -> dict:
+    return await _assign(service, token, call_id, target_id=task_id)
 
 
 async def delegate(
@@ -137,153 +381,154 @@ async def delegate(
     call_id: str,
     agent_id: str,
     task: str,
-    work_key: str,
     *,
+    delivery: Delivery,
+    result_schema: dict | None = None,
     input_ids: list[str] | None = None,
     version_id: str | None = None,
     retry_of: str | None = None,
+    share_as: ShareTitle | None = None,
+    reviewed_task_ids: list[str] | None = None,
 ) -> dict:
-    """The first creator owns cancellation. Other callers get a reference only."""
-    if not (1 <= len(work_key.strip()) <= 70) or not task.strip() or len(task) > 32000:
-        raise HTTPException(422, "任务内容或工作键无效")
-    if not agent_id or agent_id.startswith("draft:"):
+    if not task.strip() or len(task) > 32000:
+        raise HTTPException(422, "任务内容无效")
+    if not agent_id:
         raise HTTPException(422, "只能委派给已发布的智能体")
-    request = Submission(
+    request = DelegatedSubmission(
+        delivery=delivery,
+        result_schema=result_schema,
         agent_id=agent_id,
         prompt=task,
         input_ids=sorted(set(input_ids or [])),
         version_id=version_id,
+        share_as=share_as,
     )
+    return await _assign(
+        service,
+        token,
+        call_id,
+        request=request,
+        retry_of=retry_of,
+        reviewed=sorted(set(reviewed_task_ids or [])),
+    )
+
+
+async def task_result(service, token: Claim, task_id: str, **selectors) -> dict:
     async with service.db.sessions.begin() as session:
-        conv = await owned_conversation(session, token.owner, token.conversation_id)
-        parent = await authorized(session, token, collaboration=True)
-        root = await session.get(Task, token.root_id)
-        if not root or root.outcome or root.stop_requested_at:
-            raise NoLongerActive
-        prior = await session.get(Delegation, (parent.id, token.turn_id, call_id))
-        target = await session.scalar(
-            same_tree(parent).where(
-                Task.parent_id.is_not(None), Task.request_key == work_key
-            )
+        actor = await authorized(session, token, collaboration=True)
+        return await collect_result(session, service, actor, task_id, **selectors)
+
+
+async def collect_result(
+    session: AsyncSession,
+    service,
+    actor: Task,
+    task_id: str,
+    *,
+    line: int | None = None,
+    query: str | None = None,
+    json_path: list[str | int] | None = None,
+    offset: int | None = None,
+    limit: int | None = None,
+    file_offset: int = 0,
+    file_limit: int = 5,
+) -> dict:
+    task = await session.scalar(same_tree(actor).where(Task.id == task_id))
+    assignment = await session.scalar(
+        select(Delegation)
+        .where(Delegation.caller_id == actor.id, Delegation.target_id == task_id)
+        .order_by(
+            Delegation.collected_at.is_(None),
+            Delegation.turn_id,
+            Delegation.call_id,
         )
-        reused = target is not None
-        if prior and (not target or prior.target_id != target.id):
-            raise HTTPException(409, "原调用已用于另一项工作")
-        if target:
-            if target.id == parent.id or target.inputs.retry_of != retry_of:
-                raise HTTPException(409, "不能将当前任务或不同重做请求作为委派目标")
-            check_identity(target, conv.id, request)
-            if not prior:
-                # A guessed work key cannot substitute for the caller's own grants.
-                await file_grants(session, conv, parent, request.input_ids)
-        else:
-            # locked_task already holds the root lock. Parallel delegates
-            # cannot both admit the last slot. References consume no slots.
-            total = await session.scalar(
-                same_tree(parent).with_only_columns(func.count(Task.id))
-            )
+        .limit(1)
+    )
+    if not task or not assignment:
+        raise HTTPException(404, "Task not found")
+    borrowed = task.parent_id != actor.id
+    if borrowed and task.id not in await _shared(session, actor, [task]):
+        raise HTTPException(404, "Task not found")
+    # First collection grants access to the attached files. Already granted
+    # reads and progress checks stay available during an unresolved write.
+    if (
+        task.outcome == "succeeded"
+        and assignment.collected_at is None
+        and await outstanding(session, actor.id)
+    ):
+        return pending_result()
+    data = status(task)
+    if task.outcome:
+        resolution = task.resolution or {}
+        text = resolution.get("summary") if task.outcome == "succeeded" else None
+        source = resolution.get("delivery") if task.outcome == "succeeded" else None
+        if task.outcome == "succeeded" and data["delivery"] == "structured":
+            schema = task.inputs.request_body.get("result_schema")
             if (
-                total is None
-                or total >= root.inputs.execution_spec["max_tasks_per_root"]
+                not schema
+                or not source
+                or source.get("format") != "json"
+                or source.get("schema_digest") != identity(schema)
             ):
-                raise HTTPException(
-                    409, "已达到本次协作的任务数上限。请复用已有任务或直接完成。"
+                raise HTTPException(404, "Verified delivery unavailable")
+        if source:
+            try:
+                text = await original(
+                    session,
+                    service.settings.data_dir.resolve(),
+                    actor.owner_id,
+                    task.id,
+                    actor.conversation_id,
+                    source,
                 )
-            if retry_of:
-                original = await session.scalar(
-                    same_tree(parent).where(
-                        Task.id == retry_of, Task.parent_id == parent.id
-                    )
-                )
-                if not original or original.outcome not in (
-                    "failed",
-                    "expired",
-                    "cancelled",
-                ):
-                    raise HTTPException(409, "只能重做自己委派且未成功的已结束工作")
-            unresolved = await session.execute(
-                select(TaskInput.task_id, TaskInput.request_body).where(
-                    TaskInput.task_id.in_(unconfirmed_tasks(parent))
-                )
+            except ValueError:
+                raise HTTPException(404, "Original unavailable") from None
+            data["original"] = source
+        data.update(
+            result_page(
+                text,
+                offset,
+                limit,
+                line=line,
+                query=query,
+                json_path=json_path,
+                prompt=actor.prompt,
+                source=source,
             )
-            for tid, previous in unresolved:
-                if tid == retry_of or (
-                    previous.get("agent_id") == request.agent_id
-                    and previous["prompt"].strip() == request.prompt.strip()
-                    and previous.get("input_ids", []) == request.input_ids
-                ):
-                    raise HTTPException(409, "上次委派有操作未能核实，不能自动重做。")
-            target = await create_task(
-                session,
-                service.settings,
-                service,
-                conv,
-                request,
-                work_key,
-                parent=parent,
-                retry_of=retry_of,
-            )
-        if not prior:
-            prior = Delegation(
-                caller_id=parent.id,
-                turn_id=token.turn_id,
-                call_id=call_id,
-                target_id=target.id,
-                reused=reused,
-            )
-            session.add(prior)
-        return {
-            "task_id": target.id,
-            "version_id": target.version_id,
-            "reused": prior.reused,
-        }
-
-
-async def task_statuses(service, token: Claim) -> list[dict]:
-    async with service.db.sessions.begin() as session:
-        actor = await authorized(session, token, collaboration=True)
-        rows = await session.scalars(
-            same_tree(actor).order_by(Task.created_at, Task.id)
         )
-        return [status(t) for t in rows]
-
-
-async def task_result(service, token: Claim, task_id: str) -> dict:
-    async with service.db.sessions.begin() as session:
-        actor = await authorized(session, token, collaboration=True)
-        task = await session.scalar(same_tree(actor).where(Task.id == task_id))
-        assignment = await session.scalar(
-            select(Delegation)
-            .where(Delegation.caller_id == actor.id, Delegation.target_id == task_id)
-            .order_by(
-                Delegation.collected_at.is_(None),
-                Delegation.turn_id,
-                Delegation.call_id,
+        if source and (data.get("found") or data.get("preview")):
+            data["verified"] = (
+                "已核验原件及委派时声明的字段和规则。"
+                if data["delivery"] == "structured"
+                else "已按摘要校验交付原件，result 直接取自原件。"
             )
-            .limit(1)
+        data["error"] = None if borrowed else task.error
+        if await session.scalar(unconfirmed_tasks(actor).where(Task.id == task.id)):
+            data["unconfirmed_operations"] = True
+            data["warning"] = "存在结果未知的外部操作。请先核实，不能自动重做。"
+        data["artifacts"] = []
+    if task.outcome == "succeeded":
+        if not assignment.collected_at:
+            assignment.collected_at = now_utc()
+        files = await session.scalars(
+            select(Artifact)
+            .where(
+                Artifact.task_id == task.id,
+                Artifact.owner_id == actor.owner_id,
+                Artifact.conversation_id == actor.conversation_id,
+            )
+            .order_by(Artifact.id)
+            .offset(file_offset)
+            .limit(file_limit + 1)
         )
-        if not task or not assignment:
-            raise HTTPException(404, "Task not found")
-        data = status(task)
-        if task.outcome:
-            data["result"] = (task.resolution or {}).get("summary")
-            data["error"] = task.error
-            data["artifacts"] = []
-        if task.outcome == "succeeded":
-            if not assignment.collected_at:
-                assignment.collected_at = now_utc()
-            files = await session.scalars(
-                select(Artifact)
-                .where(
-                    Artifact.task_id == task.id,
-                    Artifact.owner_id == actor.owner_id,
-                    Artifact.conversation_id == actor.conversation_id,
-                )
-                .order_by(Artifact.id)
+        rows = files.all()
+        if file_offset or len(rows) > file_limit:
+            data["next_file_offset"] = (
+                file_offset + file_limit if len(rows) > file_limit else None
             )
-            for row in files:
-                info = file_summary(row)
-                if "execution" in actor.definition.get("tools", []):
-                    info["input_path"] = f"/inputs/{row.id}/{row.name}"
-                data["artifacts"].append(info)
-        return data
+        for row in rows[:file_limit]:
+            info = file_summary(row)
+            if "execution" in actor.definition.get("tools", []):
+                info["input_path"] = f"/inputs/{row.id}/{row.name}"
+            data["artifacts"].append(info)
+    return data

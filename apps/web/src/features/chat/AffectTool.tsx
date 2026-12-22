@@ -5,7 +5,7 @@ import type {
   ToolCallMessagePartComponent,
   ToolCallMessagePartProps,
 } from "@assistant-ui/react";
-import { useAui } from "@assistant-ui/react";
+import { useAui, useAuiState } from "@assistant-ui/react";
 import { useLayoutEffect, useState } from "react";
 import { CopyIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -17,19 +17,31 @@ import {
 } from "@/components/assistant-ui/elements/tool-fallback.aui";
 import { toolLabel } from "@/lib/toolLabels";
 import { ChatQuestionTool } from "./ChatQuestions";
+import { toolResult } from "./toolResult";
 
 // The details panel keeps its existing cards; chat uses the native Elements renderer.
 export const AffectTool: ToolCallMessagePartComponent = (props) => (
   <ToolRenderer {...props} />
 );
-export const ChatTool: ToolCallMessagePartComponent = (props) => (
-  <ToolRenderer {...props} Fallback={NativeTool} />
-);
+export const ChatTool: ToolCallMessagePartComponent = (props) => {
+  // A fork retains the original receipt, but not its Task provenance.
+  const taskId = useAuiState(
+    (state) => state.optional.message?.metadata.custom.orchmeshTaskId,
+  );
+  return (
+    <ToolRenderer
+      {...props}
+      Fallback={NativeTool}
+      inherited={typeof taskId !== "string" || !taskId}
+    />
+  );
+};
 
 // Register result cards as standalone UIs in the native grouping system.
 // Tool definitions and execution remain owned by the server.
 const standaloneTools = [
   "ask_user_question",
+  "list_agent_drafts",
   "save_agent_draft",
   "save_skill_draft",
   "present",
@@ -47,10 +59,31 @@ export function ChatToolUIs() {
 }
 
 function ToolRenderer(
-  props: ToolCallMessagePartProps & { Fallback?: ToolCallMessagePartComponent },
+  props: ToolCallMessagePartProps & {
+    Fallback?: ToolCallMessagePartComponent;
+    inherited?: boolean;
+  },
 ) {
   const { Fallback } = props;
   const { toolName, argsText, result, status, isError } = props;
+  // Pi keeps the error flag and content, but drops the server's isUnknown field.
+  if (isError) {
+    const receipt = toolResult(result);
+    if (receipt.kind === "orchmesh.unknown.v1" && receipt.unknown === true)
+      return (
+        <details className="min-w-0 text-sm">
+          <summary className="cursor-pointer text-muted-foreground">
+            {toolLabel(toolName)} · 当时结果未知
+          </summary>
+          <ToolFallback.Result result={result} />
+        </details>
+      );
+  }
+  const draft =
+    (toolName === "save_agent_draft" || toolName === "list_agent_drafts") &&
+    !isError &&
+    status.type === "complete" &&
+    savedAgent(result);
   // Preserve the original renderer for interruption/approval states that the
   // three-state AffectUI card cannot represent faithfully.
   return (
@@ -63,11 +96,12 @@ function ToolRenderer(
           status.type === "complete" &&
           savedSkill(result) ? (
           <SkillDraftCard {...props} />
-        ) : toolName === "save_agent_draft" &&
-          !isError &&
-          status.type === "complete" &&
-          savedAgent(result) ? (
-          <AgentDraftCard {...props} />
+        ) : draft ? (
+          <AgentDraftCard
+            key={draft.card_id}
+            saved={draft}
+            inherited={props.inherited}
+          />
         ) : props.toolName === "present_files" ||
           props.toolName === "present" ? (
           <Delivery {...props} />

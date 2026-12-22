@@ -2,9 +2,25 @@
 
 from collections import defaultdict
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 
-from ..storage import Artifact, PendingAction, SandboxBinding, Task, now_utc, utc
+from ..storage import (
+    Artifact,
+    Operation,
+    PendingAction,
+    SandboxBinding,
+    Task,
+    TaskInput,
+    now_utc,
+    utc,
+)
+from .interactions import (
+    ApprovalCard,
+    HumanAction,
+    OperationNotice,
+    QuestionCard,
+    ReviewCard,
+)
 
 
 async def open_actions(session, tasks: list[Task]) -> dict[str, list[PendingAction]]:
@@ -25,32 +41,94 @@ async def open_actions(session, tasks: list[Task]) -> dict[str, list[PendingActi
     return actions
 
 
-def questions(actions: list[PendingAction]) -> list[dict]:
-    reviews = [
-        {
-            "callId": a.call_id,
-            "pauseId": a.pause_id,
-            "review": True,
-            "tool": a.payload["tool"],
-            "questions": [],
-        }
-        for a in actions
-        if a.kind == "review"
-    ]
-    return reviews + [
-        {
-            "callId": action.call_id,
-            "pauseId": action.pause_id,
-            "questions": [
-                {**q, "id": q["header"]} for q in action.payload["questions"]
-            ],
-            "deadline": utc(action.deadline).timestamp() * 1000
-            if action.deadline
-            else None,
-        }
-        for action in actions
-        if action.kind == "question"
-        and (action.deadline is None or utc(action.deadline) > now_utc())
+def human_actions(actions: list[PendingAction]) -> list[HumanAction]:
+    cards: list[HumanAction] = []
+    now = now_utc()
+    for action in actions:
+        data = action.payload
+        ids = dict(call_id=action.call_id, pause_id=action.pause_id)
+        if action.kind == "review":
+            cards.append(
+                ReviewCard(
+                    **ids,
+                    kind="review",
+                    tool=data["tool"],
+                    operation_id=data["operation_id"],
+                )
+            )
+        elif action.deadline and utc(action.deadline) > now:
+            deadline = utc(action.deadline).timestamp() * 1000
+            if action.kind == "approval":
+                cards.append(
+                    ApprovalCard(
+                        **ids,
+                        kind="approval",
+                        deadline=deadline,
+                        tool=data["tool"],
+                        connection=data["connection"],
+                        host=data["host"],
+                        arguments=data["arguments"],
+                    )
+                )
+            elif action.kind == "question":
+                cards.append(
+                    QuestionCard.model_validate(
+                        {
+                            **ids,
+                            "kind": "question",
+                            "deadline": deadline,
+                            "questions": [
+                                {"multi_select": False, **q, "id": q["header"]}
+                                for q in data["questions"]
+                            ],
+                        }
+                    )
+                )
+    return cards
+
+
+async def operation_notices(
+    session, owner, conversation_id, task_id=None
+) -> list[OperationNotice]:
+    """An ordinary in-flight call is not a lost receipt. Closed reviews stay visible."""
+    review = (
+        select(PendingAction.call_id)
+        .where(
+            PendingAction.task_id == Task.id,
+            PendingAction.kind == "review",
+            PendingAction.payload["operation_id"].as_string() == Operation.operation_id,
+        )
+        .exists()
+    )
+    query = (
+        select(Operation, TaskInput.execution_spec["agent_name"].as_string())
+        .join(Task, Task.id == Operation.task_id)
+        .join(TaskInput, TaskInput.task_id == Task.id)
+        .where(
+            Task.owner_id == owner,
+            Task.conversation_id == conversation_id,
+            Operation.receipt.is_(None),
+            or_(
+                Task.outcome.is_not(None),
+                Task.stop_requested_at.is_not(None),
+                Operation.acknowledged_at.is_not(None),
+                review,
+            ),
+        )
+        .order_by(Operation.registered_at, Operation.operation_id)
+    )
+    if task_id:
+        query = query.where(Task.id == task_id)
+    return [
+        OperationNotice(
+            task_id=op.task_id,
+            name=name,
+            operation_id=op.operation_id,
+            tool=op.tool,
+            registered_at=utc(op.registered_at).timestamp() * 1000,
+            acknowledged=op.acknowledged_at is not None,
+        )
+        for op, name in await session.execute(query)
     ]
 
 
@@ -85,6 +163,10 @@ async def task_listing(db, conversation_id, owner_id):
         for item in artifacts:
             files[item.task_id].append(file_summary(item))
         actions = await open_actions(session, tasks)
+        notices: dict[str, list[OperationNotice]] = defaultdict(list)
+        if any(task.trial for task in tasks):
+            for notice in await operation_notices(session, owner_id, conversation_id):
+                notices[notice.task_id].append(notice)
         boxes = (
             set(
                 await session.scalars(
@@ -107,7 +189,8 @@ async def task_listing(db, conversation_id, owner_id):
                 "name": t.definition.get("name", "Agent"),
                 "status": t.status,
                 "revision": t.revision,
-                "questions": questions(actions[t.id]),
+                "actions": human_actions(actions[t.id]),
+                **({"notices": notices[t.id]} if t.id in notices else {}),
                 "waiting_for": sorted(
                     {d for a in actions[t.id] for d in (a.depends_on or [])}
                 ),

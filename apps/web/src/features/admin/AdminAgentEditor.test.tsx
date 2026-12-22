@@ -28,6 +28,8 @@ const agent = {
   published_version: "published",
   has_unpublished_changes: false,
   draft_error: null,
+  revision: 4,
+  candidate_version: "candidate-1",
   draft: {
     name: "业务助手",
     description: "说明",
@@ -78,7 +80,56 @@ async function page(initialAgent: Agent = agent, cachedAgent?: Agent) {
   return { onClose, query };
 }
 
-test("opening an agent with enabled tools does not create unsaved changes", async () => {
+test.each([false, true])(
+  "task reuse is independent of tool grants and saves the explicit selection (initial %s)",
+  async (enabled) => {
+    const { query, onClose } = await page(
+      enabled
+        ? { ...agent, draft: { ...agent.draft, shareable: true } }
+        : agent,
+    );
+    const control = screen.getByRole("checkbox", {
+      name: "允许其他助手复用本助手的任务",
+    });
+    expect(control).toHaveAttribute("aria-checked", String(enabled));
+    expect(control).toHaveAccessibleDescription(
+      /share_as.*全部交付物.*后续回答/,
+    );
+    fireEvent.click(control);
+    const saveButton = screen.getByRole("button", { name: "保存草稿" });
+    await waitFor(() => expect(saveButton).toBeEnabled());
+    fireEvent.submit(saveButton.closest("form")!);
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+    expect(save).toHaveBeenCalledWith({
+      ...agent.draft,
+      expected_revision: 4,
+      shareable: !enabled,
+    });
+    query.clear();
+  },
+);
+
+test("omitting tools grants nothing in the editor or saved draft", async () => {
+  const { query } = await page({
+    ...agent,
+    draft: { ...agent.draft, tools: undefined },
+  });
+  fireEvent.mouseDown(screen.getByRole("tab", { name: "工具" }), {
+    button: 0,
+    ctrlKey: false,
+  });
+  for (const name of ["代码执行", "访问网页", "调用其他智能体"])
+    expect(screen.getByRole("checkbox", { name })).not.toBeChecked();
+  const submit = screen.getByRole("button", { name: "保存草稿" });
+  await waitFor(() => expect(submit).toBeEnabled());
+  fireEvent.submit(submit.closest("form")!);
+  await waitFor(() =>
+    expect(save).toHaveBeenCalledWith(expect.objectContaining({ tools: [] })),
+  );
+  query.clear();
+});
+
+test("reverting optional task sharing does not create unsaved changes", async () => {
   const { onClose, query } = await page({
     ...agent,
     draft: { ...agent.draft, tools: ["execution"] },
@@ -87,6 +138,11 @@ test("opening an agent with enabled tools does not create unsaved changes", asyn
     expect(screen.getByRole("button", { name: "保存草稿" })).toBeEnabled(),
   );
   expect(screen.queryByRole("status")).toBeNull();
+  const control = screen.getByRole("checkbox", {
+    name: "允许其他助手复用本助手的任务",
+  });
+  fireEvent.click(control);
+  fireEvent.click(control);
   fireEvent.click(screen.getByRole("button", { name: "关闭编辑" }));
   expect(onClose).toHaveBeenCalledOnce();
   expect(screen.queryByRole("heading", { name: "有未保存的修改" })).toBeNull();
@@ -242,6 +298,7 @@ test("failed save keeps values and retry saves only the draft before closing", a
   await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
   expect(save).toHaveBeenLastCalledWith({
     ...agent.draft,
+    expected_revision: 4,
     description: "新的说明",
     tools: ["execution"],
   });
@@ -294,6 +351,12 @@ test("agent editors select MCP connections and explain that callers share them",
       id: "child-only",
       name: "child-only-mcp",
       orchmesh_enabled: false,
+      tools: [{ name: "lookup", description: "Look up reports" }],
+    },
+    {
+      id: "untested",
+      name: "未检测",
+      orchmesh_enabled: true,
       tools: [],
     },
   ];
@@ -305,6 +368,7 @@ test("agent editors select MCP connections and explain that callers share them",
   });
   expect(screen.getByText(/所有使用者共用这些连接/)).toBeVisible();
   fireEvent.click(await screen.findByRole("button", { name: "添加MCP" }));
+  expect(screen.queryByRole("button", { name: "添加 未检测" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "添加 research-mcp" }));
   fireEvent.click(screen.getByRole("button", { name: "添加 child-only-mcp" }));
   expect(
@@ -316,8 +380,31 @@ test("agent editors select MCP connections and explain that callers share them",
   await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
   expect(save).toHaveBeenCalledWith({
     ...agent.draft,
+    expected_revision: 4,
     mcps: [{ id: "research" }, { id: "child-only" }],
   });
   expect(screen.queryByText(/Bearer/)).toBeNull();
+  query.clear();
+});
+
+test("a background refresh cannot substitute the expected revision for a dirty form", async () => {
+  const { query } = await page();
+  fireEvent.change(screen.getByRole("textbox", { name: "名称" }), {
+    target: { value: "编辑中" },
+  });
+  act(() => {
+    query.setQueryData(["agents", "edit", "sample"], { ...agent, revision: 5 });
+  });
+  await waitFor(() =>
+    expect(screen.getByRole("button", { name: "保存草稿" })).toBeEnabled(),
+  );
+  fireEvent.submit(
+    screen.getByRole("button", { name: "保存草稿" }).closest("form")!,
+  );
+  await waitFor(() =>
+    expect(save).toHaveBeenCalledWith(
+      expect.objectContaining({ name: "编辑中", expected_revision: 4 }),
+    ),
+  );
   query.clear();
 });

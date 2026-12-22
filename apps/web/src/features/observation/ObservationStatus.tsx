@@ -23,6 +23,7 @@ export function leadingActivity(counts: Record<string, number>) {
     [
       "failed",
       "waiting_review",
+      "waiting_approval",
       "waiting_user",
       "expired",
       "cancelling",

@@ -28,11 +28,11 @@ def isolated_settings(dsn, folder):
     }
 
 
-def migrate(env, *args, expect=None):
+def migrate(env, *args, expect=None, server=SERVER):
     result = subprocess.run(
         [sys.executable, "-m", "alembic", *args],
         env=env,
-        cwd=SERVER,
+        cwd=server,
         stderr=subprocess.STDOUT,
         stdout=subprocess.PIPE,
         text=True,
@@ -54,17 +54,18 @@ def run():
             conn.execute(
                 """INSERT INTO conversation
                 (id, user_id, title, pinned, archived, legacy,
-                 legacy_messages, creator, created_at)
+                 legacy_messages, creator, created_at, agent_id)
                 VALUES ('one', %s, 'price', false, false, false, '[]', false,
-                  now()::text)""",
+                  now()::text, 'draft:old')""",
                 (owner,),
             )
             conn.execute(
                 """INSERT INTO task (
                 id,owner_id,request_id,conversation_id,root_id,definition,prompt,
-                context,model,status,messages,questions,sandbox,revision,created_at)
+                context,model,status,messages,questions,sandbox,revision,created_at,
+                agent_id)
                 VALUES ('t',%s,'k','one','t','{}','quote','[]','{}','waiting',
-                        '[{"text":"hello"}]','[]',false,1,now()::text)""",
+                        '[{"text":"hello"}]','[]',false,1,now()::text,'draft:old')""",
                 (owner,),
             )
             migrate(env, "upgrade", "head", expect="Drain v1 tasks")
@@ -73,7 +74,73 @@ def run():
                 == "waiting"
             )
             conn.execute("UPDATE task SET status='completed'")
+            migrate(env, "upgrade", "t20261222_discovery")
+            conn.execute(
+                """INSERT INTO task_operation
+                (task_id, operation_id, writer_epoch, tool, input_ref,
+                 registered_at, receipt)
+                VALUES
+                ('t','ack',1,'run_command','a',now(),'{"acknowledged":true}'),
+                ('t','saved',1,'mcp__x__post','b',now(),'{"result":{"acknowledged":true}}'),
+                ('t','lost',1,'run_command','c',now(),NULL)"""
+            )
+            conn.execute(
+                """INSERT INTO pending_action
+                (task_id, pause_id, call_id, kind, payload, resolved_at, resolution)
+                VALUES ('t','p','c','review','{"operation_id":"ack"}',
+                        '2026-12-22T00:00Z','{"answer":{"acknowledge":true}}')"""
+            )
+            conn.execute(
+                """INSERT INTO agent_definition
+                (id, owner_id, name, description, draft, published_version,
+                 archived, created_at)
+                VALUES ('old', %s, 'Rates', '', '{"name":"Rates"}', 'v1',
+                  false, now()::text)""",
+                (owner,),
+            )
+            conn.execute(
+                """INSERT INTO agent_version (id, agent_id, definition, created_at)
+                VALUES ('v1','old','{"mcps":[{"id":"unknown"}]}',now()::text)"""
+            )
             migrate(env, "upgrade", "head")
+            agent = conn.execute(
+                """SELECT draft, published_version, candidate_version, revision
+                FROM agent_definition WHERE id='old'"""
+            ).fetchone()
+            assert agent == {
+                "draft": {"name": "Rates"},
+                "published_version": None,
+                "candidate_version": None,
+                "revision": 1,
+            }
+            trial = conn.execute(
+                """SELECT c.agent_id, c.trial_revision, i.execution_spec AS spec
+                FROM conversation c JOIN task t ON t.conversation_id=c.id
+                JOIN task_input i ON i.task_id=t.id WHERE c.id='one'"""
+            ).fetchone()
+            assert trial["agent_id"] == trial["spec"]["agent_id"] == "old"
+            assert trial["trial_revision"] == 0 and trial["spec"]["trial"]
+            print("PASS old trials stale, draft preserved and unverified MCP offline")
+            effects = conn.execute(
+                """SELECT operation_id, receipt, effect_ref, request_ref, lookup_tool,
+                          acknowledged_at = '2026-12-22T00:00Z' AS acknowledged
+                   FROM task_operation WHERE task_id='t' ORDER BY operation_id"""
+            ).fetchall()
+            assert [
+                (r["operation_id"], r["receipt"], r["acknowledged"]) for r in effects
+            ] == [
+                ("ack", None, True),
+                ("lost", None, None),
+                ("saved", {"result": {"acknowledged": True}}, None),
+            ]
+            print("PASS separate acknowledgements, missing and genuine receipts")
+            assert [(r["effect_ref"], r["request_ref"]) for r in effects] == [
+                ("a", None),
+                ("c", None),
+                ("b", "b"),
+            ]
+            assert all(r["lookup_tool"] is None for r in effects)
+            print("PASS old effects retained without inventing missing replay guards")
             row = conn.execute(
                 """SELECT task.id, outcome, request_body, t.messages, c.legacy
                 FROM task JOIN task_input i ON i.task_id=task.id

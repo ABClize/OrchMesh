@@ -16,6 +16,8 @@ from .auth import Auth, bearer
 from .config import Settings
 from .logging import failure, logger
 from .platform.capabilities import MAX_EXPLICIT_SKILLS, ExplicitSkill
+from .platform.interactions import ActionAnswer, OperationNotice, TaskActions
+from .platform.publication import Revision, active_agent, check_revision, live_version
 from .projects import ProjectRead
 from .storage import Conversation, Database, User
 from .workspace import router as workspace_router
@@ -35,14 +37,26 @@ class ConversationRead(BaseModel):
     directory_id: uuid.UUID | None
     pinned: bool
     archived: bool
+    agent_id: str | None
+    agent_version: str | None
+    trial_revision: int | None
+    trial_card_id: uuid.UUID | None = None
     read_only: bool = False
     history_notice: str | None = None
     created_at: str
 
 
-class ConversationCreate(BaseModel):
-    agent_id: str | None = None
-    creator: bool = False
+class VersionConsent(BaseModel, extra="forbid"):
+    expected_published_version: str = Field(min_length=1, max_length=64)
+
+
+class ConversationCreate(BaseModel, extra="forbid"):
+    memory_enabled: bool | None = Field(default=None, strict=True)
+    agent_id: str | None = Field(default=None, min_length=1, max_length=64)
+    trial_revision: Revision | None = None
+    expected_published_version: str | None = Field(
+        default=None, min_length=1, max_length=64
+    )
     project_id: uuid.UUID | None = None
 
 
@@ -68,14 +82,10 @@ class StopTask(BaseModel):
     task_id: str = Field(min_length=1, max_length=64)
 
 
-class QuestionAnswer(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    pause_id: str = Field(min_length=1, max_length=64)
-    call_id: str = Field(min_length=1, max_length=256)
-    answer: dict
-
-
-class Prompt(BaseModel):
+class Prompt(BaseModel, extra="forbid"):
+    expected_published_version: str | None = Field(
+        default=None, min_length=1, max_length=64
+    )
     request_id: str = Field(default_factory=lambda: str(uuid.uuid4()), max_length=128)
     text: str = Field(min_length=1, max_length=32000)
     quote: str | None = Field(default=None, min_length=1, max_length=32000)
@@ -88,19 +98,14 @@ class RunRead(BaseModel):
     id: uuid.UUID
 
 
-class PendingTaskQuestions(BaseModel):
-    task_id: str
-    parent_id: str | None
-    name: str
-    questions: list[dict]
-
-
 class Snapshot(BaseModel):
     messages: list[dict]
     status: str
     run_id: str | None
     cursor: int
-    pending_questions: list[PendingTaskQuestions] = Field(default_factory=list)
+    stopping: bool = False
+    pending_actions: list[TaskActions]
+    notices: list[OperationNotice]
     read_only: bool = False
     history_notice: str | None = None
     activity: dict | None = None
@@ -162,7 +167,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(capabilities_router(auth, db))
     app.include_router(auth.router)
     app.include_router(workspace_router(settings, auth, db))
-    app.include_router(catalog_router(auth, db))
+    app.include_router(catalog_router(auth, manager))
     from .platform.inputs import router as inputs_router
 
     app.include_router(inputs_router(auth, db, settings))
@@ -211,6 +216,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "directory_id": conversation.directory_id,
             "pinned": conversation.pinned,
             "archived": conversation.archived,
+            "agent_id": conversation.agent_id,
+            "agent_version": conversation.agent_version,
+            "trial_revision": conversation.trial_revision,
+            "trial_card_id": conversation.trial_card_id,
             "read_only": conversation.legacy,
             "history_notice": conversation.history_notice,
             "created_at": conversation.created_at,
@@ -263,11 +272,49 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             id=str(uuid.uuid4()),
             user_id=user.id,
             agent_id=body.agent_id if body else None,
-            creator=body.creator if body else False,
+            trial_revision=body.trial_revision if body else None,
+            memory_enabled=not body or body.memory_enabled is not False,
         )
         async with db.sessions.begin() as session:
+            expected = body.expected_published_version if body else None
+            if value.trial_revision is not None:
+                if not value.agent_id or expected is not None:
+                    raise HTTPException(
+                        422, "试运行需要指定草稿，请勿同时指定线上版本。"
+                    )
+                agent = await active_agent(session, value.agent_id, trial_owner=user.id)
+                check_revision(agent, value.trial_revision)
+            elif value.agent_id:
+                agent = await active_agent(session, value.agent_id)
+                version = await live_version(
+                    session, agent, expected or agent.published_version
+                )
+                value.agent_version = version.id
+            elif expected:
+                raise HTTPException(422, "请指定智能体。")
             session.add(value)
         return read(value)
+
+    @app.post(
+        "/api/conversations/{conversation_id}/upgrade", response_model=ConversationRead
+    )
+    async def upgrade_conversation(
+        conversation_id: str,
+        body: VersionConsent,
+        user: Annotated[User, Depends(auth.current_user)],
+    ):
+        from .platform.admission import owned_conversation
+
+        async with db.sessions.begin() as session:
+            chat = await owned_conversation(session, user.id, conversation_id)
+            if not chat.agent_id or chat.trial_revision is not None:
+                raise HTTPException(409, "只有线上智能体对话可以升级。")
+            agent = await active_agent(session, chat.agent_id)
+            version = await live_version(
+                session, agent, body.expected_published_version
+            )
+            chat.agent_version = version.id
+        return read(chat)
 
     @app.patch("/api/conversations/{conversation_id}", response_model=ConversationRead)
     async def update(
@@ -368,7 +415,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 model_id=source.model_id,
                 legacy_messages=messages,
                 agent_id=source.agent_id,
-                creator=source.creator,
+                agent_version=source.agent_version,
+                trial_revision=source.trial_revision,
+                memory_enabled=source.memory_enabled,
                 skill_trial=source.skill_trial,
             )
             session.add(value)
@@ -441,7 +490,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         conversation, *, run_id: str | None = None, replace_from: int = 0
     ):
         from .platform.transcript import display
-        from .platform.views import open_actions, questions
+        from .platform.views import human_actions, open_actions, operation_notices
 
         messages = [] if run_id else deepcopy(conversation.legacy_messages)
         for message in messages:
@@ -459,6 +508,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 query = query.where(Task.root_id == run_id)
             tasks = list(await session.scalars(query.where(Task.parent_id.is_(None))))
             last = tasks[-1] if tasks else None
+            notices = await operation_notices(
+                session, conversation.user_id, conversation.id
+            )
             pending = []
             if last and last.status in ACTIVE:
                 tree = list(
@@ -472,10 +524,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         "task_id": t.id,
                         "parent_id": t.parent_id,
                         "name": t.inputs.execution_spec["agent_name"],
-                        "questions": items,
+                        "actions": [a.model_dump() for a in items],
                     }
                     for t in tree
-                    if (items := questions(actions[t.id]))
+                    if (items := human_actions(actions[t.id]))
                 ]
             for task in tasks:
                 projected = await display(session, task, manager.live)
@@ -489,7 +541,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             if last
             else "idle",
             "run_id": last.id if last else None,
-            "pending_questions": pending,
+            "stopping": bool(last and last.status == "cancelling"),
+            "pending_actions": pending,
+            "notices": [n.model_dump() for n in notices],
             "read_only": conversation.legacy,
             "history_notice": conversation.history_notice,
             "error": last.error if last else None,
@@ -521,6 +575,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             body.request_id,
             skills=[item.model_dump() for item in body.skills],
             quote=body.quote,
+            expected_published_version=body.expected_published_version,
         )
         return RunRead(id=uuid.UUID(identifier))
 
@@ -551,7 +606,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.post("/api/tasks/{task_id}/answers")
     async def answer(
         task_id: str,
-        body: QuestionAnswer,
+        body: ActionAnswer,
         user: Annotated[User, Depends(auth.current_user)],
     ) -> dict:
         from .platform.pauses import answer_action
@@ -590,7 +645,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
         state["messages"] = state["messages"][start:]
         while not await request.is_disconnected():
-            await asyncio.sleep(0.3 if not state["pending_questions"] else 1)
+            await asyncio.sleep(0.3 if not state["pending_actions"] else 1)
             if not await auth.valid_token(token):
                 yield ServerSentEvent(event="unauthorized", data={})
                 return

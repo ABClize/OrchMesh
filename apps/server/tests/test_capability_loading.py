@@ -65,12 +65,13 @@ async def test_only_authorized_capabilities_are_discoverable():
 async def test_loaded_tools_survive_resume_but_do_not_follow_the_next_task():
     turn = plan(collaboration=True, execution=True, agent_author=True)
     saved, [(basic, text), (loaded, expanded)] = await request(turn, "collaboration")
-    assert "collaboration" in text and "work_key" not in text
-    assert "work_key" in expanded
+    assert "collaboration" in text and "share_as" not in text
+    assert "share_as" in expanded
     assert loaded - basic == {
         "discover_agents",
         "list_agent_tasks",
         "start_agent_task",
+        "reuse_agent_task",
         "wait_for_tasks",
         "get_task_result",
     }
@@ -79,13 +80,39 @@ async def test_loaded_tools_survive_resume_but_do_not_follow_the_next_task():
     assert resumed == loaded
     previous = history.unpack(history.pack(saved))
     fresh = history.for_next_task(previous, len(previous.messages))
-    assert len(fresh.messages) == len(saved.messages)
-    assert "work_key" in str(previous.messages)
+    assert len(fresh.messages) == 2 < len(saved.messages)
+    assert "share_as" in str(previous.messages)
     _, [(reset, prompt)] = await request(
         replace(turn, prompt="later"), conversation=history.unpack(history.pack(fresh))
     )
-    assert reset == basic and "work_key" not in prompt
+    assert reset == basic and "share_as" not in prompt
     assert "hello" in prompt and "done" in prompt
+
+
+async def test_trial_and_publication_are_discoverable_without_a_slash_command(app):
+    manager = configure(app)
+    async with manager.db.sessions.begin() as session:
+        await ensure_builtins(session)
+    async with aclosing(await authenticated(app)) as client:
+        _, _, tid = await admit(manager, client, text="帮我把刚改好的助手上线")
+        token = await start(manager, tid)
+    async with manager.db.sessions() as session:
+        turn = await prepare(session, await session.get(Task, tid), token)
+
+    _, [(initial, catalog), (loaded, guidance)] = await request(turn, "authoring")
+    assert "单独加载 authoring" in turn.instructions
+    assert "试运行" in catalog and "发布确认" in catalog
+    assert "save_agent_draft" not in initial and "expected_revision" not in catalog
+    assert loaded - initial == {
+        "list_agent_drafts",
+        "save_agent_draft",
+        "find_skill",
+        "inspect_skill",
+        "list_mcp_servers",
+    }
+    assert "expected_revision" in guidance and "changed_fields" in guidance
+    assert "`definition`" not in guidance
+    assert 'action="trial"' in guidance and 'action="publish"' in guidance
 
 
 @pytest.mark.parametrize(
@@ -151,9 +178,8 @@ def test_native_search_evidence_stays_in_original_task_only():
     )
     original = Conversation(messages=[native, native])
     projected = history.unpack(history.pack(history.for_next_task(original, 1)))
-    call, result, reply = projected.messages[0].parts
-    assert result.tool_call_id == call.tool_call_id
-    assert not result.discovered_tools and reply.content == "done"
+    (reply,) = projected.messages[0].parts
+    assert reply.content == "done"
     assert projected.messages[1].parts[1].discovered_tools == [{"name": "stock"}]
     assert native.parts[1].discovered_tools == [{"name": "stock"}]
 
@@ -197,3 +223,37 @@ async def test_budget_is_checked_after_discovery_before_sending_a_large_schema()
     with pytest.raises(InputTooLarge):
         await runtime.run("check", deps=RunDeps(SimpleNamespace(live={}), turn))
     assert calls == [{"search_tools", "search_knowledge"}]
+
+
+async def test_compatible_creator_uses_exact_packaged_revision_or_stays_unavailable(
+    app,
+):
+    import json
+    from importlib.resources import files
+
+    manager = configure(app)
+    async with manager.db.sessions.begin() as session:
+        await ensure_builtins(session)
+    async with aclosing(await authenticated(app)) as client:
+        _, _, tid = await admit(manager, client, text="/agent-creator test")
+        token = await start(manager, tid)
+    old = json.loads(
+        files("orchmesh")
+        .joinpath("resources/default-skills/agent-creator-v1.json")
+        .read_text()
+    )
+    async with manager.db.sessions() as session:
+        task = await session.get(Task, tid)
+        binding = next(
+            b for b in task.definition["skills"] if b["name"] == "agent-creator"
+        )
+        binding["revision"] = old["revision"]
+        legacy = await prepare(session, task, token)
+        binding["revision"] = "unavailable"
+        missing = await prepare(session, task, token)
+    _, [(shown, prompt)] = await request(legacy)
+    assert "save_agent_draft" in shown and "创建与修改智能体" in prompt
+    assert "创建专用智能体" not in prompt
+    _, views = await request(missing, "authoring")
+    assert "单独加载 authoring" not in missing.instructions
+    assert all("save_agent_draft" not in tools for tools, _ in views)

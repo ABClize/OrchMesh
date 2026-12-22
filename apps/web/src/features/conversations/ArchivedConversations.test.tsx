@@ -39,6 +39,9 @@ function conversation(
     reasoning: "default",
     project_id: null,
     directory_id: null,
+    agent_id: null,
+    agent_version: null,
+    trial_revision: null,
     created_at: "2026-11-01T12:00:00Z",
   };
 }

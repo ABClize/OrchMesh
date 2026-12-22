@@ -1,3 +1,4 @@
+import { isWaitingTool } from "@/lib/toolLabels";
 import { record } from "./model";
 import type { SessionRecord } from "./sessionTraceModel";
 
@@ -70,7 +71,9 @@ export function recordCaption(
       ? hasMore
         ? "还有后续记录"
         : live
-          ? "执行中"
+          ? isWaitingTool(item.name)
+            ? "等待中"
+            : "执行中"
           : "未记录结束"
       : item.state === "incomplete"
         ? "未完成"

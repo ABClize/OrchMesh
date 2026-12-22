@@ -3,6 +3,7 @@
 import uuid
 from unittest.mock import Mock
 
+from pydantic import SecretStr
 from toolkit import invoke
 
 from orchmesh.config import ModelProfile
@@ -19,7 +20,7 @@ def configure(app):
             name="Unit",
             id="test-model",
             base_url="https://example.invalid/v1",
-            api_key="fixture",
+            api_key=SecretStr("fixture"),
             reasoning_efforts={},
         )
     ]
@@ -66,7 +67,7 @@ def task_row(
     name="Agent",
     version="assistant-v1",
     prompt="test",
-    outcome="succeeded",
+    outcome: str | None = "succeeded",
     summary="done",
     error=None,
     created=None,
@@ -95,7 +96,9 @@ def task_row(
         resolution={"summary": summary, "error": error} if outcome else None,
         inputs=TaskInput(
             session_key=str(uuid.uuid4()),
-            request_body={"prompt": prompt},
+            request_body={"prompt": prompt, "delivery": "report"}
+            if parent
+            else {"prompt": prompt},
             execution_spec={
                 "agent_id": agent,
                 "agent_name": name,

@@ -2,6 +2,7 @@
 import "@testing-library/jest-dom/vitest";
 import { afterEach, expect, test, vi } from "vitest";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -16,8 +17,16 @@ import { useChat } from "@/features/chat/store";
 
 vi.mock("@/lib/platform", () => ({ platformRequest: vi.fn() }));
 vi.mock("@/features/chat/Chat", () => ({
-  Chat: ({ id, trial }: { id: string; trial: boolean }) => (
-    <div data-testid="trial-chat">
+  Chat: ({
+    id,
+    trial,
+    versionBlocked,
+  }: {
+    id: string;
+    trial: boolean;
+    versionBlocked: boolean;
+  }) => (
+    <div data-testid="trial-chat" aria-disabled={versionBlocked}>
       {id}:{String(trial)}
     </div>
   ),
@@ -32,12 +41,38 @@ const agent: Agent = {
   published_version: "published",
   has_unpublished_changes: true,
   draft_error: null,
+  revision: 4,
+  candidate_version: "candidate-1",
   draft: {
     name: "调研助手",
     description: "整理调研资料",
     instructions: "调研",
   },
 };
+const published = {
+  id: agent.id,
+  name: agent.name,
+  description: agent.description,
+  published_version: "published",
+  tools: ["web"],
+  shareable: false,
+};
+const successful_trials = [
+  {
+    id: "run-one",
+    prompt: "示例一",
+    result: "首次结果",
+    model: "model-a",
+    tools: [],
+  },
+  {
+    id: "run-two",
+    prompt: "示例二",
+    result: "第二次结果",
+    model: "model-b",
+    tools: ["web_search"],
+  },
+];
 const clients: QueryClient[] = [];
 afterEach(() => {
   cleanup();
@@ -45,7 +80,7 @@ afterEach(() => {
   useChat.getState().reset();
   vi.resetAllMocks();
 });
-function page() {
+function page(entry = agent, trials = successful_trials) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity } },
   });
@@ -56,16 +91,39 @@ function page() {
       return { id: "trial-one" };
     if (path === "/conversations") return [];
     if (path.endsWith("/mcp")) return [];
-    if (path === `/agents/${agent.id}`) return agent;
-    return [agent];
+    if (path === "/agents") return [published];
+    if (path === `/agents/${entry.id}`)
+      return { ...entry, successful_trials: trials, mcp_names: ["报表"] };
+    return [entry];
   });
   render(
     <QueryClientProvider client={client}>
       <Library ownerId="alice" onUnauthorized={vi.fn()} onStart={onStart} />
     </QueryClientProvider>,
   );
-  return { onStart };
+  return { onStart, client };
 }
+
+test("publication discloses what other agents can claim from a shared task", async () => {
+  page({ ...agent, draft: { ...agent.draft, shareable: true } });
+  fireEvent.mouseDown(screen.getByRole("tab", { name: "我的智能体" }), {
+    button: 0,
+    ctrlKey: false,
+  });
+  fireEvent.keyDown(await screen.findByRole("button", { name: /更多操作/ }), {
+    key: "Enter",
+  });
+  fireEvent.click(await screen.findByRole("menuitem", { name: "发布新版本" }));
+  const dialog = await screen.findByRole("dialog");
+  expect(dialog).toHaveTextContent(
+    /share_as.*同一主任务.*获授权.*全部交付物.*后续回答/,
+  );
+  expect(platformRequest).not.toHaveBeenCalledWith(
+    expect.stringMatching(/publish/),
+    "POST",
+    expect.anything(),
+  );
+});
 
 test("draft trial stays in the library and returning preserves the tab and search", async () => {
   const { onStart } = page();
@@ -83,7 +141,8 @@ test("draft trial stays in the library and returning preserves the tab and searc
   expect(screen.getByRole("heading", { name: "调研助手" })).toBeVisible();
   expect(onStart).not.toHaveBeenCalled();
   expect(platformRequest).toHaveBeenCalledWith("/conversations", "POST", {
-    agent_id: "draft:research-agent",
+    agent_id: "research-agent",
+    trial_revision: agent.revision,
   });
   fireEvent.click(screen.getByRole("button", { name: "返回智能体库" }));
   expect(screen.getByRole("tab", { name: "我的智能体" })).toHaveAttribute(
@@ -94,7 +153,7 @@ test("draft trial stays in the library and returning preserves the tab and searc
     "调研",
   );
   fireEvent.click(screen.getByRole("button", { name: "开始对话" }));
-  await waitFor(() => expect(onStart).toHaveBeenCalledWith(agent));
+  await waitFor(() => expect(onStart).toHaveBeenCalledWith(published));
 });
 
 test("failed restart keeps the existing trial and allows an explicit retry", async () => {
@@ -119,5 +178,148 @@ test("failed restart keeps the existing trial and allows an explicit retry", asy
     expect(screen.getByTestId("trial-chat")).toHaveTextContent(
       "trial-two:true",
     ),
+  );
+});
+
+test("publishing confirms one exact trial and revision without falling forward on conflict", async () => {
+  page({
+    ...agent,
+    draft: {
+      ...agent.draft,
+      mcps: [{ id: "report-id" }],
+      knowledge_ids: ["report-content"],
+    },
+  });
+  fireEvent.mouseDown(screen.getByRole("tab", { name: "我的智能体" }), {
+    button: 0,
+  });
+  fireEvent.keyDown(await screen.findByRole("button", { name: /更多操作/ }), {
+    key: "Enter",
+  });
+  fireEvent.click(await screen.findByRole("menuitem", { name: "发布新版本" }));
+  const dialog = await screen.findByRole("dialog");
+  expect(dialog).toHaveTextContent("候选版本 candidat");
+  expect(dialog).toHaveTextContent("作者的 MCP 连接（报表）");
+  expect(dialog).toHaveTextContent("1 份资料");
+  const confirm = screen.getByRole("button", { name: "确认发布" });
+  expect(confirm).toBeDisabled();
+  fireEvent.change(screen.getByRole("combobox", { name: "选择试运行记录" }), {
+    target: { value: "run-two" },
+  });
+  expect(dialog).toHaveTextContent("第二次结果");
+  expect(dialog).toHaveTextContent("model-b");
+  expect(dialog).toHaveTextContent("搜索网页");
+  expect(dialog).not.toHaveTextContent("首次结果");
+  vi.mocked(platformRequest).mockRejectedValueOnce(
+    new Error("草稿已更新，请重新试运行。"),
+  );
+  fireEvent.click(confirm);
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "草稿已更新，请重新试运行。",
+  );
+  expect(platformRequest).toHaveBeenCalledWith(
+    "/agents/research-agent/publish",
+    "POST",
+    { expected_revision: 4, trial_task_id: "run-two" },
+  );
+  expect(
+    vi
+      .mocked(platformRequest)
+      .mock.calls.filter(([path]) => path.endsWith("/publish")),
+  ).toHaveLength(1);
+  expect(dialog).toHaveTextContent("第二次结果");
+});
+
+test("taking down a publication requires confirmation and leaves the draft in place", async () => {
+  page();
+  fireEvent.mouseDown(screen.getByRole("tab", { name: "我的智能体" }), {
+    button: 0,
+  });
+  fireEvent.keyDown(await screen.findByRole("button", { name: /更多操作/ }), {
+    key: "Enter",
+  });
+  fireEvent.click(await screen.findByRole("menuitem", { name: "下架智能体" }));
+  expect(await screen.findByRole("dialog")).toHaveTextContent("继续编辑草稿");
+  expect(platformRequest).not.toHaveBeenCalledWith(
+    expect.stringContaining("/unpublish"),
+    "POST",
+    expect.anything(),
+  );
+  fireEvent.click(screen.getByRole("button", { name: "确认下架" }));
+  expect(
+    await screen.findByText("已下架。草稿和历史任务已保留。"),
+  ).toBeVisible();
+  expect(platformRequest).toHaveBeenCalledWith(
+    "/agents/research-agent/unpublish",
+    "POST",
+    { expected_revision: 4 },
+  );
+});
+
+test("a draft revision change disables the old trial and a restart uses the new one", async () => {
+  const { client } = page();
+  fireEvent.mouseDown(screen.getByRole("tab", { name: "我的智能体" }), {
+    button: 0,
+  });
+  fireEvent.click(await screen.findByRole("button", { name: "试运行草稿" }));
+  await screen.findByTestId("trial-chat");
+  act(() => {
+    client.setQueryData(
+      ["conversations", "alice"],
+      [{ id: "trial-one", trial_revision: 4, agent_version: "candidate-1" }],
+    );
+    client.setQueryData(["agents", "draft", agent.id], {
+      ...agent,
+      revision: 5,
+      candidate_version: null,
+    });
+  });
+  expect(await screen.findByText(/当前草稿已变更/)).toBeVisible();
+  expect(screen.getByTestId("trial-chat")).toHaveAttribute(
+    "aria-disabled",
+    "true",
+  );
+  fireEvent.click(screen.getByRole("button", { name: "重新试运行" }));
+  await waitFor(() =>
+    expect(platformRequest).toHaveBeenCalledWith("/conversations", "POST", {
+      agent_id: agent.id,
+      trial_revision: 5,
+    }),
+  );
+});
+
+test("no qualifying trial means no publication, and a single qualifying trial still requires confirmation", async () => {
+  page(agent, []);
+  fireEvent.mouseDown(screen.getByRole("tab", { name: "我的智能体" }), {
+    button: 0,
+  });
+  fireEvent.keyDown(await screen.findByRole("button", { name: /更多操作/ }), {
+    key: "Enter",
+  });
+  fireEvent.click(await screen.findByRole("menuitem", { name: "发布新版本" }));
+  expect(await screen.findByText(/请先成功试运行当前草稿/)).toBeVisible();
+  expect(screen.getByRole("button", { name: "确认发布" })).toBeDisabled();
+  fireEvent.click(screen.getByRole("button", { name: "取消" }));
+  fireEvent.keyDown(await screen.findByRole("button", { name: /更多操作/ }), {
+    key: "Enter",
+  });
+  vi.mocked(platformRequest).mockResolvedValueOnce({
+    ...agent,
+    successful_trials: [successful_trials[0]],
+    mcp_names: [],
+  });
+  fireEvent.click(await screen.findByRole("menuitem", { name: "发布新版本" }));
+  expect(await screen.findByText("首次结果")).toBeVisible();
+  expect(platformRequest).not.toHaveBeenCalledWith(
+    expect.stringContaining("/publish"),
+    "POST",
+    expect.anything(),
+  );
+  fireEvent.click(screen.getByRole("button", { name: "确认发布" }));
+  expect(await screen.findByText(/已发布。新任务使用这个版本/)).toBeVisible();
+  expect(platformRequest).toHaveBeenCalledWith(
+    "/agents/research-agent/publish",
+    "POST",
+    { trial_task_id: "run-one", expected_revision: 4 },
   );
 });

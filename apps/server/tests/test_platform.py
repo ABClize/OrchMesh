@@ -5,7 +5,7 @@ import pytest
 from conftest import authenticated
 from scenarios import complete, configure
 
-from orchmesh.platform.catalog import freeze_definition
+from orchmesh.platform.publication import freeze_definition
 from orchmesh.storage import AgentDefinition, AgentVersion, Skill, SkillRevision
 
 DEFINITION = {
@@ -19,9 +19,9 @@ DEFINITION = {
 
 @pytest.mark.parametrize(
     ("tools", "expected"),
-    [(None, ["execution", "web"]), ([], []), (["collaboration"], ["collaboration"])],
+    [(None, []), ([], []), (["collaboration"], ["collaboration"])],
 )
-async def test_new_agents_default_to_code_and_web_and_keep_explicit_choices(
+async def test_new_agents_default_to_no_tools_and_keep_explicit_choices(
     app, tools, expected
 ):
     client = await authenticated(app)
@@ -33,6 +33,7 @@ async def test_new_agents_default_to_code_and_web_and_keep_explicit_choices(
         assert response.status_code == 201
         agent = response.json()
         assert agent["draft"]["tools"] == expected
+        assert agent["draft"]["shareable"] is False
         saved = (await client.get(f"/api/agents/{agent['id']}")).json()
         assert saved["draft"]["tools"] == expected
 
@@ -45,53 +46,81 @@ async def test_drafts_private_publish_requires_confirmation_and_matching_trial(a
         assert agent["has_unpublished_changes"] is True
         assert agent["draft_error"] is None
         assert (await two.get("/api/agents")).json() == []
+        url = f"/api/agents/{identifier}"
+        edit = {**DEFINITION, "expected_revision": agent["revision"]}
+        assert (await two.put(url, json=edit)).status_code == 404
         assert (
-            await two.put(f"/api/agents/{identifier}", json=DEFINITION)
-        ).status_code == 404
-        assert (
-            await one.post(f"/api/agents/{identifier}/publish", json={"confirm": False})
+            await one.post(url + "/publish", json={"confirm": True})
         ).status_code == 422
         assert (
-            await one.post(f"/api/agents/{identifier}/publish", json={"confirm": True})
+            await one.post(
+                url + "/publish",
+                json={
+                    "trial_task_id": "missing",
+                    "expected_revision": agent["revision"],
+                },
+            )
         ).status_code == 409
         owner = uuid.UUID((await one.get("/api/me")).json()["id"])
         manager = configure(app)
         cid = (
             await one.post(
-                "/api/conversations", json={"agent_id": "draft:" + identifier}
+                "/api/conversations",
+                json={"agent_id": identifier, "trial_revision": agent["revision"]},
             )
         ).json()["id"]
-        await complete(manager, await manager.admit(owner, cid, "test", "trial"))
-        published = await one.post(
-            f"/api/agents/{identifier}/publish", json={"confirm": True}
-        )
-        assert published.status_code == 200
+        first = await manager.admit(owner, cid, "test", "trial")
+        current = (await one.get(url)).json()
+        proof = {"trial_task_id": first, "expected_revision": current["revision"]}
+        assert (await one.post(url + "/publish", json=proof)).status_code == 409
+        await complete(manager, first)
+        second = await manager.admit(owner, cid, "again", "repeat")
+        await complete(manager, second)
+        preview = (await one.get(url)).json()
+        assert [trial["id"] for trial in preview["successful_trials"]] == [
+            second,
+            first,
+        ]
+        assert (await one.put(url, json=edit)).status_code == 409
+        published = await one.post(url + "/publish", json=proof)
+        assert published.status_code == 200, published.text
         version = published.json()["published_version"]
+        assert version == current["candidate_version"] == preview["candidate_version"]
         assert published.json()["has_unpublished_changes"] is False
         assert published.json()["draft_error"] is None
-        changed = {**DEFINITION, "instructions": "A new unpublished instruction"}
-        edited = await one.put(f"/api/agents/{identifier}", json=changed)
+        assert (await one.post(url + "/publish", json=proof)).json() == published.json()
+        changed = {
+            **DEFINITION,
+            "instructions": "A new unpublished instruction",
+            "expected_revision": published.json()["revision"],
+        }
+        edited = await one.put(url, json=changed)
         assert edited.status_code == 200
         assert edited.json()["has_unpublished_changes"] is True
         assert (await one.get("/api/agents?mine=true")).json()[0][
             "has_unpublished_changes"
         ] is True
         public = (await two.get("/api/agents")).json()[0]
-        assert public["draft"]["instructions"] == DEFINITION["instructions"]
-        assert public["has_unpublished_changes"] is False
-        assert public["draft_error"] is None
+        assert public == {
+            "id": identifier,
+            "name": DEFINITION["name"],
+            "description": DEFINITION["description"],
+            "tools": [],
+            "shareable": False,
+            "published_version": version,
+        }
         async with app.state.db.sessions() as session:
-            assert (await session.get(AgentVersion, version)).definition[
-                "instructions"
-            ] == DEFINITION["instructions"]
-        assert (
-            await one.post(f"/api/agents/{identifier}/publish", json={"confirm": True})
-        ).status_code == 409
-        restored = await one.put(f"/api/agents/{identifier}", json=DEFINITION)
+            selected = await session.get(AgentVersion, version)
+            assert selected.accepted_trial_task_id == first and selected.published_at
+            assert selected.definition["instructions"] == DEFINITION["instructions"]
+        assert (await one.post(url + "/publish", json=proof)).status_code == 409
+        restored = await one.put(
+            url, json={**DEFINITION, "expected_revision": edited.json()["revision"]}
+        )
         assert restored.json()["has_unpublished_changes"] is False
-        assert (await one.get(f"/api/agents/{identifier}")).json()[
-            "has_unpublished_changes"
-        ] is False
+        assert restored.json()["candidate_version"] is None
+        proof["expected_revision"] = restored.json()["revision"]
+        assert (await one.post(url + "/publish", json=proof)).status_code == 409
 
 
 async def test_publication_state_compares_effective_resources_and_contains_bad_drafts(
@@ -167,9 +196,15 @@ async def test_publication_state_compares_effective_resources_and_contains_bad_d
             **definition,
             "skills": [{"id": "proof-skill", "revision": "proof-v2"}],
         }
-        edited = await client.put(f"/api/agents/{identifier}", json=changed)
+        edited = await client.put(
+            f"/api/agents/{identifier}",
+            json={**changed, "expected_revision": agent["revision"]},
+        )
         assert edited.json()["has_unpublished_changes"] is True
-        await client.put(f"/api/agents/{identifier}", json=definition)
+        await client.put(
+            f"/api/agents/{identifier}",
+            json={**definition, "expected_revision": edited.json()["revision"]},
+        )
         assert (await state())["has_unpublished_changes"] is False
 
         async with app.state.db.sessions.begin() as session:
@@ -183,72 +218,18 @@ async def test_publication_state_compares_effective_resources_and_contains_bad_d
         assert rows[healthy["id"]]["draft_error"] is None
         assert (await state())["draft_error"] == rows[identifier]["draft_error"]
         public = (await client.get("/api/agents")).json()[0]
-        assert public["has_unpublished_changes"] is False
-        assert public["draft_error"] is None
-        assert public["draft"] == frozen
+        assert "draft" not in public
+        assert "knowledge" not in public and "draft_error" not in public
 
 
 @pytest.mark.parametrize(
-    "missing_fields",
-    [
-        ("skills",),
-        ("knowledge_ids",),
-        ("knowledge",),
-        ("skills", "knowledge_ids", "knowledge"),
-    ],
+    "field", ["capabilities", "model", "deps_schema", "knowledge", "published_version"]
 )
-async def test_optional_empty_resources_are_not_unpublished_changes(
-    app, missing_fields
-):
-    client = await authenticated(app)
-    async with aclosing(client):
-        agent = (await client.post("/api/agents", json=DEFINITION)).json()
-        identifier = agent["id"]
-        async with app.state.db.sessions.begin() as session:
-            record = await session.get(AgentDefinition, identifier)
-            frozen = await freeze_definition(session, record)
-            for field in missing_fields:
-                frozen.pop(field)
-            session.add(
-                AgentVersion(
-                    id="optional-resources", agent_id=identifier, definition=frozen
-                )
-            )
-            record.published_version = "optional-resources"
-            session.add(
-                Skill(
-                    id="new-skill",
-                    name="new-skill",
-                    description="说明",
-                    source="upload",
-                    revision="new-skill-v1",
-                )
-            )
-            session.add(
-                SkillRevision(
-                    id="new-skill-v1",
-                    definition={"name": "new-skill", "description": "说明"},
-                    files={},
-                )
-            )
-        detail = (await client.get(f"/api/agents/{identifier}")).json()
-        assert detail["has_unpublished_changes"] is False
-        assert detail["draft_error"] is None
-        assert (await client.get("/api/agents?mine=true")).json()[0][
-            "has_unpublished_changes"
-        ] is False
-        changed = {
-            **DEFINITION,
-            "skills": [{"id": "new-skill", "revision": "new-skill-v1"}],
-        }
-        updated = await client.put(f"/api/agents/{identifier}", json=changed)
-        assert updated.status_code == 200
-        assert updated.json()["has_unpublished_changes"] is True
-        restored = await client.put(f"/api/agents/{identifier}", json=DEFINITION)
-        assert restored.json()["has_unpublished_changes"] is False
-        async with app.state.db.sessions() as session:
-            version = await session.get(AgentVersion, "optional-resources")
-            assert version.definition == frozen
+async def test_drafts_reject_untrusted_spec_and_platform_fields(app, field):
+    async with aclosing(await authenticated(app)) as client:
+        response = await client.post("/api/agents", json={**DEFINITION, field: []})
+        assert response.status_code == 422
+        assert (await client.get("/api/agents?mine=true")).json() == []
 
 
 async def test_missing_published_version_keeps_valid_draft_available(app):
@@ -320,7 +301,12 @@ async def test_knowledge_delete_requires_removing_draft_bindings(app):
         assert (await one.get("/api/context/knowledge")).json()[0]["id"] == item
 
         archived, active = agents
-        assert (await one.delete(f"/api/agents/{archived['id']}")).status_code == 200
+        assert (
+            await one.delete(
+                f"/api/agents/{archived['id']}",
+                params={"expected_revision": archived["revision"]},
+            )
+        ).status_code == 200
         still_blocked = await one.delete(url)
         assert still_blocked.status_code == 409
         assert active["name"] in still_blocked.json()["detail"]
@@ -328,7 +314,11 @@ async def test_knowledge_delete_requires_removing_draft_bindings(app):
         assert (
             await one.put(
                 f"/api/agents/{active['id']}",
-                json={**active["draft"], "knowledge_ids": []},
+                json={
+                    **active["draft"],
+                    "knowledge_ids": [],
+                    "expected_revision": active["revision"],
+                },
             )
         ).status_code == 200
         assert (await one.delete(url)).status_code == 200
@@ -460,11 +450,211 @@ async def test_inputs_preserve_owner_and_readonly_boundary(app):
         ).status_code == 409
 
 
-async def test_delegation_exposes_only_separate_start_wait_and_result():
+async def test_collaboration_exposes_discovery_start_reuse_wait_and_collection():
 
     from toolkit import all_tools, toolset
 
     names = set(toolset(all_tools(None)).tools)
-    assert "delegate_task" not in names
-    assert {"start_agent_task", "wait_for_tasks", "get_task_result"} <= names
+    assert {
+        "discover_agents",
+        "list_agent_tasks",
+        "start_agent_task",
+        "reuse_agent_task",
+        "wait_for_tasks",
+        "get_task_result",
+    } <= names
     assert {"bash", "request_execution", "delegate_task"}.isdisjoint(names)
+
+
+async def test_candidate_and_trial_window_commit_only_with_enqueue(app):
+    from sqlalchemy import select
+
+    from orchmesh.storage import Conversation, Task
+
+    async with aclosing(await authenticated(app)) as client:
+        manager = configure(app)
+        draft = {**DEFINITION, "tools": ["web", "execution", "web"]}
+        agent = (await client.post("/api/agents", json=draft)).json()
+        assert agent["draft"]["tools"] == ["execution", "web"]
+        binding = {"agent_id": agent["id"], "trial_revision": agent["revision"]}
+        cid = (await client.post("/api/conversations", json=binding)).json()["id"]
+        runs = f"/api/conversations/{cid}/runs"
+        prompt = {"text": "try", "request_id": "candidate"}
+        enqueue = manager.client.enqueue_in_transaction
+        enqueue.side_effect = RuntimeError("injected failure")
+        assert (await client.post(runs, json=prompt)).status_code == 500
+        async with manager.db.sessions() as session:
+            assert await session.scalar(select(AgentVersion.id)) is None
+            assert await session.scalar(select(Task.id)) is None
+            assert (await session.get(Conversation, cid)).agent_version is None
+        path = f"/api/agents/{agent['id']}"
+        current = (await client.get(path)).json()
+        assert current["revision"] == agent["revision"]
+        assert current["candidate_version"] is None
+        enqueue.side_effect = None
+        submitted = (
+            (await client.post(runs, json=prompt)).raise_for_status().json()["id"]
+        )
+        await complete(manager, submitted)
+        current = (await client.get(path)).json()
+        assert current["successful_trials"][0]["id"] == submitted
+        same = (
+            await client.put(
+                path,
+                json={
+                    **draft,
+                    "tools": ["execution", "web"],
+                    "expected_revision": current["revision"],
+                },
+            )
+        ).json()
+        assert same["revision"] == current["revision"]
+        assert same["candidate_version"] == current["candidate_version"]
+        # Draft edits cannot change an existing Task or re-certify it by undo.
+        for change in [{**draft, "name": "Different"}, draft]:
+            current = (
+                await client.put(
+                    path, json={**change, "expected_revision": current["revision"]}
+                )
+            ).json()
+            assert current["candidate_version"] is None
+        assert (
+            await client.post(
+                path + "/publish",
+                json={
+                    "expected_revision": current["revision"],
+                    "trial_task_id": submitted,
+                },
+            )
+        ).status_code == 409
+        menu = await client.get("/api/capabilities", params={"conversation_id": cid})
+        assert menu.raise_for_status().json() == {"skills": []}
+        assert (await client.post(runs, json=prompt)).json()["id"] == submitted
+        assert (await client.post(runs, json={"text": "again"})).status_code == 409
+        async with manager.db.sessions() as session:
+            task = await session.get(Task, submitted)
+            task.inputs.execution_spec["definition"] = {
+                "instructions": "arbitrary",
+                "tools": ["collaboration"],
+            }
+            assert task.definition["instructions"] == DEFINITION["instructions"]
+            assert task.definition["tools"] == ["execution", "web"]
+
+
+async def test_chat_trial_is_one_transaction_and_request_identity_covers_the_card(app):
+    from sqlalchemy import select
+
+    from orchmesh.storage import Conversation, Task
+
+    manager = configure(app)
+    async with aclosing(await authenticated(app)) as client:
+        agent = (await client.post("/api/agents", json=DEFINITION)).json()
+        path = f"/api/agents/{agent['id']}/trials"
+        body = {
+            "expected_revision": agent["revision"],
+            "prompt": "请确认发布",
+            "card_id": str(uuid.uuid4()),
+            "request_id": "same-example",
+        }
+        for invalid in (
+            {"prompt": "  "},
+            {"request_id": " "},
+            {"card_id": "bad"},
+            {"expected_revision": True},
+            {"skills": []},
+            {"memory_enabled": True},
+            {"quote": "copied context"},
+        ):
+            response = await client.post(path, json={**body, **invalid})
+            assert response.status_code == 422
+
+        enqueue = manager.client.enqueue_in_transaction
+        enqueue.side_effect = RuntimeError("enqueue failed")
+        assert (await client.post(path, json=body)).status_code == 500
+        async with manager.db.sessions() as session:
+            assert await session.scalar(select(Conversation.id)) is None
+            assert await session.scalar(select(AgentVersion.id)) is None
+            assert await session.scalar(select(Task.id)) is None
+            draft = await session.get(AgentDefinition, agent["id"])
+            assert draft.revision == agent["revision"] and not draft.candidate_version
+
+        enqueue.reset_mock(side_effect=True)
+        started = (await client.post(path, json=body)).raise_for_status().json()
+        assert (await client.post(path, json=body)).json() == started
+        for conflict in (
+            {"expected_revision": started["revision"]},
+            {"card_id": str(uuid.uuid4())},
+            {"prompt": "another"},
+        ):
+            response = await client.post(path, json={**body, **conflict})
+            assert response.status_code == 409
+        assert enqueue.call_count == 1
+        async with manager.db.sessions() as session:
+            trial = await session.get(Task, started["task_id"])
+            chat = await session.get(Conversation, started["conversation_id"])
+            assert trial.trial and trial.root_id == trial.id
+            assert trial.version_id == chat.agent_version == started["version_id"]
+            assert not chat.memory_enabled and not chat.session_fork
+            assert not trial.inputs.execution_spec["grants"]
+            assert not trial.definition.get("agent_authoring")
+
+
+async def test_successful_trial_distinguishes_failed_tools_and_unconfirmed_writes(
+    app, monkeypatch
+):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from pydantic_ai.messages import ModelRequest, ToolReturnPart
+    from scenarios import start
+
+    from orchmesh.platform import transcript
+    from orchmesh.platform.lifecycle import finish
+    from orchmesh.platform.operations import begin_effect, unknown_result
+    from orchmesh.storage import Task
+
+    manager = configure(app)
+    async with aclosing(await authenticated(app)) as client:
+        draft = (await client.post("/api/agents", json=DEFINITION)).json()
+        path = "/api/agents/" + draft["id"]
+        trial = (
+            (
+                await client.post(
+                    path + "/trials",
+                    json={
+                        "expected_revision": draft["revision"],
+                        "prompt": "try",
+                        "request_id": "with-notices",
+                        "card_id": str(uuid.uuid4()),
+                    },
+                )
+            )
+            .raise_for_status()
+            .json()
+        )
+        tid = trial["task_id"]
+        token = await start(manager, tid)
+        async with manager.db.sessions.begin() as session:
+            task = await session.get(Task, tid)
+            await begin_effect(session, task, "op", "mcp__test__send", {})
+            await finish(session, manager, token, "succeeded", {"summary": "done"})
+        (record,) = (
+            await client.get(f"/api/conversations/{trial['conversation_id']}/tasks")
+        ).json()
+        assert record["notices"][0]["operation_id"] == "op"
+
+        message = ModelRequest(
+            parts=[
+                ToolReturnPart("run_command", {"exit_code": 7}),
+                ToolReturnPart("mcp__test__send", unknown_result()),
+                ToolReturnPart("read", "ok"),
+            ]
+        )
+        monkeypatch.setattr(
+            transcript,
+            "entries",
+            AsyncMock(return_value=[SimpleNamespace(message=message)]),
+        )
+        (preview,) = (await client.get(path)).json()["successful_trials"]
+        assert preview["tools"] == ["read"]
+        assert preview["failed_tools"] == ["mcp__test__send", "run_command"]

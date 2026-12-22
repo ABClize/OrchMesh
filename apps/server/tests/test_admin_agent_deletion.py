@@ -27,22 +27,51 @@ async def test_agent_batch_requires_admin_and_validates_entire_selection(app):
         agent = await create_agent(owner)
         endpoint = "/api/admin/agents/delete"
         assert (
-            await owner.post(endpoint, json={"agent_ids": [agent]})
+            await owner.post(endpoint, json={"expected_revisions": {agent: 1}})
         ).status_code == 403
         await promote(app, admin)
         for payload in (
-            {"agent_ids": []},
-            {"agent_ids": [agent] * 51},
-            {"agent_ids": [""]},
-            {"agent_ids": ["a" * 65]},
-            {"agent_ids": [agent], "unexpected": True},
+            {"agent_ids": [agent]},
+            {"expected_revisions": {}},
+            {"expected_revisions": {str(i): 1 for i in range(51)}},
+            {"expected_revisions": {"": 1}},
+            {"expected_revisions": {"a" * 65: 1}},
+            {"expected_revisions": {agent: 0}},
+            {"expected_revisions": {agent: True}},
+            {"expected_revisions": {agent: "1"}},
+            {"expected_revisions": {agent: 1}, "unexpected": True},
         ):
             assert (await admin.post(endpoint, json=payload)).status_code == 422
-        response = await admin.post(endpoint, json={"agent_ids": [agent, "missing"]})
+        response = await admin.post(
+            endpoint, json={"expected_revisions": {agent: 1, "missing": 1}}
+        )
         assert response.status_code == 404
         async with app.state.db.sessions() as session:
             assert (await session.get(AgentDefinition, agent)).archived is False
         assert (await admin.get("/api/admin/agents")).json()["total"] == 1
+
+
+async def test_agent_batch_rejects_stale_selection_atomically(app):
+    admin, owner = await authenticated(app), await authenticated(app, "two@example.com")
+    async with aclosing(admin), aclosing(owner):
+        await promote(app, admin)
+        first, second = await create_agent(owner), await create_agent(owner)
+        agents = (await admin.get("/api/admin/agents")).json()["items"]
+        selected = {row["id"]: row["revision"] for row in agents}
+        assert selected == {first: 1, second: 1}
+        edit = await owner.put(
+            f"/api/agents/{second}",
+            json={**DEFINITION, "instructions": "已修改", "expected_revision": 1},
+        )
+        assert edit.status_code == 200
+        endpoint = "/api/admin/agents/delete"
+        stale = await admin.post(endpoint, json={"expected_revisions": selected})
+        assert stale.status_code == 409
+        agents = (await admin.get("/api/admin/agents")).json()["items"]
+        refreshed = {row["id"]: row["revision"] for row in agents}
+        assert refreshed == {first: 1, second: 2}
+        result = await admin.post(endpoint, json={"expected_revisions": refreshed})
+        assert result.json() == {"deleted_agents": 2}
 
 
 async def test_agent_batch_keeps_versions_running_tasks_and_history(app):
@@ -56,6 +85,10 @@ async def test_agent_batch_keeps_versions_running_tasks_and_history(app):
         version_id = str(uuid.uuid4())
         task_id = str(uuid.uuid4())
         async with app.state.db.sessions.begin() as session:
+            candidate = AgentVersion(agent_id=draft, definition=DEFINITION)
+            session.add(candidate)
+            await session.flush()
+            (await session.get(AgentDefinition, draft)).candidate_version = candidate.id
             session.add(
                 AgentVersion(id=version_id, agent_id=published, definition=DEFINITION)
             )
@@ -74,7 +107,8 @@ async def test_agent_batch_keeps_versions_running_tasks_and_history(app):
             row.inputs.execution_spec["definition"] = {}
             session.add(row)
         response = await admin.post(
-            "/api/admin/agents/delete", json={"agent_ids": [draft, published, draft]}
+            "/api/admin/agents/delete",
+            json={"expected_revisions": {draft: 1, published: 1}},
         )
         assert response.status_code == 200, response.text
         assert response.json() == {"deleted_agents": 2}
@@ -93,6 +127,14 @@ async def test_agent_batch_keeps_versions_running_tasks_and_history(app):
         assert (await admin.get("/api/admin/overview")).json()["counts"]["agents"] == 1
         assert (await owner.get(f"/api/tasks/{task_id}")).status_code == 200
         async with app.state.db.sessions() as session:
+            for identifier in (draft, published):
+                agent = await session.get(AgentDefinition, identifier)
+                assert agent.archived
+                assert agent.candidate_version is None
+                assert agent.published_version is None
+            assert (
+                await session.get(AgentVersion, candidate.id)
+            ).definition == DEFINITION
             assert (
                 await session.get(AgentVersion, version_id)
             ).definition == DEFINITION
@@ -102,7 +144,8 @@ async def test_agent_batch_keeps_versions_running_tasks_and_history(app):
             assert task.prompt == "保留已接收的任务"
             assert (await session.get(AgentDefinition, unrelated)).archived is False
         retry = await admin.post(
-            "/api/admin/agents/delete", json={"agent_ids": [draft, published]}
+            "/api/admin/agents/delete",
+            json={"expected_revisions": {draft: 1, published: 1}},
         )
-        assert retry.status_code == 200
-        assert retry.json() == {"deleted_agents": 0}
+        assert retry.status_code == 409
+        assert all(row["revision"] == 2 for row in archived["items"])

@@ -134,7 +134,8 @@ export function useTaskObservation(taskId: string) {
               }
             },
             connection: (connection, error) => {
-              if (!controller.signal.aborted)
+              // A reopened stream can still be serving stale decisions until its first snapshot.
+              if (!controller.signal.aborted && connection !== "live")
                 setFeed((previous) => ({ ...previous, connection, error }));
             },
           },

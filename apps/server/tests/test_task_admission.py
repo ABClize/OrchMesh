@@ -8,7 +8,14 @@ from test_task_coordination import answer_for, published, question, series
 
 from orchmesh.platform.coordination import delegate
 from orchmesh.platform.pauses import pause
-from orchmesh.storage import Conversation, Delegation, PendingAction, Task, TaskInput
+from orchmesh.storage import (
+    Conversation,
+    Delegation,
+    Operation,
+    PendingAction,
+    Task,
+    TaskInput,
+)
 
 
 async def test_failed_admission_rolls_back_entire_request_including_title(app):
@@ -33,23 +40,28 @@ async def test_failed_admission_rolls_back_entire_request_including_title(app):
         ).status_code == 202
 
 
-async def test_failed_delegation_never_leaves_an_orphan_or_steals_the_key(app):
+async def test_failed_delegation_rolls_back_task_assignment_and_receipt(app):
     async with aclosing(await authenticated(app)) as client:
         service, root = await series(app, client, 0)
         agent = await published(service, root.owner)
         post = service.client.enqueue_in_transaction
         post.side_effect = RuntimeError("unavailable")
         with pytest.raises(RuntimeError, match="unavailable"):
-            await delegate(service, root, "call", agent, "first", "key")
+            await delegate(service, root, "call", agent, "first", delivery="report")
         async with service.db.sessions() as session:
-            for model, n in [(Task, 1), (TaskInput, 1), (Delegation, 0)]:
+            for model, n in [
+                (Task, 1),
+                (TaskInput, 1),
+                (Delegation, 0),
+                (Operation, 0),
+            ]:
                 assert (
                     await session.scalar(select(func.count()).select_from(model)) == n
                 )
         post.side_effect = None
-        assert not (await delegate(service, root, "call", agent, "second", "key"))[
-            "reused"
-        ]
+        assert not (
+            await delegate(service, root, "call", agent, "second", delivery="report")
+        )["reused"]
 
 
 async def test_answer_and_wakeup_rollback_allow_a_different_retry(app):

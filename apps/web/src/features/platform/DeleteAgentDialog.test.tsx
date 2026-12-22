@@ -16,6 +16,8 @@ const agent: Agent = {
   published_version: null,
   has_unpublished_changes: true,
   draft_error: null,
+  revision: 4,
+  candidate_version: "candidate-1",
   description: "",
   draft: { name: "销售助手", description: "", instructions: "分析销售" },
 };
@@ -49,5 +51,8 @@ test("cancel never deletes; failed deletion stays open and can retry", async () 
   expect(onDeleted).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole("button", { name: "确认删除" }));
   await vi.waitFor(() => expect(onDeleted).toHaveBeenCalledOnce());
-  expect(platformRequest).toHaveBeenLastCalledWith("/agents/sample", "DELETE");
+  expect(platformRequest).toHaveBeenLastCalledWith(
+    "/agents/sample?expected_revision=4",
+    "DELETE",
+  );
 });

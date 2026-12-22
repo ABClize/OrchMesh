@@ -425,3 +425,21 @@ test("a new Task revision rereads input even if the sampled terminal status is u
   await tick(6000);
   expect(platformRequest).toHaveBeenCalledTimes(2);
 });
+
+test("explains omitted history and private data without displaying preferences", async () => {
+  vi.mocked(platformRequest).mockResolvedValue({
+    available: true,
+    snapshot: snapshot({
+      omitted_messages: 12,
+      context: {
+        policy: "v2.8",
+        check_preferences_at_send: true,
+        check_history_at_send: true,
+      },
+    }),
+  });
+  page();
+  expect(await screen.findByText(/省略了开头 12 条记录/)).toHaveTextContent(
+    /不显示个人偏好正文.*历史依据在发送前按权限筛选/,
+  );
+});

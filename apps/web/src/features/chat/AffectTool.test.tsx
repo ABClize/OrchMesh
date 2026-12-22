@@ -75,28 +75,41 @@ test("unregistered plugin names stay distinguishable and are never guessed from 
   expect(toolLabel("constructor")).toBe("constructor");
 });
 
-test("successful saved agent opens its own configuration without running or publishing", () => {
-  const listener = vi.fn();
-  window.addEventListener("orchmesh:agent-draft", listener);
-  const saved = {
-    kind: "orchmesh.agent-draft",
-    status: "draft",
-    draft_id: "own-agent",
-    definition: { name: "周报助手", description: "整理周报" },
-  };
-  render(
-    <AffectTool
-      {...props({ type: "complete" })}
-      toolName="save_agent_draft"
-      result={JSON.stringify(saved)}
-    />,
-  );
-  fireEvent.click(screen.getByRole("button", { name: "查看配置" }));
-  expect(listener.mock.calls[0][0].detail).toBe("own-agent");
-  expect(screen.queryByRole("button", { name: "发布" })).toBeNull();
-  expect(card).not.toHaveBeenCalled();
-  window.removeEventListener("orchmesh:agent-draft", listener);
-});
+test.each(["save_agent_draft", "list_agent_drafts"])(
+  "%s card opens its own configuration without running or publishing",
+  (toolName) => {
+    const listener = vi.fn();
+    window.addEventListener("orchmesh:agent-draft", listener);
+    const saved = {
+      kind: "orchmesh.agent-draft",
+      status: "draft",
+      draft_id: "own-agent",
+      card_id: "save-one",
+      changed_fields: [],
+      revision: 5,
+      definition: {
+        name: "周报助手",
+        description: "整理周报",
+        instructions: "整理",
+      },
+    };
+    render(
+      <AffectTool
+        {...props({ type: "complete" })}
+        toolName={toolName}
+        result={JSON.stringify(saved)}
+      />,
+    );
+    expect(
+      screen.getByText(/发布后所有平台用户可用 · 任务复用已关闭/),
+    ).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "查看配置" }));
+    expect(listener.mock.calls[0][0].detail).toBe("own-agent");
+    expect(screen.queryByRole("button", { name: "发布" })).toBeNull();
+    expect(card).not.toHaveBeenCalled();
+    window.removeEventListener("orchmesh:agent-draft", listener);
+  },
+);
 
 test("failed save never renders a saved agent card", () => {
   render(

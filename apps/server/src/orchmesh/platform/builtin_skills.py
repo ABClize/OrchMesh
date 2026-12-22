@@ -12,27 +12,43 @@ from ..storage import Skill, SkillInstallation, SkillRevision, User
 
 RESOURCES = {
     "skill-creator": "skill-creator-ca45fc49.json",
-    "agent-creator": "agent-creator-v8.json",
+    "agent-creator": "agent-creator-v11.json",
 }
 PROTECTED = "系统内置技能随应用提供，不能修改、停用、删除或移除。"
 
 
+def _load(name, resource):
+    bundle = json.loads(resource.read_text(encoding="utf-8"))
+    digest = hashlib.sha256(
+        json.dumps(bundle["files"], sort_keys=True).encode()
+    ).hexdigest()
+    if digest != bundle["revision"] or bundle["definition"]["name"] != name:
+        raise RuntimeError(f"Invalid built-in Skill bundle: {name}")
+    return bundle
+
+
 @lru_cache
 def bundles():
-    result = {}
-    for name, path in RESOURCES.items():
-        bundle = json.loads(
-            files("orchmesh")
-            .joinpath("resources/default-skills", path)
-            .read_text(encoding="utf-8")
-        )
-        digest = hashlib.sha256(
-            json.dumps(bundle["files"], sort_keys=True).encode()
-        ).hexdigest()
-        if digest != bundle["revision"] or bundle["definition"]["name"] != name:
-            raise RuntimeError(f"Invalid built-in Skill bundle: {name}")
-        result[name] = bundle
-    return result
+    directory = files("orchmesh").joinpath("resources/default-skills")
+    return {
+        name: _load(name, directory.joinpath(path)) for name, path in RESOURCES.items()
+    }
+
+
+@lru_cache
+def packaged_definition(name: str, revision: str) -> dict | None:
+    """Only the application distribution can contribute creator instructions."""
+    if name not in RESOURCES:
+        return None
+    current = bundles()[name]
+    if revision == current["revision"]:
+        return current["definition"]
+    for resource in files("orchmesh").joinpath("resources/default-skills").iterdir():
+        if resource.name.startswith(name + "-") and resource.name.endswith(".json"):
+            candidate = _load(name, resource)
+            if candidate["revision"] == revision:
+                return candidate["definition"]
+    return None
 
 
 async def ensure_builtins(session):

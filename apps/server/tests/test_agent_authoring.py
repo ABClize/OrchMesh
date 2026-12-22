@@ -38,6 +38,11 @@ async def test_author_tools_reject_implicit_casts_and_injected_parameters(app):
             ("list_agent_drafts", {"owner_id": str(owner)}),
             ("save_agent_draft", {"id": None}),
             ("save_agent_draft", {"tools": None}),
+            ("save_agent_draft", {"shareable": 1}),
+            ("save_agent_draft", {"example": " "}),
+            ("save_agent_draft", {"published_version": "fake"}),
+            ("list_agent_drafts", {"action": "submit"}),
+            ("list_agent_drafts", {"action": "trial", "example": "x" * 32001}),
             ("save_agent_draft", {"skills": [{"id": "s", "revision": "r", "x": 1}]}),
             ("save_agent_draft", {"mcps": [{"id": "m", "token": "forged"}]}),
             ("save_skill_draft", {"path": "draft", "id": "s", "version": True}),
@@ -63,10 +68,12 @@ async def test_author_lists_page_after_ownership_and_search_filters(app):
                     AgentDefinition(
                         id=name,
                         owner_id=uuid.uuid4() if name == "foreign" else owner,
-                        name=name,
                         archived=name == "hidden",
-                        description="x" * 1000 + "核对订单",
-                        draft={"instructions": "private"},
+                        draft={
+                            "name": name,
+                            "description": "x" * 1000 + "核对订单",
+                            "instructions": "private",
+                        },
                     )
                 )
         for name in ("hidden", "foreign"):
@@ -192,7 +199,10 @@ async def test_skill_queries_keep_user_marketplace_and_task_scopes_separate(
             },
             "catalog-binding",
         )
-        assert bound["definition"]["skills"][0]["id"] == catalog_only["id"]
+        assert (
+            bound.metadata["agent_card"]["definition"]["skills"][0]["id"]
+            == catalog_only["id"]
+        )
         current = await execute_tool(
             manager, task, "find_skill", {"scope": "current"}, "current"
         )
@@ -246,7 +256,7 @@ async def test_current_skill_query_keeps_the_tasks_frozen_version(app, monkeypat
 
 @pytest.mark.parametrize(
     ("tools", "expected"),
-    [(None, ["execution", "web"]), ([], []), (["collaboration"], ["collaboration"])],
+    [(None, []), ([], []), (["collaboration"], ["collaboration"])],
 )
 async def test_authoring_defaults_and_edits_keep_explicit_tool_choices(
     app, monkeypatch, tools, expected
@@ -263,21 +273,22 @@ async def test_authoring_defaults_and_edits_keep_explicit_tool_choices(
         if tools is not None:
             args["tools"] = tools
         saved = await execute_tool(manager, task, "save_agent_draft", args, "create")
-        assert saved["definition"]["tools"] == expected
+        assert saved.metadata["agent_card"]["definition"]["tools"] == expected
         updated = await execute_tool(
             manager,
             task,
             "save_agent_draft",
             dict(
-                id=saved["draft_id"],
+                id=saved.return_value["draft_id"],
+                expected_revision=saved.return_value["revision"],
                 name="Helper",
                 description="",
                 instructions="Updated work",
             ),
             "edit",
         )
-        assert updated["draft_id"] == saved["draft_id"]
-        assert updated["definition"]["tools"] == expected
+        assert updated.return_value["draft_id"] == saved.return_value["draft_id"]
+        assert updated.metadata["agent_card"]["definition"]["tools"] == expected
 
 
 async def test_default_orchmesh_saves_owned_drafts_without_publishing(app, monkeypatch):
@@ -299,27 +310,60 @@ async def test_default_orchmesh_saves_owned_drafts_without_publishing(app, monke
             knowledge_ids=[],
         )
         saved = await execute_tool(manager, task, "save_agent_draft", args, "save")
-        assert saved["kind"] == "orchmesh.agent-draft"
+        assert saved.return_value["kind"] == "orchmesh.agent-draft"
         assert (
             await execute_tool(manager, task, "save_agent_draft", args, "save") == saved
         )
         with pytest.raises(ValueError, match="identity conflict"):
             await execute_tool(manager, task, "save_agent_draft", {}, "save")
         listing = await execute_tool(manager, task, "list_agent_drafts", {}, "list")
-        assert listing["agents"][0]["id"] == saved["draft_id"]
+        assert listing["agents"][0]["id"] == saved.return_value["draft_id"]
         assert "Edit faithfully" not in str(listing)
         full = await execute_tool(
-            manager, task, "list_agent_drafts", {"id": saved["draft_id"]}, "read"
+            manager,
+            task,
+            "list_agent_drafts",
+            {"id": saved.return_value["draft_id"]},
+            "read",
         )
-        assert full["agents"][0]["draft"] == saved["definition"]
+        assert full["agents"][0]["draft"] == saved.metadata["agent_card"]["definition"]
         updated = await execute_tool(
             manager,
             task,
             "save_agent_draft",
-            {**args, "id": saved["draft_id"], "description": "Updated"},
+            {
+                **args,
+                "id": saved.return_value["draft_id"],
+                "expected_revision": full["agents"][0]["revision"],
+                "description": "Updated",
+            },
             "update",
         )
-        assert updated["definition"]["description"] == "Updated"
+        assert updated.metadata["agent_card"]["definition"]["description"] == "Updated"
+        assert updated.return_value["revision"] == saved.return_value["revision"] + 1
+        path = f"/api/agents/{saved.return_value['draft_id']}"
+        edit = await client.put(
+            path,
+            json={
+                **updated.metadata["agent_card"]["definition"],
+                "instructions": "Changed on the web",
+                "expected_revision": updated.return_value["revision"],
+            },
+        )
+        edit.raise_for_status()
+        with pytest.raises(ValueError, match="STALE_DRAFT"):
+            await execute_tool(
+                manager,
+                task,
+                "save_agent_draft",
+                {
+                    "id": saved.return_value["draft_id"],
+                    "expected_revision": updated.return_value["revision"],
+                    "instructions": "Stale chat edit",
+                },
+                "stale",
+            )
+        assert (await client.get(path)).json()["draft"] == edit.json()["draft"]
         async with app.state.db.sessions() as session:
             drafts = list(await session.scalars(select(AgentDefinition)))
             assert len(drafts) == 1
@@ -358,6 +402,7 @@ async def test_authoring_can_list_bind_and_preserve_shared_mcp_connections(
         async with manager.db.sessions.begin() as session:
             row = await session.get(McpServer, connection["id"])
             row.last_probe = {
+                "catalog_revision": "a" * 64,
                 "ok": True,
                 "tools": [
                     {"name": f"mcp__research__tool_{i}", "description": "a" * 1000}
@@ -394,17 +439,30 @@ async def test_authoring_can_list_bind_and_preserve_shared_mcp_connections(
         saved = await execute_tool(
             manager, task, "save_agent_draft", args, "create-mcp"
         )
-        assert saved["definition"]["mcps"] == args["mcps"]
-        changed = {**args, "id": saved["draft_id"], "instructions": "Updated"}
+        assert saved.metadata["agent_card"]["definition"]["mcps"] == args["mcps"]
+        changed = {
+            **args,
+            "id": saved.return_value["draft_id"],
+            "expected_revision": saved.return_value["revision"],
+            "instructions": "Updated",
+        }
         changed.pop("mcps")
         updated = await execute_tool(
             manager, task, "save_agent_draft", changed, "edit-mcp"
         )
-        assert updated["definition"]["mcps"] == args["mcps"]
+        assert updated.metadata["agent_card"]["definition"]["mcps"] == args["mcps"]
         cleared = await execute_tool(
-            manager, task, "save_agent_draft", {**changed, "mcps": []}, "clear-mcp"
+            manager,
+            task,
+            "save_agent_draft",
+            {
+                **changed,
+                "expected_revision": updated.return_value["revision"],
+                "mcps": [],
+            },
+            "clear-mcp",
         )
-        assert cleared["definition"]["mcps"] == []
+        assert cleared.metadata["agent_card"]["definition"]["mcps"] == []
 
 
 async def test_agent_authoring_checks_saved_task_and_resource_ownership(
@@ -430,7 +488,9 @@ async def test_agent_authoring_checks_saved_task_and_resource_ownership(
             )
             session.add(
                 AgentDefinition(
-                    id="foreign-agent", owner_id=foreign, name="Other", draft=args
+                    id="foreign-agent",
+                    owner_id=foreign,
+                    draft={**args, "name": "Other"},
                 )
             )
             task = await session.get(Task, tid)
@@ -506,3 +566,161 @@ def change_author(task, field, value):
             value = {**spec["definition"], field: value}
             field = "definition"
         task.inputs.execution_spec = {**spec, field: value}
+
+
+async def test_draft_action_is_only_a_card_and_never_edits_or_runs(app):
+    from scenarios import admit
+
+    manager = configure(app)
+    async with aclosing(await authenticated(app)) as client:
+        _, _, tid = await admit(manager, client)
+        async with manager.db.sessions() as session:
+            task = await session.get(Task, tid)
+        args = {"name": "核对", "instructions": "只报告差额", "shareable": True}
+        saved = await execute_tool(manager, task, "save_agent_draft", args, "new")
+        identifier = saved.return_value["draft_id"]
+        ref = {"id": identifier}
+        edit = {**ref, "expected_revision": 1}
+        for i, bad in enumerate(
+            [
+                {"action": "trial"},
+                {**ref, "example": "试试"},
+                {**ref, "action": "publish", "example": "立即发布"},
+            ]
+        ):
+            with pytest.raises(ValueError, match="INVALID_DRAFT_ACTION"):
+                await execute_tool(manager, task, "list_agent_drafts", bad, str(i))
+        with pytest.raises(ValueError, match="EMPTY_DRAFT_EDIT"):
+            await execute_tool(
+                manager, task, "save_agent_draft", {**edit, "example": "试试"}, "empty"
+            )
+
+        no_change = await execute_tool(
+            manager, task, "save_agent_draft", {**edit, "tools": []}, "same"
+        )
+        assert no_change.return_value["revision"] == 1
+        assert no_change.return_value["changed_fields"] == []
+        action = await execute_tool(
+            manager,
+            task,
+            "list_agent_drafts",
+            {**ref, "action": "trial", "example": "订单样例"},
+            "trial",
+        )
+        card = action.metadata["agent_card"]
+        assert card["example"] == "订单样例"
+        assert card["definition"]["shareable"]
+        assert "订单样例" not in str(card["definition"])
+        assert {"example", "definition", "card_id"}.isdisjoint(action.return_value)
+        assert action.return_value["action"] == "trial"
+        assert action.return_value["revision"] == 1
+        assert len((await client.get("/api/conversations")).json()) == 1
+        updated = await execute_tool(
+            manager, task, "save_agent_draft", {**edit, "shareable": False}, "unshare"
+        )
+        assert updated.return_value["changed_fields"] == ["shareable"]
+        assert updated.return_value["revision"] == 2
+
+
+async def test_publication_audience_is_independent_of_reuse_and_requires_trial(app):
+    from scenarios import admit
+
+    manager = configure(app)
+    async with aclosing(await authenticated(app)) as client:
+        _, _, tid = await admit(manager, client)
+        async with manager.db.sessions() as session:
+            task = await session.get(Task, tid)
+        for reuse in (False, True):
+            saved = await execute_tool(
+                manager,
+                task,
+                "save_agent_draft",
+                {"name": "标注", "instructions": "标注", "shareable": reuse},
+                f"save-{reuse}",
+            )
+            receipt = saved.return_value
+            assert receipt["publication_scope"] == "所有平台用户"
+            assert ("允许同一主任务内复用" in receipt["task_reuse"]) is reuse
+            if not reuse:
+                assert "仍可直接使用和接受普通委派" in receipt["task_reuse"]
+            assert not receipt["has_successful_trial"]
+            ref = {"id": receipt["draft_id"]}
+            # Neither a missing candidate nor the mere presence of a candidate
+            # proves the author has a successful trial to select.
+            for candidate in (None, str(uuid.uuid4())):
+                async with manager.db.sessions.begin() as session:
+                    agent = await session.get(AgentDefinition, ref["id"])
+                    agent.candidate_version = candidate
+                action = await execute_tool(
+                    manager,
+                    task,
+                    "list_agent_drafts",
+                    {**ref, "action": "publish"},
+                    f"review-{reuse}-{candidate}",
+                )
+                assert action.metadata["agent_card"]["action"] == "trial"
+                assert "仅作者" in action.return_value["next_step"]
+                assert not action.return_value["has_successful_trial"]
+                assert action.return_value["published_version"] is None
+                detail = await execute_tool(
+                    manager, task, "list_agent_drafts", ref, "check"
+                )
+                for field in (
+                    "publication_scope",
+                    "task_reuse",
+                    "has_successful_trial",
+                ):
+                    assert detail["agents"][0][field] == receipt[field]
+
+
+@pytest.mark.parametrize("change", ["unchanged", "newer", "archived", "oversized"])
+async def test_failed_task_keeps_only_a_scoped_committed_draft_hint(app, change):
+    from scenarios import admit
+
+    from orchmesh.platform.builtin_skills import ensure_builtins
+    from orchmesh.platform.lifecycle import finish
+
+    manager = configure(app)
+    async with manager.db.sessions.begin() as session:
+        await ensure_builtins(session)
+    async with aclosing(await authenticated(app)) as client:
+        owner, cid, tid = await admit(manager, client, text="Create private assistant")
+        async with manager.db.sessions() as session:
+            task = await session.get(Task, tid)
+        saved = await execute_tool(
+            manager,
+            task,
+            "save_agent_draft",
+            {
+                "name": "Example",
+                "instructions": "private rules",
+                "example": "x" * 513 if change == "oversized" else "sample",
+            },
+            "save",
+        )
+        identifier = saved.return_value["draft_id"]
+        async with manager.db.sessions.begin() as session:
+            task = await session.get(Task, tid)
+            await finish(
+                session, manager, Claim.current(task), "failed", {"error": "timeout"}
+            )
+            row = await session.get(AgentDefinition, identifier)
+            if change == "newer":
+                row.revision += 1
+            if change == "archived":
+                row.archived = True
+        next_id = await manager.admit(owner, cid, "Try again", "continue")
+        _, _, other = await admit(manager, client, request_id="elsewhere")
+        async with manager.db.sessions() as session:
+            task = await session.get(Task, next_id)
+            turn = await prepare(session, task, Claim.current(task))
+            assert task.inputs.start_after_entry is None
+            assert "private rules" not in turn.material
+            expected = {"draft_id": identifier, "saved_revision": 1}
+            if change == "unchanged":
+                expected["example"] = "sample"
+            hint = json.loads(turn.material or "{}").get("interrupted_draft")
+            assert hint == (None if change == "archived" else expected)
+            assert not (await session.get(Task, other)).inputs.execution_spec.get(
+                "interrupted_draft"
+            )

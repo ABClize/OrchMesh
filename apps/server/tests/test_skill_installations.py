@@ -7,7 +7,7 @@ from test_models import profiles
 from test_skills import bundle
 
 from orchmesh.accounts import UserCreate, create_account
-from orchmesh.platform.catalog import freeze_definition
+from orchmesh.platform.publication import freeze_definition
 from orchmesh.storage import (
     AgentDefinition,
     AgentVersion,

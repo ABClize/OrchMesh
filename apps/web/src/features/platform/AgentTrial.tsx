@@ -1,7 +1,6 @@
 import { lazy, Suspense, useEffect, useState } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { PanelRight, Pencil, RotateCcw } from "lucide-react";
-import type { components } from "@/lib/api-schema";
 import { platformRequest } from "@/lib/platform";
 import { requestNavigation } from "@/lib/unsavedChanges";
 import { Button } from "@/components/ui/button";
@@ -15,66 +14,92 @@ import { Workbench } from "@/features/workspace/Workbench";
 import { useFiles } from "@/features/workspace/files";
 import { useDetails } from "@/features/observation/detailsStore";
 import { AgentEditor } from "./AgentEditor";
-import { useCatalogAction, type Agent } from "./catalog";
+import { startTrial, useTrialConversations, type Agent } from "./catalog";
 
 const Chat = lazy(() =>
   import("@/features/chat/Chat").then((m) => ({ default: m.Chat })),
 );
 
 export function AgentTrial({
-  agent,
+  agentId,
   conversationId,
   ownerId,
   onUnauthorized,
   onClose,
   onRestarted,
 }: {
-  agent: Agent;
+  agentId: string;
   conversationId: string;
   ownerId: string;
   onUnauthorized: () => void;
-  onClose: () => void;
+  onClose?: () => void;
   onRestarted: (id: string) => void;
 }) {
   const query = useQueryClient();
   const [editing, setEditing] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [changed, setChanged] = useState(false);
   const running = useChat((state) => state.status === "running");
   const detailsOpen = useDetails(
     (state) => state.open && state.target?.conversationId === conversationId,
   );
-  const { busy, error, action } = useCatalogAction();
+  const {
+    mutate: restart,
+    isPending: busy,
+    error,
+  } = useMutation({
+    mutationFn: startTrial,
+    onSuccess: () =>
+      query.invalidateQueries({ queryKey: ["conversations", ownerId] }),
+    onError: () => query.invalidateQueries({ queryKey: ["agents"] }),
+  });
   const detail = useQuery({
-    queryKey: ["agents", "draft", agent.id],
-    initialData: agent,
+    queryKey: ["agents", "draft", agentId],
+    initialData: () =>
+      query
+        .getQueryData<Agent[]>(["agents", "mine"])
+        ?.find((agent) => agent.id === agentId),
     queryFn: ({ signal }) =>
-      platformRequest<Agent>(`/agents/${agent.id}`, "GET", undefined, signal),
+      platformRequest<Agent>(`/agents/${agentId}`, "GET", undefined, signal),
   });
-  const conversations = useQuery({
-    queryKey: ["conversations", ownerId],
-    queryFn: ({ signal }) =>
-      platformRequest<components["schemas"]["ConversationRead"][]>(
-        "/conversations",
-        "GET",
-        undefined,
-        signal,
-      ),
-  });
+  const conversations = useTrialConversations(ownerId, !!onClose);
   const current = detail.data;
   const conversation = conversations.data?.find(
     (item) => item.id === conversationId,
   );
+  const stale =
+    current &&
+    conversation?.trial_revision != null &&
+    (conversation.trial_revision !== current.revision ||
+      (conversation.agent_version != null &&
+        conversation.agent_version !== current.candidate_version));
   const directoryId = conversation?.directory_id ?? null;
+  const inLibrary = !!onClose;
   useEffect(() => {
+    if (!inLibrary) return;
     useFiles.getState().setProject(directoryId);
     return () => useFiles.getState().setProject(null);
-  }, [directoryId, conversationId]);
+  }, [directoryId, conversationId, inLibrary]);
+  const chat = (
+    <Suspense fallback={<LoadingNotice label="正在加载试运行对话…" />}>
+      <Chat
+        key={conversationId}
+        id={conversationId}
+        ownerId={ownerId}
+        trial
+        versionBlocked={(!current || detail.isError || stale) && !running}
+        onUnauthorized={onUnauthorized}
+        reasoning={conversation?.reasoning ?? "default"}
+        modelId={conversation?.model_id}
+      />
+    </Suspense>
+  );
   return (
     <section className="flex min-h-0 flex-1 flex-col" aria-label="草稿试运行">
-      <PageBack onClick={() => requestNavigation(onClose)}>
-        返回智能体库
-      </PageBack>
+      {onClose && (
+        <PageBack onClick={() => requestNavigation(onClose)}>
+          返回智能体库
+        </PageBack>
+      )}
       <div className="shrink-0 border-b px-4 py-4 sm:px-6">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="min-w-0">
@@ -82,16 +107,20 @@ export function AgentTrial({
               <Badge variant="secondary">草稿试运行</Badge>
               <span className="text-xs text-muted-foreground">仅自己可用</span>
             </div>
-            <h1 className="break-words text-lg font-medium">{current.name}</h1>
+            <h1 className="break-words text-lg font-medium">
+              {current?.name ?? "草稿试运行"}
+            </h1>
             <p className="mt-1 text-sm text-muted-foreground">
-              测试当前已保存的草稿，确认效果后再发布。
+              {conversation?.agent_version
+                ? "试运行版本 " + conversation.agent_version.slice(0, 8)
+                : "发送首条示例后，将固定试运行版本。"}
             </p>
           </div>
           <div className="flex flex-wrap gap-2">
             <Button
               variant="outline"
               size="sm"
-              disabled={busy || current.archived}
+              disabled={busy || !current || detail.isError || current.archived}
               onClick={() => setEditing(true)}
             >
               <Pencil />
@@ -101,74 +130,63 @@ export function AgentTrial({
               variant="outline"
               size="sm"
               disabled={
-                busy || running || !!current.draft_error || current.archived
+                busy ||
+                running ||
+                !current ||
+                detail.isError ||
+                !!current.draft_error ||
+                current.archived
               }
-              onClick={() =>
-                void action(async () => {
-                  const created = await platformRequest<{ id: string }>(
-                    "/conversations",
-                    "POST",
-                    { agent_id: `draft:${agent.id}` },
-                  );
-                  onRestarted(created.id);
-                  setChanged(false);
-                  await query.invalidateQueries({
-                    queryKey: ["conversations", ownerId],
-                  });
-                })
-              }
+              onClick={() => {
+                if (current)
+                  restart(current, { onSuccess: ({ id }) => onRestarted(id) });
+              }}
             >
               <RotateCcw />
               {busy ? "正在准备…" : "重新试运行"}
             </Button>
-            <Button
-              variant="outline"
-              size="sm"
-              aria-expanded={detailsOpen}
-              aria-controls="conversation-details"
-              data-details-trigger
-              onClick={() =>
-                detailsOpen
-                  ? useDetails.getState().close()
-                  : useDetails.getState().show({ conversationId })
-              }
-            >
-              <PanelRight />
-              详情
-            </Button>
+            {inLibrary && (
+              <Button
+                variant="outline"
+                size="sm"
+                aria-expanded={detailsOpen}
+                aria-controls="conversation-details"
+                data-details-trigger
+                onClick={() =>
+                  detailsOpen
+                    ? useDetails.getState().close()
+                    : useDetails.getState().show({ conversationId })
+                }
+              >
+                <PanelRight />
+                详情
+              </Button>
+            )}
           </div>
         </div>
         <p className="mt-3 text-xs text-muted-foreground">
-          重新试运行会开启新的测试对话，方便验证修改后的效果。
+          试运行使用独立对话，不读写个人记忆。修改草稿后，请重新试运行。
         </p>
-        {changed && (
+        {stale && (
           <p role="status" className="mt-2 text-sm">
-            草稿已保存，可以重新试运行验证修改。
+            当前草稿已变更。请重新试运行，已有示例仍可查看。
           </p>
         )}
-        {(error || detail.error || current.draft_error) && (
+        {(error || detail.error || current?.draft_error) && (
           <Alert variant="destructive" className="mt-3">
             <AlertDescription>
-              {error || detail.error?.message || current.draft_error}
+              {error?.message || detail.error?.message || current?.draft_error}
             </AlertDescription>
           </Alert>
         )}
       </div>
-      <Workbench conversationId={conversationId}>
-        <div className="flex h-full min-h-0 flex-col">
-          <Suspense fallback={<LoadingNotice label="正在加载试运行对话…" />}>
-            <Chat
-              key={conversationId}
-              id={conversationId}
-              ownerId={ownerId}
-              trial
-              onUnauthorized={onUnauthorized}
-              reasoning={conversation?.reasoning ?? "default"}
-              modelId={conversation?.model_id}
-            />
-          </Suspense>
-        </div>
-      </Workbench>
+      {inLibrary ? (
+        <Workbench conversationId={conversationId}>
+          <div className="flex h-full min-h-0 flex-col">{chat}</div>
+        </Workbench>
+      ) : (
+        chat
+      )}
       <Sheet
         open={editing}
         onOpenChange={(open) => {
@@ -179,12 +197,11 @@ export function AgentTrial({
           showCloseButton={false}
           className="gap-0 data-[side=right]:w-full data-[side=right]:sm:max-w-3xl"
         >
-          {editing && (
+          {editing && current && (
             <AgentEditor
               agent={current}
               presentation="sheet"
               onBusyChange={setSaving}
-              onSaved={() => setChanged(true)}
               onClose={() => setEditing(false)}
             />
           )}

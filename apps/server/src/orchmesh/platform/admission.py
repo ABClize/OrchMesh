@@ -1,19 +1,26 @@
 """Freeze one authorized task and enqueue it in the same PostgreSQL transaction."""
 
-import copy
-import hashlib
 import uuid
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from typing import Annotated
 
 from fastapi import HTTPException
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    ValidationInfo,
+    field_validator,
+)
 from sqlalchemy import or_, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..config import Settings
 from ..prompt_settings import read_prompts
 from ..storage import (
-    AgentDefinition,
-    AgentVersion,
     Artifact,
     Conversation,
     McpServer,
@@ -24,10 +31,21 @@ from ..storage import (
     User,
 )
 from .artifacts import collected_outputs
+from .authoring import interrupted_draft
 from .capabilities import authorize_invocation, request_identity, select_capabilities
-from .catalog import freeze_definition
+from .delivery import Delivery, available_deliveries
 from .dispatch import Dispatch
-from .mcp import bound_servers
+from .mcp import bound_servers, decrypt
+from .mcp_grants import connection_grant
+from .operations import identity
+from .publication import (
+    Revision,
+    RevisionCheck,
+    active_agent,
+    live_version,
+    trial_version,
+)
+from .result_schema import InvalidSchema, freeze_schema
 from .skills import default_assistant_skills, freeze_skills
 from .web_tools import search_route
 
@@ -43,9 +61,63 @@ class Submission(BaseModel):
     version_id: str | None = None
 
 
+class TrialRequest(RevisionCheck):
+    prompt: str = Field(max_length=32000, pattern=r"\S")
+    request_id: str = Field(max_length=128, pattern=r"\S")
+    card_id: uuid.UUID
+
+
+class TrialSubmission(Submission):
+    # The request may be replayed after the candidate changed or went live.
+    expected_revision: Revision
+    card_id: uuid.UUID
+
+
+class TrialStarted(BaseModel):
+    conversation_id: str
+    task_id: str
+    version_id: str
+    revision: Revision
+
+
+class InvalidResultSchema(HTTPException):
+    """Only public guidance about the declaration, never values from a result."""
+
+
+ShareTitle = Annotated[
+    str,
+    StringConstraints(
+        strip_whitespace=True, min_length=1, max_length=140, pattern=r"^[^\r\n]+$"
+    ),
+]
+
+
+class DelegatedSubmission(Submission):
+    share_as: ShareTitle | None = None
+    delivery: Delivery
+    result_schema: dict | None = Field(default=None, validate_default=True)
+
+    @field_validator("result_schema")
+    @classmethod
+    def check_schema(cls, value: dict | None, info: ValidationInfo) -> dict | None:
+        if info.data.get("delivery") == "structured":
+            if value is None:
+                raise InvalidResultSchema(
+                    422, "structured 交付需要指定 result_schema。"
+                )
+            try:
+                return freeze_schema(value)
+            except InvalidSchema as exc:
+                raise InvalidResultSchema(422, str(exc)) from None
+        if value is not None:
+            raise InvalidResultSchema(422, "result_schema 只能用于 structured 交付。")
+        return None
+
+
 class ExecutionSpec(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    schema_version: int = 1
+    schema_version: int = 2
+    trial: bool
     agent_id: str | None
     agent_name: str
     definition: dict
@@ -59,6 +131,7 @@ class ExecutionSpec(BaseModel):
     mcps: list[dict]
     checkpoint: str | None
     source_session: str | None
+    interrupted_draft: dict | None = None
 
 
 async def owned_conversation(
@@ -74,14 +147,6 @@ async def owned_conversation(
     if item.archived or item.legacy:
         raise HTTPException(409, "Conversation is read-only")
     return item
-
-
-def check_identity(existing: Task, cid: str, request: Submission) -> None:
-    if (
-        existing.conversation_id != cid
-        or existing.inputs.request_body != request.model_dump(mode="json")
-    ):
-        raise HTTPException(409, "请求编号已被不同的输入使用")
 
 
 async def default_definition(session, user, conversation, text):
@@ -112,85 +177,72 @@ async def default_definition(session, user, conversation, text):
     return result
 
 
-async def select_agent(session, user, selected: str, requested_version: str | None):
-    trial = selected.startswith("draft:")
-    identifier = selected.removeprefix("draft:")
-    agent = await session.get(
-        AgentDefinition, identifier, with_for_update={"read": True}
-    )
-    if not agent or agent.archived or (trial and agent.owner_id != user.id):
-        raise HTTPException(404, "Agent not found")
-    if trial:
-        version = AgentVersion(
-            id=str(uuid.uuid4()),
-            agent_id=agent.id,
-            definition=await freeze_definition(session, agent),
-        )
-        session.add(version)
-    else:
-        if not agent.published_version:
-            raise HTTPException(404, "Published agent not found")
-        if requested_version and requested_version != agent.published_version:
-            raise HTTPException(409, "智能体已更新，请重新确认版本")
-        version = await session.get(AgentVersion, agent.published_version)
-        if not version or version.agent_id != identifier:
-            raise HTTPException(409, "智能体版本不可用")
-        await freeze_skills(session, version.definition.get("skills", []))
-    return agent, version
-
-
-def connection_grant(item: McpServer) -> dict:
-    # Credentials and an on-demand catalog can change independently.
+def _freeze_connection(item: McpServer, settings: Settings) -> dict:
     return {
-        "id": item.id,
-        "name": item.name,
-        "revision": hashlib.sha256(item.encrypted_config.encode()).hexdigest(),
-        "catalog_revision": (item.last_probe or {}).get("catalog_revision"),
+        **connection_grant(item),
+        "tool_loading": decrypt(settings, item)["toolLoading"],
     }
 
 
-async def file_grants(session, conversation, parent, ids):
-    inherited = (conversation.session_fork or {}).get("input_ids", [])
-    query = select(Artifact).where(Artifact.owner_id == conversation.user_id)
-    if parent:
-        if not ids:
-            return []
-        previous = [x["id"] for x in parent.inputs.execution_spec["grants"]]
-        delivered = collected_outputs(
-            conversation.user_id, conversation.id, [parent.id]
-        )
-        query = query.where(
+async def delegable_files(session, parent: Task, ids: set[str]) -> dict[str, dict]:
+    """Intersect frozen inputs and collected outputs with their current manifests."""
+    if not ids:
+        return {}
+    fixed = {x["id"]: x for x in parent.inputs.execution_spec["grants"]}
+    delivered = await collected_outputs(
+        session, parent.owner_id, parent.conversation_id, [parent.id]
+    )
+    rows = await session.scalars(
+        select(Artifact).where(
+            Artifact.owner_id == parent.owner_id,
             Artifact.id.in_(ids),
             or_(
-                Artifact.id.in_(previous),
-                (Artifact.conversation_id == conversation.id)
+                Artifact.id.in_(fixed.keys()),
+                (Artifact.conversation_id == parent.conversation_id)
                 & Artifact.task_id.in_(delivered),
             ),
         )
-    else:
-        # Other branches and subagents' scratch files are never shared implicitly.
-        roots = select(Task.id).where(
-            Task.owner_id == conversation.user_id,
-            Task.parent_id.is_(None),
-            Task.conversation_id == conversation.id,
-            Task.outcome == "succeeded",
+    )
+    available = {}
+    for row in rows:
+        grant = {"id": row.id, "name": row.name, "digest": row.digest}
+        if grant == fixed.get(row.id, grant):
+            available[row.id] = grant
+    return available
+
+
+async def file_grants(session, conversation, parent, ids):
+    if parent:
+        available = await delegable_files(session, parent, set(ids))
+        if len(available) != len(ids):
+            raise HTTPException(404, "Input unavailable")
+        return [available[key] for key in sorted(available)]
+    inherited = (conversation.session_fork or {}).get("input_ids", [])
+    query = select(Artifact).where(Artifact.owner_id == conversation.user_id)
+    # Other branches and subagents' scratch files are never shared implicitly.
+    roots = select(Task.id).where(
+        Task.owner_id == conversation.user_id,
+        Task.parent_id.is_(None),
+        Task.conversation_id == conversation.id,
+        Task.outcome == "succeeded",
+    )
+    delivered = await collected_outputs(
+        session, conversation.user_id, conversation.id, roots
+    )
+    query = query.where(
+        or_(
+            (Artifact.conversation_id == conversation.id)
+            & or_(
+                Artifact.task_id == "input",
+                Artifact.task_id.in_(roots),
+                Artifact.task_id.in_(delivered),
+            ),
+            Artifact.id.in_(inherited),
         )
-        delivered = collected_outputs(conversation.user_id, conversation.id, roots)
-        query = query.where(
-            or_(
-                (Artifact.conversation_id == conversation.id)
-                & or_(
-                    Artifact.task_id == "input",
-                    Artifact.task_id.in_(roots),
-                    Artifact.task_id.in_(delivered),
-                ),
-                Artifact.id.in_(inherited),
-            )
-        )
+    )
     rows = list(await session.scalars(query.order_by(Artifact.id)))
-    if parent and len(rows) != len(ids):
-        raise HTTPException(404, "Input unavailable")
-    return [{"id": row.id, "name": row.name, "digest": row.digest} for row in rows]
+    grants = [{"id": row.id, "name": row.name, "digest": row.digest} for row in rows]
+    return grants
 
 
 async def create_task(
@@ -199,27 +251,48 @@ async def create_task(
     dispatch: Dispatch,
     conversation: Conversation,
     request: Submission,
-    key: str,
+    key: str | None = None,
     *,
     parent: Task | None = None,
     previous: Task | None = None,
     retry_of: str | None = None,
 ) -> Task:
+    if (parent is not None) != isinstance(request, DelegatedSubmission):
+        raise ValueError("A delivery type is required only for a delegation")
+    if (parent is None) != (key is not None):
+        raise ValueError("Only root submissions have a request ID")
     owner = conversation.user_id
     user = await session.get(User, owner)
     if not user or not user.is_active:
         raise HTTPException(403, "Account unavailable")
     prompts = read_prompts(settings)
     selected = request.agent_id
+    trial = parent is None and conversation.trial_revision is not None
     base: dict = {}
     version_id = "assistant-v1"
     try:
         if selected:
-            agent, version = await select_agent(
-                session, user, selected, request.version_id
+            agent = await active_agent(
+                session, selected, trial_owner=owner if trial else None, write=trial
             )
+            if trial:
+                version = await trial_version(session, agent, conversation)
+            else:
+                expected = (
+                    (request.version_id or agent.published_version)
+                    if parent
+                    else conversation.agent_version
+                )
+                version = await live_version(session, agent, expected)
+                await freeze_skills(session, version.definition.get("skills", []))
             version_id, base = version.id, version.definition
-            effective = copy.deepcopy(base)
+            if (
+                isinstance(request, DelegatedSubmission)
+                and request.share_as
+                and base.get("shareable") is not True
+            ):
+                raise HTTPException(422, "此版本未开放共享，请省略 share_as。")
+            effective = dict(base)
             servers = await bound_servers(session, agent.owner_id, base.get("mcps", []))
         else:
             effective = await default_definition(
@@ -239,6 +312,8 @@ async def create_task(
                 request.skills,
                 pinned=bool(selected or conversation.skill_trial),
             )
+            if trial and effective.get("skills", []) != base.get("skills", []):
+                raise HTTPException(422, "试运行只能使用草稿绑定的技能。")
             profile = settings.resolve_model(conversation.model_id)
             if (
                 conversation.reasoning != "default"
@@ -264,10 +339,18 @@ async def create_task(
     # A child has its own independent model history and empty file baseline.
     if parent:
         prior = {}
+    # Only invocation-specific Skill selection can differ from a version.
+    # The original picker input already lives in the request body.
+    definition = effective
+    if selected:
+        definition = {}
+        if effective.get("skills", []) != base.get("skills", []):
+            definition["skills"] = effective["skills"]
     spec = ExecutionSpec(
         agent_id=selected,
+        trial=trial,
         agent_name=effective["name"],
-        definition={k: v for k, v in effective.items() if base.get(k) != v},
+        definition=definition,
         model=model,
         platform_prompt=prompts.platform,
         run_timeout=settings.run_timeout,
@@ -277,10 +360,21 @@ async def create_task(
         task_request_limit=settings.task_request_limit,
         search=search_route(settings) if "web" in effective.get("tools", []) else None,
         grants=await file_grants(session, conversation, parent, request.input_ids),
-        mcps=[connection_grant(s) for s in servers],
+        mcps=[_freeze_connection(s, settings) for s in servers],
         checkpoint=prior.get("checkpoint"),
         source_session=prior.get("source_session"),
+        interrupted_draft=await interrupted_draft(session, previous, conversation)
+        if previous and not parent and not selected and not retry_of
+        else None,
     )
+    if isinstance(
+        request, DelegatedSubmission
+    ) and request.delivery not in available_deliveries(
+        effective.get("tools"), spec.mcps
+    ):
+        raise HTTPException(
+            422, "该版本只能提交分析报告，请选择具备所需来源的已发布版本。"
+        )
     task = Task(
         id=tid,
         owner_id=owner,
@@ -305,29 +399,110 @@ async def create_task(
     return task
 
 
+@asynccontextmanager
+async def admission_session(service) -> AsyncIterator[AsyncSession]:
+    try:
+        async with service.settings._model_lock, service.db.sessions.begin() as session:
+            yield session
+    except IntegrityError as exc:
+        # The same key may race across different locked conversations or agents.
+        if "uq_task_request" not in str(exc.orig):
+            raise
+        raise HTTPException(409, "请求编号已被使用") from None
+
+
+async def admitted(
+    session: AsyncSession,
+    owner: uuid.UUID,
+    key: str,
+    request: Submission,
+    conversation_id: str | None = None,
+) -> Task | None:
+    """Match a retry before checking current state, including the original card."""
+    existing = await session.scalar(
+        select(Task).where(
+            Task.owner_id == owner, Task.parent_id.is_(None), Task.request_key == key
+        )
+    )
+    if existing and (
+        (conversation_id is not None and existing.conversation_id != conversation_id)
+        or identity(existing.inputs.request_body)
+        != identity(request.model_dump(mode="json"))
+    ):
+        raise HTTPException(409, "请求编号已被不同的输入使用")
+    return existing
+
+
+async def admit_trial(
+    service, owner: uuid.UUID, agent_id: str, body: TrialRequest
+) -> TrialStarted:
+    """The author submits just one example. Never copy the editing session."""
+    request = TrialSubmission(
+        prompt=body.prompt,
+        agent_id=agent_id,
+        expected_revision=body.expected_revision,
+        card_id=body.card_id,
+    )
+    async with admission_session(service) as session:
+        # Serialize duplicate clicks before creating the private conversation.
+        await active_agent(session, agent_id, trial_owner=owner, write=True)
+        task = await admitted(session, owner, body.request_id, request)
+        if task:
+            chat = await session.get(Conversation, task.conversation_id)
+            if chat is None or chat.user_id != owner:
+                raise HTTPException(404, "试运行对话不存在。")
+        else:
+            chat = Conversation(
+                id=str(uuid.uuid4()),
+                user_id=owner,
+                agent_id=agent_id,
+                trial_revision=body.expected_revision,
+                trial_card_id=body.card_id,
+                memory_enabled=False,
+            )
+            session.add(chat)
+            await session.flush()
+            task = await create_task(
+                session, service.settings, service, chat, request, body.request_id
+            )
+        assert chat.trial_revision is not None and task.version_id is not None
+        return TrialStarted(
+            conversation_id=chat.id,
+            task_id=task.id,
+            version_id=task.version_id,
+            revision=chat.trial_revision,
+        )
+
+
 async def admit_root(
-    service, owner, cid, prompt, request_id, *, skills=None, quote=None, agent_id=None
+    service,
+    owner,
+    cid,
+    prompt,
+    request_id,
+    *,
+    skills=None,
+    quote=None,
+    expected_published_version=None,
 ) -> str:
     if not request_id.strip() or len(request_id) > 128 or not prompt.strip():
         raise HTTPException(422, "消息和请求编号不能为空")
-    async with service.settings._model_lock, service.db.sessions.begin() as session:
+    async with admission_session(service) as session:
         conv = await owned_conversation(session, owner, cid)
         request = Submission(
-            agent_id=agent_id or conv.agent_id,
+            agent_id=conv.agent_id,
             prompt=prompt,
             quote=quote,
             skills=request_identity(skills or [])["skills"],
         )
-        existing = await session.scalar(
-            select(Task).where(
-                Task.owner_id == owner,
-                Task.parent_id.is_(None),
-                Task.request_key == request_id,
-            )
-        )
+        existing = await admitted(session, owner, request_id, request, cid)
         if existing:
-            check_identity(existing, cid, request)
             return existing.id
+        if expected_published_version is not None and (
+            conv.trial_revision is not None
+            or conv.agent_version != expected_published_version
+        ):
+            raise HTTPException(409, "对话使用的智能体版本已变更，请刷新后重试。")
         previous = await session.scalar(
             select(Task)
             .where(
