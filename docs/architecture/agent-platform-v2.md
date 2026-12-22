@@ -1,6 +1,6 @@
 # OrchMesh V2 执行架构
 
-2026-12-22 · `orchmesh-v2.21` · [运行和切换手册](../development/task-runtime-v2.md) · [产品术语](../../GLOSSARY.md)
+2026-12-22 · `orchmesh-v2.22` · [运行和切换手册](../development/task-runtime-v2.md) · [产品术语](../../GLOSSARY.md)
 
 ## 一次委派是怎么完成的
 
@@ -38,7 +38,7 @@ flowchart TD
 | 交出本轮 | [lifecycle.py](../../apps/server/src/orchmesh/platform/lifecycle.py)、[pauses.py](../../apps/server/src/orchmesh/platform/pauses.py) | 模型退出即释放名额。封存文件并确认退出后，在同一个事务内保存消息和待办或结果。预览保留到提交结束。恢复时根据原会话的延迟调用组装答案，整批齐备才能继续 |
 | 关闭应用 | [worker.py](../../apps/server/src/orchmesh/platform/worker.py)、[boxes.py](../../apps/server/src/orchmesh/platform/boxes.py) | 停止本进程的执行协程，释放 DBOS 注册和连接，停止专用目录中的运行中虚拟机并保留磁盘。未完成的任务仍可由同版本服务接管 |
 
-正常关机不会替用户取消工作。一个 Task 从受理到交付由一个 `execute_task` 工作流负责。每次需要模型时，它调用独立的 `run_agent_turn`，这样等待用户的时间不会消耗下一轮的执行时限。只有明确请求停止才调度 `close_tasks`。三个工作流都使用 DBOS 原生调度。
+正常关机不会替用户取消工作。一个 Task 从受理到交付由一个 `execute_task` 工作流负责。每次需要模型时，它调用独立的 `run_agent_turn`，这样等待用户的时间不会消耗下一轮的执行时限。用户请求停止或紧急撤权时调度 `close_tasks`。三类工作流都使用 DBOS 原生调度。
 
 ### 直接复用什么
 
@@ -112,9 +112,15 @@ flowchart TD
 
 [发布时的连接](../../apps/server/src/orchmesh/platform/mcp.py)是核对依据。使用者的同名连接还须匹配地址、传输、加载方式和完整工具目录。只在界面显示匹配的工具清单，不向使用者返回作者地址、连接编号或密钥。确认时重新核对发布指针、预览摘要和当前连接。每位使用者对每个智能体最多保留一行 `agent_mcp_access`，其中保存获准版本、个人连接修订和本次授权编号。撤销会清空绑定并更换编号，旧确认请求不能重放。重新授权只供新任务使用。
 
-[运行时](../../apps/server/src/orchmesh/platform/mcp_grants.py)核对任务固定的授权编号和连接修订。Pydantic AI 负责工具发现、搜索、参数处理和审批恢复，Harness 负责会话与文件操作。平台在模型请求、派发、回执、工作区打开、结算和跨分支领取等环节按用途复核权限。没有单独的权限服务。已经提交的外部操作仍需按原操作号核实，撤权不会撤销外部动作，也不保证立即杀死已在运行的命令。
+[运行时](../../apps/server/src/orchmesh/platform/mcp_grants.py)核对任务固定的授权编号和连接修订。Pydantic AI 负责工具发现、搜索、参数处理和审批恢复，Harness 负责会话与文件操作。平台在模型请求、派发、回执、工作区打开、结算和跨分支领取等环节按用途复核权限。没有单独的权限服务。已经提交的外部操作仍需按原操作号核实，普通撤权会阻止后续受保护的访问。它无法撤销外部动作，也不会主动中断已在运行的命令。
 
 撤权还影响正在等待的任务。例如助手已拿到物流回执，随后暂停等用户补充城市。若用户在这段时间撤权，即使回答了问题，[恢复执行](../../apps/server/src/orchmesh/platform/turn.py)时也会停止，避免把回执再次发给模型。默认助手没有用过该连接的结果时，可以继续处理其他工作。跨分支借用报告也遵循同一原则，失效的共享关系会阻止借用方继续使用已领取的报告，创建方仍可访问自己的交付件。
+
+[紧急撤权](../../apps/server/src/orchmesh/platform/revocation.py)额外停止受影响的活动任务组。撤销智能体的个人 MCP 授权匹配使用者、智能体和本次授权号。删除个人连接匹配使用者及任务实际绑定的连接 ID。管理员停用公共 Skill 时检查所有账号的该技能绑定，排除独立草稿。按绑定判断，无需证明模型已经调用过该工具。
+
+同一组中已完成的子任务也可能把结果交给其他成员，所以检查整个活动组。新任务或对话分支若借用了已结束任务的文件，按[现有借用规则](../../apps/server/src/orchmesh/platform/artifacts.py)核对文件编号、账号与来源。上传、创建方自己的交付件和相同内容的其他文件不沿此关系追溯。平台无法追回已发送的内容，也不扫描已提交的正文和快照猜测复制关系。
+
+授权修改、撤销写权和 DBOS 停止入队共用数据库事务。受理和资源核验在相关授权上取共享锁。紧急操作先锁授权，按顺序尝试锁定相关根任务。若与正在更新的任务冲突，返回 409，事务整体回滚。回收虚拟机在提交之后执行。
 
 从旧备份还原会丢失备份后的撤权记录。没有独立的更新记录可供比对时，[离线恢复命令](../development/task-runtime-v2.md#离线还原后重置-mcp-授权)统一关闭主助手连接、清空个人授权并更新授权编号与连接修订。普通重启和原库故障接管不执行这一步。
 
@@ -220,7 +226,7 @@ stateDiagram-v2
 
 - [Task.status](../../apps/server/src/orchmesh/storage.py) 表示业务进展。[协作图和运行诊断](../../apps/server/src/orchmesh/platform/views.py)共用活动判断。模型名额、沙盒排队和临时预览只能解释本机这一刻在做什么。
 - [DBOS 客户端](https://github.com/dbos-inc/dbos-transact-py/blob/3.9.0/dbos/_client.py#L1945)按本页任务号和可能的停止工作流号一次读取，明确应用与函数名，关闭输入和输出读取。空页跳过查询。业务连接在查询 DBOS 前释放，取回后再批量核对任务修订，期间有变化就提示刷新。无需新表、后台轮询或恢复队列。
-- 停止范围沿创建树计算。同一分支由一次 `close_tasks` 收尾，子任务也可能先单独停止。按同一账号、对话和根任务查找停止祖先，覆盖分页之外的发起者。不跟随复用关系。原执行流程可能先因失去写权正常返回，DBOS 会保留其 `SUCCESS`。任务是否取消仍以业务结算为准。
+- 停止范围沿创建树计算。发起者的工作流号为 `close/<发起任务>`，清理子流程使用 `close/<发起任务>/<当前任务>`。诊断优先查询对应子流程，尚未启动时看发起者。重叠停止分别显示。按同一账号、对话和根任务查找停止祖先，覆盖分页之外的发起者。不跟随复用关系。原执行流程可能先因失去写权正常返回，DBOS 会保留其 `SUCCESS`。任务是否取消仍以业务结算为准。
 - Pydantic AI 的 [DBOSDurability](https://github.com/pydantic/pydantic-ai/blob/v2.83.0/pydantic_ai_slim/pydantic_ai/durable_exec/dbos/_durability.py#L114) 记录每轮模型和工具步骤。[延迟调用](https://github.com/pydantic/pydantic-ai/blob/v2.83.0/pydantic_ai_slim/pydantic_ai/_deferred.py#L112)和 Harness 的 `ask_user_result` 负责续答校验。[Harness 会话](../../apps/server/src/orchmesh/platform/history.py)和待办共用事务，诊断只需查当前批次的待办种类、数量和期限。无需重建 Agent、读取会话正文或反序列化工作流异常。
 
 [运维判断与验收](../development/task-runtime-v2.md#管理员运行诊断) · [原始调研](../research/task-workflow-agent-run-20261221.md#还缺哪项运行保障)
@@ -371,7 +377,7 @@ sequenceDiagram
 - **等待**。保存消息和待办后用 `DBOS.recv_async` 等待 `pause/<批次>`。超时从数据库截止时间计算。等待者不占模型名额、数据库连接或虚拟机。共用队列不设置会被父任务占满的运行数上限。模型名额只在真正运行一轮时取得。
 - **中断外部调用**。[操作记录](../../apps/server/src/orchmesh/platform/operations.py)以任务代次、模型步骤和调用号定位一次操作，并核对工具和操作内容的摘要。写文件、改脚本、执行命令和 MCP 先登记再派发。重放时有回执就复用，无回执就停下核实。确认未知后同一任务不会因超时参数改变而重发原命令。写入和编辑按工作区相对路径、内容和替换片段去重，变更校验条件也不会重发。同一任务尚有未决操作时，后续文件写入、命令、MCP 调用、偏好和草稿写入会返回未执行。已有回执仍可重放。
 - **MCP 是否可以再发**。派发前的参数错误可以修正。派发后即使工具明确报错，也可能已经修改外部数据。平台通过 Pydantic AI 的 `CallDeferred` 进入已有核实流程。用户知悉后，结果仍为未知。在同一账号、同一对话中，按连接 ID、远端工具名和完整参数拦截未核实操作的重复派发，包括下一项任务。仅改连接显示名无法绕过检查。超出 1 MiB 的回复保存大小和摘要，阻止同一任务树内因内容缺失重复调用。参数不同、连接不同或另一对话不在此保证内。
-- **用户停止**。清理工作流调用 `DBOS.cancel_workflows_async` 取消执行及其轮次，再按创建树由叶到根结算。若本机工具仍在清理，通过退出事件等它结束，等待期间不占数据库事务。即使本机没有活跃轮次，也要独立确认旧虚拟机已退出。收到停止请求不表示外部写入已经被撤销。无法确认退出时保持占用并退避重试。
+- **用户停止**。[事务](../../apps/server/src/orchmesh/platform/lifecycle.py)冻结创建树。[清理工作流](../../apps/server/src/orchmesh/platform/durable.py)用 [DBOS 批量取消](https://github.com/dbos-inc/dbos-transact-py/blob/3.9.0/dbos/_dbos.py#L3161)停止执行及其轮次。先按稳定顺序启动所有直接子任务的清理工作流，再回收自身 VM，最后等所有子任务完成后结算。一个分支暂时拿不到退出证明时，通过 `DBOS.sleep_async` 退避重查，其他分支仍可释放名额。若本机工具仍在清理，通过退出事件等它结束，等待期间不占数据库事务。即使本机没有活跃轮次，也要独立确认旧虚拟机已退出。收到停止请求不表示外部写入已经被撤销。无法确认退出时保持占用并退避重试。
 - **能力边界**。已提交步骤可复用。模型服务在生成时进程死亡，若尚未保存响应且原截止时间仍有效，可能再次请求并计费。真正的外部扣款、发信等仍需提供方支持幂等键或可查询回执。平台没有跨系统恰好一次的承诺。
 
 ## 对话怎样延续
@@ -445,9 +451,11 @@ sequenceDiagram
 | `present` | 读取受限大小的普通文件、校验、写成不可变副本 | 收到可公开的交付回执且 Task 成功才登记下载。每个文件上限 20 MiB |
 | 网页和 MCP | 平台经独立授权的出站连接 | 不继承虚拟机的网络权限。按需模式搜索探测目录，执行时才联系服务核实并调用 |
 
-[分配和回收](../../apps/server/src/orchmesh/platform/sandboxes.py)先登记唯一创建名、容量和策略，再调用 [BoxLite](../../apps/server/src/orchmesh/platform/boxes.py)。工作进程重启时核对原名、实例 ID、镜像、CPU、内存和网络配置。已绑定实例丢失时拒绝创建同名空盘冒充原进度。旧操作结果不明时不把可能被写了一半的磁盘升级为新基线。
+[分配和回收](../../apps/server/src/orchmesh/platform/sandboxes.py)先登记唯一创建名、容量和策略，再调用 [BoxLite](../../apps/server/src/orchmesh/platform/boxes.py)。工作进程重启时核对原名、实例 ID、镜像、CPU、内存和网络配置。首次打开或重新接管前按当前授权核对只读挂载，拒绝额外的输入、Skill、初始归档、符号链接和内容不符的文件。将已有句柄交给 Harness 的 [`BoxLiteSandboxBackend(sandbox=box).get_sandbox()`](https://github.com/pydantic/pydantic-ai/blob/v2.83.0/src/pydantic_ai_harness/pydantic_ai_harness/boxlite_sandbox/_backend.py#L492-L546) 校验和启动。`Workspace` 负责文件与命令，平台保留句柄并决定何时保存、停止和释放。已绑定实例丢失时拒绝创建同名空盘冒充原进度。旧操作结果不明时不把可能被写了一半的磁盘升级为新基线。
 
-[保存](../../apps/server/src/orchmesh/platform/workfiles.py)在虚拟机内生成一次性归档，分块读取，宿主校验文件名、条目、总量和完整性，按摘要安装。默认最多 64 MiB、10,000 个条目。等待或正常结束前先记候选快照和关闭决定，再停止、核对宿主进程的启动时间与系统启动 ID、删除原实例并确认查不到该实例。[BoxLite 启动失败](https://github.com/boxlite-ai/boxlite/blob/v0.10.8/src/boxlite/src/litebox/state.rs#L472-L477)时可能留下无 PID 的记录。若没有活动进程且已知的旧进程已消失，可用 [SDK 非强制删除](https://github.com/boxlite-ai/boxlite/blob/v0.10.8/src/boxlite/src/runtime/rt_impl.rs#L1002-L1041)并复查。没有观测到进程时记录 `exited = null`，不能声称观察过进程退出。释放证据落库后才归还名额。数据库和文件系统不能原子提交，可能留下没有公开引用的候选文件。
+[保存](../../apps/server/src/orchmesh/platform/workfiles.py)在虚拟机内生成一次性归档，分块读取，宿主校验文件名、目录与文件冲突、条目、总量和完整性，按摘要安装。默认最多 64 MiB、10,000 个条目。等待或正常结束前先记候选快照和关闭决定，再停止、核对宿主进程的启动时间与系统启动 ID、按实例 ID 非强制删除，再用创建名和实例 ID 分别确认已查不到。若创建后未及绑定就崩溃，删除前先持久化补查到的身份。[BoxLite 启动失败](https://github.com/boxlite-ai/boxlite/blob/v0.10.8/src/boxlite/src/litebox/state.rs#L472-L477)时可能留下无 PID 的记录。若没有活动进程且已知的旧进程已消失，可用 [SDK 非强制删除](https://github.com/boxlite-ai/boxlite/blob/v0.10.8/src/boxlite/src/runtime/rt_impl.rs#L1002-L1041)并复查。没有观测到进程时记录 `exited = null`，不能声称观察过进程退出。释放证据落库后才归还名额。
+
+若虚拟机已删除而释放事务未提交，接管时沿用原关闭决定和候选快照，重新核验退出，不为补做归档而启动空盘。仅仍有写权的执行者可以推进保存点。若停止请求先提交，即使归档已经准备好，释放也会丢弃该候选引用。取消的任务保留进入时的续聊位置和工作区，已完成任务与已发布交付件不变。文件系统与数据库无法原子提交，遗留文件可做[离线盘点](../development/task-runtime-v2.md#离线盘点工作区)。
 
 一次任务同一时刻只有一台活动虚拟机。等待前保存并释放，恢复后可换新实例。镜像由 Buildx 一次性准备，命令在本机 KVM 内执行。OrchMesh 没有 SSH、常驻自建 Guest Helper 或独立 bwrap 执行器。BoxLite 的 Linux 宿主保护可能使用其自带的 bubblewrap。部署时仍需检查宿主权限和用户命名空间。
 

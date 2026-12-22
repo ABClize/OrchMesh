@@ -324,6 +324,7 @@ async def create_task(
                     select(McpServer)
                     .where(McpServer.owner_id == owner, McpServer.enabled.is_(True))
                     .order_by(McpServer.name)
+                    .with_for_update(read=True)
                 )
             )
         if not parent:

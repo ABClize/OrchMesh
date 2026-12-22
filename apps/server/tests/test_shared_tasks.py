@@ -410,10 +410,29 @@ async def test_withdrawal_closes_borrowed_reads_and_file_grants(app, withdraw):
             await require_resources(session, await session.get(Task, root.task_id))
 
 
-async def test_borrowed_file_in_a_fork_still_needs_the_original_share(app):
-    async with aclosing(await authenticated(app)) as client:
+@pytest.mark.parametrize("emergency", [False, True])
+async def test_borrowed_file_in_a_fork_still_needs_the_original_share(app, emergency):
+    client, owner = await admin(app)
+    async with aclosing(client):
         service, root, parent = await series(app, client, 1)
-        agent = await published(service, root.owner, shareable=True)
+        skill = await public_skill(client)
+        binding = {"id": skill["id"], "revision": skill["revision"]}
+        agent = (
+            (
+                await client.post(
+                    "/api/agents",
+                    json={
+                        "name": "库存核对",
+                        "instructions": "检查库存",
+                        "shareable": True,
+                        "skills": [binding],
+                    },
+                )
+            )
+            .raise_for_status()
+            .json()["id"]
+        )
+        await publish_trial(client, service, owner, agent)
         tid = (
             await delegate(
                 service,
@@ -450,7 +469,18 @@ async def test_borrowed_file_in_a_fork_still_needs_the_original_share(app):
             token = await claim(session, next_id)
             actor = await session.get(Task, next_id)
             assert await delegable_files(session, actor, {item["id"]})
-            (await session.get(AgentDefinition, agent)).archived = True
+            if not emergency:
+                (await session.get(AgentDefinition, agent)).archived = True
+        if emergency:
+            response = await client.put(
+                f"/api/skills/{skill['id']}/state?emergency=true",
+                json={"enabled": False, "revision": skill["revision"]},
+            )
+            assert response.raise_for_status().json()["stopping"] == 1
+            async with begin() as session:
+                assert (await session.get(Task, next_id)).status == "cancelling"
+                assert (await session.get(Task, tid)).status == "succeeded"
+            return
         assert (await client.get(files)).json() == []
         async with begin() as session:
             actor = await session.get(Task, next_id)

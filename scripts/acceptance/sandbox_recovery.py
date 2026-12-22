@@ -6,6 +6,7 @@ import shutil
 import tempfile
 import threading
 import time
+import zipfile
 from pathlib import Path
 
 from harness import api, call, model_server
@@ -408,14 +409,55 @@ def main(data, pg, image):
             running = app.diagnostic(tid)
             assert running["sandbox"] == "bound" and running["model_active"]
         scenario.release.set()
+        # Hold the release commit after SDK removal, then kill the worker.
+        # The replacement must finish from the persisted candidate alone.
+        db.execute("""
+            CREATE FUNCTION block_release() RETURNS trigger AS $$
+            BEGIN
+                PERFORM pg_advisory_xact_lock(707142);
+                RAISE EXCEPTION 'Injected release rollback';
+            END;
+            $$ LANGUAGE plpgsql
+        """)
+        db.execute("""
+            CREATE TRIGGER block_release BEFORE UPDATE OF released_at ON sandbox_binding
+            FOR EACH ROW WHEN (NEW.released_at IS NOT NULL)
+            EXECUTE FUNCTION block_release()
+        """)
+        db.execute("SELECT pg_advisory_lock(707142)")
+        try:
+            with api(data, model, admin, dsn, overrides=env):
+                until(
+                    lambda: db.execute("""
+                        SELECT 1 FROM pg_locks WHERE locktype='advisory'
+                            AND objid=707142 AND NOT granted
+                    """).fetchone(),
+                    "release blocked after removing the box",
+                )
+                (sealed,) = db.execute(
+                    "SELECT * FROM sandbox_binding WHERE task_id=%s", (tid,)
+                ).fetchall()
+                assert sealed["released_at"] is None and sealed["evidence"]["closing"]
+                assert sealed["instance_id"] == prev["instance_id"]
+                assert not still_running(sealed["evidence"]["process"])
+                assert not (data / "grants" / sealed["creation_key"]).exists()
+                digest = sealed["evidence"]["candidate"]
+                with zipfile.ZipFile(data / "checkpoints" / (digest + ".zip")) as seed:
+                    assert seed.read("count") == b"once\n"
+        finally:
+            db.execute("SELECT pg_advisory_unlock(707142)")
+            db.execute("DROP TRIGGER block_release ON sandbox_binding")
+            db.execute("DROP FUNCTION block_release()")
         with api(data, model, admin, dsn, overrides=env) as app:
             assert app.wait(cid, tid)["result"] == "reattached"
             recovered = guest(db, tid)
             assert recovered["instance_id"] == prev["instance_id"]
+            assert recovered["checkpoint_ref"] == digest
             assert model.actions.count("commit") == 1
             print(
                 "PASS same box ID, exactly one append after worker takeover", flush=True
             )
+            print("PASS release rollback after VM removal reuses the sealed checkpoint")
             assert app.wait(chat, paused, "waiting")["actions"] == [question]
             app(
                 f"tasks/{paused}/answers",

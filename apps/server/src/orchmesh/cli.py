@@ -158,6 +158,46 @@ async def finalize_restore(settings: Settings, database: str) -> None:
     print("Restored MCP connections disabled. Review and authorize them again.")
 
 
+async def audit_workspace(settings: Settings, database: str) -> None:
+    """Reconcile an offline installation without disclosing names or contents."""
+    import json
+    from dataclasses import asdict
+
+    from sqlalchemy import func, select, text
+    from sqlalchemy.exc import SQLAlchemyError
+
+    from .platform.worker import runtime_lock
+    from .platform.workspace_audit import audit
+
+    root = settings.data_dir.resolve()
+    lock = root / "runtime.lock"
+    if lock.is_symlink() or not lock.is_file():
+        raise SystemExit("Check the configured data directory and runtime.lock")
+    db = Database(settings)
+    try:
+        with runtime_lock(settings):
+            if db.engine.dialect.name != "postgresql":
+                raise SystemExit("Workspace audit requires PostgreSQL")
+            async with db.sessions() as session:
+                await session.execute(
+                    text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+                )
+                if await session.scalar(select(func.current_database())) != database:
+                    raise SystemExit("Configured database is not the audit target")
+                report = await audit(session, root)
+    except BlockingIOError:
+        raise SystemExit("Stop the OrchMesh service before auditing") from None
+    except (OSError, SQLAlchemyError, ValueError, KeyError, TypeError):
+        raise SystemExit(
+            "Workspace audit incomplete, verify storage and schema"
+        ) from None
+    finally:
+        await db.engine.dispose()
+    print(json.dumps(asdict(report), sort_keys=True))
+    if report.invalid or report.missing:
+        raise SystemExit(1)
+
+
 def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description="OrchMesh local administration")
@@ -173,6 +213,12 @@ def main():
         "finalize-restore", help="Reset offline restored MCP grants"
     )
     restore.add_argument(
+        "database", help="Expected name of the configured PostgreSQL database"
+    )
+    audit = sub.add_parser(
+        "audit-workspace", help="Check offline workspace and delivery files (read-only)"
+    )
+    audit.add_argument(
         "database", help="Expected name of the configured PostgreSQL database"
     )
     args = parser.parse_args()
@@ -192,3 +238,5 @@ def main():
         print(asyncio.run(migrate(Settings())))
     elif args.command == "finalize-restore":
         asyncio.run(finalize_restore(Settings(), args.database))
+    elif args.command == "audit-workspace":
+        asyncio.run(audit_workspace(Settings(), args.database))

@@ -142,7 +142,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(prompt_settings_router(settings, auth))
     from .platform.skills import router as skills_router
 
-    app.include_router(skills_router(settings, auth, db))
+    app.include_router(skills_router(auth, manager))
     from .platform.skill_authoring import router as authoring_router
 
     app.include_router(authoring_router(settings, auth, db))
@@ -152,7 +152,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     from .platform.capabilities import router as capabilities_router
     from .platform.mcp import router as mcp_router
 
-    app.include_router(mcp_router(settings, auth, db))
+    app.include_router(mcp_router(auth, manager))
     app.include_router(capabilities_router(auth, db))
     app.include_router(auth.router)
     app.include_router(workspace_router(settings, auth, db))

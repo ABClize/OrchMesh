@@ -575,6 +575,16 @@
               "type": "string",
               "title": "Identifier"
             }
+          },
+          {
+            "name": "emergency",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Emergency"
+            }
           }
         ],
         "requestBody": {
@@ -1533,6 +1543,16 @@
               "type": "string",
               "title": "Identifier"
             }
+          },
+          {
+            "name": "emergency",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Emergency"
+            }
           }
         ],
         "responses": {
@@ -2132,6 +2152,16 @@
             "schema": {
               "type": "string",
               "title": "Grant Id"
+            }
+          },
+          {
+            "name": "emergency",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Emergency"
             }
           }
         ],

@@ -280,7 +280,10 @@ async def personal_access(
     }
 
 
-def router(settings, auth, db):
+def router(auth, manager):
+    from .revocation import stop_affected
+
+    settings, db = manager.settings, manager.db
     api = APIRouter(prefix="/api/mcp", tags=["mcp"])
 
     @api.get("")
@@ -409,11 +412,23 @@ def router(settings, auth, db):
     async def delete(
         identifier: str,
         user: Annotated[User, Depends(auth.current_user)],
+        emergency: bool = False,
     ) -> dict:
         async with db.sessions.begin() as session:
             item = await owner_server(session, user.id, identifier, lock=True)
             await session.delete(item)
-        return {"id": identifier, "status": "deleted"}
+            stopping = 0
+            if emergency:
+                stopping = await stop_affected(
+                    session,
+                    manager,
+                    lambda task: any(
+                        g["id"] == identifier
+                        for g in task.inputs.execution_spec.get("mcps", [])
+                    ),
+                    owner=user.id,
+                )
+        return {"id": identifier, "status": "deleted", "stopping": stopping}
 
     @api.post("/{identifier}/probe")
     async def probe(

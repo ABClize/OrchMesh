@@ -102,4 +102,8 @@ async def test_failed_stop_does_not_revoke_writers_until_commit(app):
         for _ in range(2):
             assert (await client.post(url, json=data)).json()["status"] == "cancelling"
         post.assert_called_once()
-        assert post.call_args.args[-1] == [child.task_id, root.task_id]
+        assert post.call_args.args[-3:] == (
+            root.task_id,
+            {child.task_id: {}},
+            [root.task_id, child.task_id],
+        )

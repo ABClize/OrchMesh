@@ -1,8 +1,13 @@
 """VM-independent tests for file delivery and database/VM boundaries."""
 
 import hashlib
+import io
+import os
+import stat
 import uuid
+import zipfile
 from contextlib import aclosing, asynccontextmanager
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -14,7 +19,7 @@ from scenarios import admit, configure, start
 from sqlalchemy import select
 from toolkit import invoke
 
-from orchmesh.platform import artifacts, boxes, workspace_tools
+from orchmesh.platform import artifacts, boxes, workfiles, workspace_tools
 from orchmesh.platform.coordination import NoLongerActive
 from orchmesh.platform.lifecycle import finish, stop
 from orchmesh.platform.operations import OperationConflict, local_receipt
@@ -107,6 +112,125 @@ def test_input_staging_is_repeatable_and_verifies_id_path_and_digest(tmp_path):
     target.symlink_to(source)
     with pytest.raises(ValueError):
         stage(root, [], [(grant, source)], None, 0)
+
+
+async def test_losing_the_box_name_does_not_release_a_registered_disk(tmp_path):
+    box = boxes.Boxes(Mock(data_dir=tmp_path))
+    runtime = AsyncMock()
+    box._runtime = runtime
+    runtime.get_info.side_effect = lambda key: (
+        SimpleNamespace(id="disk") if key == "disk" else None
+    )
+    old = {**boxes.process_identity(os.getpid()), "boot": "old boot"}
+    assert await box.stop("name", "disk", {"process": old}) is None
+    runtime.remove.assert_not_called()
+
+
+async def test_removal_must_hide_both_the_name_and_the_original_disk_id(tmp_path):
+    box = boxes.Boxes(Mock(data_dir=tmp_path))
+    runtime = AsyncMock()
+    box._runtime = runtime
+    disk = SimpleNamespace(id="disk", state=SimpleNamespace(status="stopped", pid=None))
+    runtime.get_info.side_effect = lambda key: (
+        disk if key == "disk" or not runtime.remove.await_count else None
+    )
+    assert await box.stop("name", "disk", {}) is None
+    runtime.remove.assert_awaited_once_with("disk", force=False)
+
+
+async def test_stop_recovers_disk_created_before_the_worker_could_bind_it(
+    app, monkeypatch
+):
+    manager = configure(app)
+    sandbox = manager.sandboxes
+    async with aclosing(await authenticated(app)) as client:
+        _, _, tid = await admit(manager, client)
+        token = await start(manager, tid)
+        monkeypatch.setattr(boxes, "policy", lambda _: {})
+        await sandbox.reserve(token)
+        disk = SimpleNamespace(
+            id="disk", state=SimpleNamespace(status="failed", pid=None)
+        )
+        runtime = AsyncMock()
+        sandbox.boxes._runtime = runtime
+        runtime.get_info.side_effect = lambda key: (
+            disk if key == "disk" or not runtime.remove.await_count else None
+        )
+        assert await sandbox.release(tid, token) is None
+        async with manager.db.sessions() as session:
+            row = await session.get(SandboxBinding, (tid, token.epoch))
+            assert not row.released_at and row.instance_id == "disk"
+        assert await sandbox.release(tid, token) is None
+        runtime.get_info.side_effect = None
+        runtime.get_info.return_value = None
+        assert await sandbox.release(tid, token) == {}
+        runtime.remove.assert_awaited_once_with("disk", force=False)
+
+
+@pytest.mark.parametrize(
+    "extra", ["inputs/old/doc", "skills/old/secret", "seed/workspace.zip"]
+)
+async def test_takeover_rejects_unrecorded_grants_before_boot(app, monkeypatch, extra):
+    manager = configure(app)
+    sandbox = manager.sandboxes
+    async with aclosing(await authenticated(app)) as client:
+        _, _, tid = await admit(manager, client)
+        token = await start(manager, tid)
+        monkeypatch.setattr(boxes, "policy", lambda _: {})
+        binding = await sandbox.reserve(token)
+        # Interrupted after installing an input, before committing its binding.
+        orphan = sandbox.data / "grants" / binding.creation_key / extra
+        orphan.parent.mkdir(parents=True)
+        orphan.write_text("no current grant")
+        async with manager.db.sessions.begin() as session:
+            row = await session.get(SandboxBinding, (tid, token.epoch))
+            row.instance_id = "box"
+        acquire = AsyncMock(
+            return_value=boxes.Attached("box", Mock(spec=Workspace), {})
+        )
+        monkeypatch.setattr(sandbox.boxes, "acquire", acquire)
+        with pytest.raises(PlatformToolError, match="WORKSPACE_UNAVAILABLE"):
+            async with sandbox.workspace(token):
+                pytest.fail("stale input mounted")
+        acquire.assert_not_called()
+        # A recovered turn can go straight to archiving without another tool.
+        monkeypatch.setattr(
+            sandbox.boxes, "stop", AsyncMock(return_value={"removed": True})
+        )
+        state = await sandbox.release(tid, token, save=True)
+        assert state == {"workspace_error": True}
+        acquire.assert_not_called()
+
+
+def test_staged_skill_is_immutable_across_takeover(tmp_path):
+    skills = [("example", {"scripts/entry.py": "eA=="})]
+    for _ in range(2):
+        stage(tmp_path, skills, [], None, 0)
+    script = tmp_path / "skills/example/scripts/entry.py"
+    assert script.read_bytes() == b"x"
+    script.write_bytes(b"changed")
+    with pytest.raises(ValueError):
+        stage(tmp_path, skills, [], None, 0)
+    script.unlink()
+    target = tmp_path / "other"
+    target.write_bytes(b"private")
+    script.symlink_to(target)
+    with pytest.raises(ValueError):
+        stage(tmp_path, skills, [], None, 0)
+    assert target.read_bytes() == b"private"
+
+
+@pytest.mark.parametrize("names", [("report", "report/day"), ("report/day", "report")])
+def test_checkpoint_must_be_restorable_before_it_replaces_the_seed(tmp_path, names):
+    data = io.BytesIO()
+    with zipfile.ZipFile(data, "w") as archive:
+        for name in (*names, "report-other"):
+            entry = zipfile.ZipInfo(name)
+            entry.external_attr = (stat.S_IFREG | 0o600) << 16
+            archive.writestr(entry, b"data")
+    with pytest.raises(ValueError):
+        workfiles.checkpoint(tmp_path, data.getvalue(), 1024)
+    assert not list(tmp_path.glob("checkpoints/*"))
 
 
 @pytest.mark.parametrize(
@@ -247,9 +371,12 @@ async def test_interrupted_effect_blocks_replay_and_new_writes(workspace_call, e
     manager, token, guest = workspace_call
     guest.run.side_effect = events
     args = {"command": "echo once >> count"}
+    deferred = set()
     for _ in range(2):
         with pytest.raises(CallDeferred) as interrupted:
             await invoke(manager, token, "run_command", args, "one")
+        assert interrupted.value.metadata is not None
+        deferred.add(interrupted.value.metadata["operation_id"])
     blocked = await invoke(
         manager, token, "write", {"path": "f", "content": "x"}, "two"
     )
@@ -257,10 +384,7 @@ async def test_interrupted_effect_blocks_replay_and_new_writes(workspace_call, e
     assert guest.run.await_count == len(events)
     async with manager.db.sessions() as session:
         (op,) = await session.scalars(select(Operation))
-        assert (
-            op.receipt is None
-            and op.operation_id == interrupted.value.metadata["operation_id"]
-        )
+        assert op.receipt is None and deferred == {op.operation_id}
 
 
 async def test_present_replays_without_recapturing_the_file(
@@ -333,6 +457,38 @@ async def test_checkpoint_candidate_is_recorded_before_removal_and_only_once(
         async with manager.db.sessions() as session:
             row = await session.get(SandboxBinding, pk)
             assert row.released_at and row.evidence["stop"] == {"status": "gone"}
+
+
+async def test_stop_after_sealing_discards_candidate_even_on_shutdown_retry(
+    app, monkeypatch
+):
+    manager = configure(app)
+    sandbox = manager.sandboxes
+    async with aclosing(await authenticated(app)) as client:
+        owner, cid, tid = await admit(manager, client)
+        token = await start(manager, tid)
+        monkeypatch.setattr(boxes, "policy", lambda _: {})
+        guest = boxes.Attached("box", Mock(spec=Workspace), {})
+        monkeypatch.setattr(sandbox.boxes, "acquire", AsyncMock(return_value=guest))
+        remove = AsyncMock(side_effect=[None, {"removed": True}])
+        monkeypatch.setattr(sandbox.boxes, "stop", remove)
+        data = io.BytesIO()
+        with zipfile.ZipFile(data, "w"):
+            pass
+        pack = AsyncMock(return_value=(data.getvalue(), 0))
+        monkeypatch.setattr(workfiles, "pack", pack)
+        async with sandbox.workspace(token):
+            pass
+        assert await sandbox.release(tid, token, save=True) is None
+        await stop(manager, owner, cid, tid)
+        assert await sandbox.release(tid) == {}
+        assert await sandbox.release(tid) == {}
+        pack.assert_awaited_once()
+        assert remove.await_count == 2
+        async with manager.db.sessions() as session:
+            row = await session.get(SandboxBinding, (tid, token.epoch))
+            assert row.released_at and row.checkpoint_ref is None
+            assert "candidate" not in row.evidence
 
 
 async def test_capacity_survives_worker_replacement_and_requires_confirmed_exit(

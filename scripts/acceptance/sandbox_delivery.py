@@ -28,6 +28,37 @@ class Delivery:
 
     def __call__(self, user, seen, body):
         names = {tool["function"]["name"] for tool in body["tools"]}
+        if "SAVE_BASE" in user:
+            if "run_command" not in names:
+                return call("files", "load_capability", id="workspace")
+            if "CHECK_BASE" in user:
+                if "resume" not in seen:
+                    return call(
+                        "resume",
+                        "run_command",
+                        command="test ! -e pending && cat keep.txt",
+                    )
+                assert "stable-file" in seen["resume"], seen
+                return {"content": "restored"}
+            if "INTERRUPT" in user:
+                if "mounted" not in seen:
+                    return call(
+                        "mounted",
+                        "run_command",
+                        command="cat /skills/revocation-check/SKILL.md",
+                    )
+                assert "REVOKE_ME" in seen["mounted"], seen
+                return call(
+                    "blocked-command",
+                    "run_command",
+                    command="echo changed > keep.txt; touch pending; sleep 90",
+                    timeout=120,
+                )
+            if "baseline" not in seen:
+                return call(
+                    "baseline", "run_command", command="echo stable-file > keep.txt"
+                )
+            return {"content": "saved"}
         if user.endswith("previous slot output"):
             assert "orchmesh.evidence" in user and "slot-ready" in user
             match = re.search(r'"ref":"([a-f0-9]{24})"', user)
@@ -263,6 +294,61 @@ def one_slot(app, db, scenario):
     print("PASS recalled the earlier command after shutdown without a new guest")
 
 
+def revoke_live_skill(app, db):
+    cid, initial = app.start("SAVE_BASE", "before-emergency")
+    assert app.wait(cid, initial)["result"] == "saved"
+    baseline = guest(db, initial)["checkpoint_ref"]
+    assert baseline
+    skill = (
+        app.client.post(
+            "skills/upload",
+            files={
+                "file": (
+                    "SKILL.md",
+                    b"---\nname: revocation-check\ndescription: Isolation check\n"
+                    b"---\nREVOKE_ME",
+                )
+            },
+        )
+        .raise_for_status()
+        .json()
+    )
+    app.client.put(f"skill-installations/{skill['id']}").raise_for_status()
+    _, running = app.start("/revocation-check INTERRUPT", "emergency", cid)
+    until(
+        lambda: db.execute(
+            "SELECT 1 FROM task_operation WHERE task_id=%s AND tool='run_command' "
+            "AND receipt IS NULL AND EXISTS (SELECT 1 FROM task_operation "
+            "WHERE task_id=%s AND tool='run_command' AND receipt IS NOT NULL)",
+            (running, running),
+        ).fetchone(),
+        "second command in flight",
+        seconds=40,
+    )
+
+    def revoke():
+        return app.client.put(
+            f"skills/{skill['id']}/state?emergency=true",
+            json={"enabled": False, "revision": skill["revision"]},
+        )
+
+    # A concurrent holder is allowed to recheck the Skill under the root
+    # lock. Revocation must not deadlock or report partial success.
+    with db.transaction():
+        db.execute("SELECT id FROM task WHERE id=%s FOR UPDATE", (running,))
+        assert revoke().status_code == 409
+        assert db.execute(
+            "SELECT enabled FROM skill WHERE id=%s", (skill["id"],)
+        ).fetchone()["enabled"]
+    assert revoke().raise_for_status().json()["stopping"] == 1
+    app.wait(cid, running, "cancelled", seconds=25)
+    assert guest(db, running)["checkpoint_ref"] == baseline
+    _, resumed = app.start("CHECK_BASE", "after-emergency", cid)
+    assert app.wait(cid, resumed)["result"] == "restored"
+    assert guest(db, resumed)["instance_id"] != guest(db, running)["instance_id"]
+    print("PASS emergency Skill revocation interrupts VM, retains only prior workspace")
+
+
 if __name__ == "__main__":
     image = image_path(Settings())
     with (
@@ -284,3 +370,4 @@ if __name__ == "__main__":
         ):
             check(app, db, model)
             one_slot(app, db, model.scenario)
+            revoke_live_skill(app, db)

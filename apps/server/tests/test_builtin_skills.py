@@ -80,7 +80,7 @@ async def test_agent_creator_upgrade_keeps_previous_bindings_and_catalog_identit
         assert (await freeze_skills(session, [binding]))[0]["revision"] == old[
             "revision"
         ]
-        loaded = await staged_packages(session, [binding], tmp_path)
+        loaded = await staged_packages(session, [binding], tmp_path / "grants")
         assert loaded[0]["content"] == old["definition"]["content"]
 
 

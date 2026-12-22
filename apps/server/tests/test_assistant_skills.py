@@ -106,7 +106,9 @@ async def test_bound_task_keeps_original_skill_after_library_update_and_deletion
             await session.delete(await session.get(Skill, "creator-default"))
         async with app.state.db.sessions() as session:
             loaded = await staged_packages(
-                session, (await session.get(Task, first)).definition["skills"], tmp_path
+                session,
+                (await session.get(Task, first)).definition["skills"],
+                tmp_path / "grants",
             )
             assert loaded[0]["content"] == default_skill["definition"]["content"]
 

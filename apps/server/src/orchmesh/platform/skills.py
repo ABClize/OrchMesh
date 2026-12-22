@@ -578,7 +578,10 @@ async def bound_packages(
     return packages
 
 
-def router(settings, auth, db):
+def router(auth, manager):
+    from .revocation import stop_affected
+
+    settings, db = manager.settings, manager.db
     api = APIRouter(prefix="/api/skills", tags=["skills"])
 
     def admin(user):
@@ -696,9 +699,14 @@ def router(settings, auth, db):
 
     @api.put("/{identifier}/state")
     async def state(
-        identifier: str, body: SkillState, user=Depends(auth.current_user)
+        identifier: str,
+        body: SkillState,
+        user=Depends(auth.current_user),
+        emergency: bool = False,
     ) -> dict:
         admin(user)
+        if emergency and body.enabled:
+            raise HTTPException(422, "紧急停用不能同时启用技能。")
         async with db.sessions.begin() as session:
             item = await session.get(Skill, identifier, with_for_update=True)
             if not item:
@@ -710,7 +718,18 @@ def router(settings, auth, db):
             if item.revision != body.revision:
                 raise HTTPException(409, "Skill 已更新")
             item.enabled = body.enabled
-            return export(item)
+            result = export(item)
+            if emergency:
+                result["stopping"] = await stop_affected(
+                    session,
+                    manager,
+                    lambda task: any(
+                        b["id"] == identifier and b.get("kind") != "draft"
+                        for b in task.definition.get("skills", [])
+                    ),
+                    owner=None,
+                )
+            return result
 
     @api.delete("/{identifier}")
     async def delete_skill(

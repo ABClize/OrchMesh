@@ -2845,7 +2845,9 @@ export interface operations {
   };
   state_api_skills__identifier__state_put: {
     parameters: {
-      query?: never;
+      query?: {
+        emergency?: boolean;
+      };
       header?: never;
       path: {
         identifier: string;
@@ -3462,7 +3464,9 @@ export interface operations {
   };
   delete_api_mcp__identifier__delete: {
     parameters: {
-      query?: never;
+      query?: {
+        emergency?: boolean;
+      };
       header?: never;
       path: {
         identifier: string;
@@ -3837,6 +3841,7 @@ export interface operations {
     parameters: {
       query: {
         grant_id: string;
+        emergency?: boolean;
       };
       header?: never;
       path: {

@@ -34,6 +34,7 @@ from .publication import (
     save_draft,
     trial_previews,
 )
+from .revocation import stop_affected
 
 Keywords = Annotated[str, StringConstraints(strip_whitespace=True, max_length=200)]
 PageSize = Annotated[int, Field(strict=True, ge=1, le=20)]
@@ -286,7 +287,10 @@ def router(auth, manager):
 
     @api.delete("/agents/{agent_id}/mcp-access")
     async def revoke_access(
-        agent_id: str, grant_id: str, user: Annotated[User, Depends(auth.current_user)]
+        agent_id: str,
+        grant_id: str,
+        user: Annotated[User, Depends(auth.current_user)],
+        emergency: bool = False,
     ) -> dict:
         async with db.sessions.begin() as session:
             access = await session.get(
@@ -295,7 +299,18 @@ def router(auth, manager):
             if not access or access.grant_id != grant_id:
                 raise HTTPException(409, "授权已变化，请刷新。")
             revoke_personal_access(access)
-            return {"granted": False}
+            stopping = 0
+            if emergency:
+                stopping = await stop_affected(
+                    session,
+                    manager,
+                    lambda task: (
+                        task.agent_id == agent_id
+                        and task.inputs.execution_spec.get("mcp_access_id") == grant_id
+                    ),
+                    owner=user.id,
+                )
+            return {"granted": False, "stopping": stopping}
 
     @api.get("/agents/{agent_id}")
     async def detail(

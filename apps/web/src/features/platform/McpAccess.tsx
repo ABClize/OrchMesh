@@ -12,6 +12,7 @@ import {
 } from "@/components/ui/dialog";
 import { platformRequest } from "@/lib/platform";
 import { useCatalogAction, type PublishedAgent } from "./catalog";
+import { EmergencyStop, stoppingNotice } from "./EmergencyStop";
 
 type Access = {
   version_id: string;
@@ -29,6 +30,8 @@ export function McpAccess({
   onGranted?: () => void;
 }) {
   const [open, setOpen] = useState(false);
+  const [emergencyGrant, setEmergencyGrant] = useState<string | null>(null);
+  const [notice, setNotice] = useState("");
   const { busy, error, action } = useCatalogAction();
   const path = `/agents/${agent.id}/mcp-access`;
   const query = useQuery({
@@ -39,8 +42,16 @@ export function McpAccess({
   });
   const access = query.data;
   const pending = busy || query.isFetching;
+  const emergency = !!access?.grant_id && access.grant_id === emergencyGrant;
   return (
-    <Dialog open={open} onOpenChange={setOpen}>
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        setEmergencyGrant(null);
+        setNotice("");
+        setOpen(next);
+      }}
+    >
       <DialogTrigger asChild>
         <Button size="sm" variant="outline">
           管理 MCP 授权
@@ -77,32 +88,52 @@ export function McpAccess({
               <p>发布方的连接已变化，请等待作者更新版本。</p>
             )}
             {access.grant_id && (
-              <p className="text-sm text-muted-foreground">
-                撤销后，正在处理的任务也会失去后续访问权限。已发送的请求和已交付的内容无法撤回。
+              <>
+                <p className="text-sm text-muted-foreground">
+                  撤销后，正在处理的任务也会失去后续访问权限。
+                </p>
+                <EmergencyStop
+                  scope="你本人使用此授权的活动任务"
+                  checked={emergency}
+                  disabled={pending}
+                  onChange={(checked) =>
+                    setEmergencyGrant(checked ? access.grant_id : null)
+                  }
+                />
+              </>
+            )}
+            {notice && (
+              <p role="status" className="text-sm">
+                {notice}
               </p>
             )}
             <DialogFooter>
               {access.grant_id && (
                 <Button
-                  variant="outline"
+                  variant={emergency ? "destructive" : "outline"}
                   disabled={pending}
                   onClick={() =>
-                    void action(() =>
-                      platformRequest(
-                        `${path}?grant_id=${access.grant_id}`,
+                    void action(async () => {
+                      const result = await platformRequest<{
+                        stopping: number;
+                      }>(
+                        `${path}?grant_id=${access.grant_id}${emergency ? "&emergency=true" : ""}`,
                         "DELETE",
-                      ),
-                    )
+                      );
+                      setEmergencyGrant(null);
+                      if (emergency) setNotice(stoppingNotice(result.stopping));
+                    })
                   }
                 >
-                  撤销授权
+                  {emergency ? "撤销授权并停止任务" : "撤销授权"}
                 </Button>
               )}
-              {access.confirmation && (
+              {access.confirmation && !emergency && (
                 <Button
                   disabled={pending}
                   onClick={() =>
                     void action(async () => {
+                      setNotice("");
                       await platformRequest(path, "PUT", {
                         version_id: access.version_id,
                         confirmation: access.confirmation,

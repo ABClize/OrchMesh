@@ -29,6 +29,7 @@ from .operations import outstanding
 from .pauses import Action, clock, deferred_actions, notify_waiters, pause, resolve
 
 Outcome = Literal["succeeded", "failed", "expired", "cancelled"]
+type StopBranches = dict[str, StopBranches]
 
 
 @dataclass(frozen=True)
@@ -85,20 +86,25 @@ async def stop_tree(session: AsyncSession, dispatch: Dispatch, task: Task) -> No
     for child in tree:
         if child.parent_id:
             by_parent.setdefault(child.parent_id, []).append(child)
-    branch = [task]
-    for parent in branch:
-        branch.extend(by_parent.get(parent.id, []))
     at = await clock(session)
-    for target in branch:
+    tids: list[str] = []
+
+    def revoke(target: Task) -> StopBranches:
+        tids.append(target.id)
         if not target.stop_requested_at:
             target.stop_requested_at = at
             target.writer_epoch += 1
-    # Leaves first. A stop does not follow reuse or waiting edges.
+        return {c.id: revoke(c) for c in by_parent.get(target.id, [])}
+
+    # Freeze only creation edges. Reuse and waiting do not transfer ownership.
+    children = revoke(task)
     await dispatch.enqueue(
         session,
         "close_tasks",
         close_workflow_id(task.id),
-        [t.id for t in reversed(branch)],
+        task.id,
+        children,
+        tids,
     )
 
 

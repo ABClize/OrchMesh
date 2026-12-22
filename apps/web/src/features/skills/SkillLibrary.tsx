@@ -39,7 +39,17 @@ import { EntityIcon } from "@/components/entity-icon";
 import { SkillPage } from "./SkillPage";
 import { decode, useSkills, type Detail, type Skill } from "./catalog";
 import { DeleteSkillDialog } from "./DeleteSkillDialog";
+import {
+  EmergencyStop,
+  stoppingNotice,
+} from "@/features/platform/EmergencyStop";
 export { useSkills } from "./catalog";
+
+type SkillAction = <T>(
+  work: () => Promise<T>,
+  message: string | ((result: T) => string),
+) => Promise<void>;
+
 export function SkillLibrary({
   initialDraftId,
 }: {
@@ -168,23 +178,23 @@ function PublishedSkills({
   });
   const failedRead =
     selected && detail.error ? detail : list.error ? list : null;
-  async function action(work: () => Promise<unknown>, message: string) {
+  const action: SkillAction = async (work, message) => {
     setBusy(true);
     setError("");
     setSuccess("");
     try {
-      await work();
+      const result = await work();
       await query.invalidateQueries({ queryKey: ["skills"] });
       await query.invalidateQueries({ queryKey: ["skill"] });
       await query.invalidateQueries({ queryKey: ["capabilities"] });
       await query.invalidateQueries({ queryKey: ["skill-installations"] });
-      setSuccess(message);
+      setSuccess(typeof message === "string" ? message : message(result));
     } catch (e) {
       setError((e as Error).message);
     } finally {
       setBusy(false);
     }
-  }
+  };
   return (
     <>
       {selected && (
@@ -514,7 +524,7 @@ function SkillDetail({
   item: Detail;
   admin: boolean;
   busy: boolean;
-  action: (work: () => Promise<unknown>, message: string) => Promise<void>;
+  action: SkillAction;
   onDelete: (returnFocus: HTMLElement) => void;
 }) {
   const initial = (source: Detail, selected = "SKILL.md") => {
@@ -529,6 +539,10 @@ function SkillDetail({
     };
   };
   const [editor, setEditor] = useState(() => initial(item));
+  const [emergencyRevision, setEmergencyRevision] = useState<string | null>(
+    null,
+  );
+  const emergency = item.enabled && emergencyRevision === item.revision;
   const { path, original: text, content } = editor;
   const dirty = content !== (text ?? "");
   if (item.revision !== editor.observedRevision) {
@@ -540,6 +554,28 @@ function SkillDetail({
   }
   const conflict = dirty && editor.revision !== item.revision;
   useUnsavedChanges(dirty);
+
+  function changeState() {
+    void action(
+      async () => {
+        const result = await platformRequest<{ stopping?: number }>(
+          `/skills/${item.id}/state${emergency ? "?emergency=true" : ""}`,
+          "PUT",
+          { enabled: !item.enabled, revision: item.revision },
+        );
+        setEmergencyRevision(null);
+        return result;
+      },
+      ({ stopping }) => {
+        if (!item.enabled) return "技能已启用。";
+        return (
+          "技能已停用。" +
+          (stopping === undefined ? "" : stoppingNotice(stopping))
+        );
+      },
+    );
+  }
+
   return (
     <Card>
       <CardHeader>
@@ -698,28 +734,38 @@ function SkillDetail({
           </>
         )}
         {admin && (
-          <details className="border-t pt-4">
+          <details
+            className="border-t pt-4"
+            onToggle={(e) => {
+              if (!e.currentTarget.open) setEmergencyRevision(null);
+            }}
+          >
             <summary className="cursor-pointer text-sm">启用与停用</summary>
             <div className="mt-3 flex flex-col gap-3">
               <p className="text-sm text-muted-foreground">
-                停用后，不能再给智能体添加此技能。已有草稿需移除它后才能保存或试运行；已发布的智能体和已开始的任务不受影响。可以随时重新启用。
+                停用后会阻止后续使用此技能和发布绑定它的智能体。普通停用不会立即中断正在运行的命令。可以随时重新启用。
               </p>
+              {item.enabled && (
+                <EmergencyStop
+                  scope="所有用户绑定此技能的活动任务"
+                  checked={emergency}
+                  disabled={busy || dirty}
+                  onChange={(checked) =>
+                    setEmergencyRevision(checked ? item.revision : null)
+                  }
+                />
+              )}
               <div>
                 <Button
-                  variant="outline"
+                  variant={emergency ? "destructive" : "outline"}
                   disabled={busy || dirty}
-                  onClick={() =>
-                    void action(
-                      () =>
-                        platformRequest(`/skills/${item.id}/state`, "PUT", {
-                          enabled: !item.enabled,
-                          revision: item.revision,
-                        }),
-                      item.enabled ? "技能已停用。" : "技能已启用。",
-                    )
-                  }
+                  onClick={changeState}
                 >
-                  {item.enabled ? "停用技能" : "重新启用"}
+                  {emergency
+                    ? "停用技能并停止任务"
+                    : item.enabled
+                      ? "停用技能"
+                      : "重新启用"}
                 </Button>
               </div>
             </div>

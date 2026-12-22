@@ -199,6 +199,62 @@ const deletable = {
   revision: "revision-1",
 };
 
+test.each([false, true])(
+  "only an explicit emergency disable stops task groups (%s)",
+  async (emergency) => {
+    let enabled = true;
+    vi.mocked(platformRequest).mockImplementation(
+      async (path, method, body) => {
+        if (method === "PUT") {
+          enabled = (body as { enabled: boolean }).enabled;
+          return path.endsWith("?emergency=true") ? { stopping: 4 } : {};
+        }
+        if (path === "/skills") return [{ ...deletable, enabled }];
+        return {
+          ...deletable,
+          enabled,
+          files: { "SKILL.md": btoa("Original") },
+          used_by: [],
+          definition: { content: "Original" },
+        };
+      },
+    );
+    page(true);
+    await editSkill();
+    fireEvent.click(await screen.findByText("启用与停用"));
+    expect(screen.getByText(/不会立即中断正在运行的命令/)).toBeVisible();
+    const option = screen.getByRole("checkbox", { name: /紧急撤权/ });
+    expect(option).not.toBeChecked();
+    expect(option).toHaveAccessibleDescription(/所有用户.*整组/);
+    if (emergency) fireEvent.click(option);
+    expect(enabled).toBe(true);
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: emergency ? "停用技能并停止任务" : "停用技能",
+      }),
+    );
+    expect(await screen.findByText(/技能已停用/)).toBeVisible();
+    expect(platformRequest).toHaveBeenCalledWith(
+      "/skills/delete-skill/state" + (emergency ? "?emergency=true" : ""),
+      "PUT",
+      { enabled: false, revision: "revision-1" },
+    );
+    if (emergency)
+      expect(screen.getByText(/已请求停止 4 组任务/)).toBeVisible();
+    expect(screen.queryByRole("checkbox", { name: /紧急撤权/ })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "重新启用" }));
+    expect(await screen.findByText("技能已启用。")).toBeVisible();
+    expect(platformRequest).toHaveBeenCalledWith(
+      "/skills/delete-skill/state",
+      "PUT",
+      { enabled: true, revision: "revision-1" },
+    );
+    expect(
+      screen.getByRole("checkbox", { name: /紧急撤权/ }),
+    ).not.toBeChecked();
+  },
+);
+
 test("skill deletion supports cancel, retains server errors, and updates the library only after success", async () => {
   let removed = false;
   let attempts = 0;

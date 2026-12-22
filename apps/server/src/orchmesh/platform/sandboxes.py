@@ -1,6 +1,7 @@
 """Bind one active guest to a task. Keep VM work outside database transactions."""
 
 import asyncio
+import base64
 import hashlib
 import re
 import shutil
@@ -24,7 +25,7 @@ from .coordination import (
     require_resources,
 )
 from .operations import outstanding
-from .skills import bound_packages, safe_path, unpack
+from .skills import bound_packages, safe_path
 from .tool_errors import PlatformToolError
 
 CAPACITY_WAIT_SECONDS = 15
@@ -45,15 +46,48 @@ async def latest(session: AsyncSession, tid: str):
 
 
 def stage(
-    root: Path, skills: list, inputs: list, seed: Path | None, limit: int
+    root: Path,
+    skills: list,
+    inputs: list,
+    seed: Path | None,
+    limit: int,
+    *,
+    installed: set[str] | None = None,
 ) -> None:
+    if root.is_symlink():
+        raise ValueError("Invalid grant directory")
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
     for folder in ("inputs", "skills", "seed"):
+        if (root / folder).is_symlink():
+            raise ValueError("Invalid grant directory")
         (root / folder).mkdir(parents=True, exist_ok=True, mode=0o700)
+    packages = {}
     for name, files in skills:
         if safe_path(name) != name or "/" in name:
             raise ValueError("Invalid skill name")
-        unpack(files, root / "skills" / name)
+        for relative, encoded in files.items():
+            packages[root / "skills" / name / safe_path(relative)] = encoded
+
+    # On boot or takeover, reconcile the complete mount before writing to it.
+    # A live VM only gains inputs, with the other two directories unchanged.
+    expected = {root / "inputs" / g["id"] / g["name"] for g, _ in inputs}
+    expected.update(packages)
+    if seed:
+        expected.add(root / "seed/workspace.zip")
+    directories = {root / folder for folder in ("inputs", "skills", "seed")}
+    for path in expected:
+        directories.update(path.parents)
+    pending = [root if installed is None else root / "inputs"]
+    while pending:
+        for entry in pending.pop().iterdir():
+            if entry.is_symlink():
+                raise ValueError("Invalid grant link")
+            if entry in directories and entry.is_dir():
+                pending.append(entry)
+            elif entry not in expected or not entry.is_file():
+                raise ValueError("Unexpected grant")
+    for target, encoded in packages.items():
+        workfiles.install_blob(target, base64.b64decode(encoded, validate=True))
     for grant, path in inputs:
         name = grant["name"]
         if (
@@ -62,10 +96,13 @@ def stage(
             or not re.fullmatch(r"[a-zA-Z0-9_-]+", grant["id"])
         ):
             raise ValueError("Invalid input name")
+        target = root / "inputs" / grant["id"] / name
+        if installed and grant["id"] in installed and target.is_file():
+            continue
         data = Path(path).read_bytes()
         if hashlib.sha256(data).hexdigest() != grant["digest"]:
             raise ValueError("Input changed")
-        workfiles.install_blob(root / "inputs" / grant["id"] / name, data)
+        workfiles.install_blob(target, data)
     if seed:
         data = seed.read_bytes()
         if hashlib.sha256(data).hexdigest() != seed.stem:
@@ -149,7 +186,12 @@ class Sandboxes:
             return item
 
     async def prepare(
-        self, token: Claim, binding: SandboxBinding, root: Path
+        self,
+        token: Claim,
+        binding: SandboxBinding,
+        root: Path,
+        *,
+        reattach: bool = False,
     ) -> list[str]:
         """Add only grants the caller has collected. Never replace a running disk."""
         first = not binding.instance_id
@@ -159,7 +201,7 @@ class Sandboxes:
         async with self.db.sessions.begin() as session:
             task = await authorized(session, token)
             await require_resources(session, task)
-            if first:
+            if first or reattach:
                 revisions = await bound_packages(
                     session, task.definition.get("skills", [])
                 )
@@ -185,17 +227,24 @@ class Sandboxes:
                 if fixed.pop(source.id, grant) != grant:
                     raise ValueError("Input changed")
                 available.add(source.id)
-                if first or source.id not in installed:
-                    inputs.append((grant, source.path))
+                inputs.append((grant, source.path))
             if fixed or not installed.issubset(available):
                 raise ValueError("Input no longer authorized")
         seed = None
-        if first and (ref := binding.checkpoint_ref):
+        if (first or reattach) and (ref := binding.checkpoint_ref):
             if not re.fullmatch("[0-9a-f]{64}", ref):
                 raise ValueError("Invalid checkpoint")
             seed = self.data / "checkpoints" / (ref + ".zip")
-        if first or inputs:
-            await asyncio.to_thread(stage, root, skills, inputs, seed, self.limit)
+        if first or reattach or available != installed:
+            await asyncio.to_thread(
+                stage,
+                root,
+                skills,
+                inputs,
+                seed,
+                self.limit,
+                installed=None if first or reattach else installed,
+            )
         return sorted(available)
 
     async def open(self, token: Claim, binding: SandboxBinding):
@@ -204,7 +253,9 @@ class Sandboxes:
         config = binding.evidence["policy"]
         if config != boxes.policy(self.settings):
             raise ValueError("VM configuration changed")
-        installed = await self.prepare(token, binding, root)
+        installed = await self.prepare(
+            token, binding, root, reattach=name not in self.boxes.handles
+        )
         attached = await self.boxes.acquire(name, binding.instance_id, root, config)
         if not binding.instance_id and binding.checkpoint_ref:
             await workfiles.restore(attached.workspace)
@@ -255,18 +306,15 @@ class Sandboxes:
                 ) from None
             yield workspace
 
-    async def snapshot(self, binding: SandboxBinding, root: Path) -> dict:
-        config = binding.evidence["policy"]
-        if config != boxes.policy(self.settings):
-            raise ValueError("VM configuration changed")
-        attached = await self.boxes.acquire(
-            binding.creation_key, binding.instance_id, root, config
-        )
-        data, skipped = await workfiles.pack(attached.workspace, ".", self.limit)
+    async def snapshot(self, token: Claim, binding: SandboxBinding) -> dict:
+        # DBOS can resume here after the last tool. The archive command must
+        # pass the same grant and instance checks as any other guest command.
+        workspace = await self.open(token, binding)
+        data, skipped = await workfiles.pack(workspace, ".", self.limit)
         digest = await asyncio.to_thread(
             workfiles.checkpoint, self.data, data, self.limit
         )
-        return {"candidate": digest, "process": attached.process, "skipped": skipped}
+        return {"candidate": digest, "skipped": skipped}
 
     @staticmethod
     def result(binding: SandboxBinding | None) -> dict:
@@ -303,11 +351,12 @@ class Sandboxes:
                 change = {}
                 if (
                     save
+                    and token
                     and binding.instance_id
                     and pending not in ("write", "edit", "run_command")
                 ):
                     try:
-                        change = await self.snapshot(binding, root)
+                        change = await self.snapshot(token, binding)
                     except Exception as exc:
                         failure("workspace.seal", exc, task_id=tid)
                         change = {"error": True}
@@ -317,22 +366,42 @@ class Sandboxes:
                     if not binding or binding.released_at:
                         return self.result(binding)
                     binding.evidence = {**binding.evidence, **change, "closing": True}
-            proof = await self.boxes.stop(name, binding.instance_id, binding.evidence)
+
+            async def remember(instance_id: str, process: dict | None) -> None:
+                async with self.db.sessions.begin() as session:
+                    await locked_task(session, tid)
+                    row = await latest(session, tid)
+                    if not row or row.creation_key != name or row.released_at:
+                        raise NoLongerActive
+                    row.instance_id = instance_id
+                    row.evidence = {
+                        **row.evidence,
+                        "process": process,
+                        "inactive": True,
+                    }
+
+            proof = await self.boxes.stop(
+                name, binding.instance_id, binding.evidence, remember
+            )
             if proof is None:
                 return None
             if root.exists():
                 await asyncio.to_thread(shutil.rmtree, root)
             async with self.db.sessions.begin() as session:
-                await locked_task(session, tid)
+                task = await locked_task(session, tid)
                 row = await latest(session, tid)
                 if not row or row.creation_key != name:
                     raise NoLongerActive
                 if not row.released_at:
                     row.released_at = now_utc()
-                    row.evidence = {**row.evidence, "stop": proof}
-                    row.checkpoint_ref = row.evidence.get(
-                        "candidate", row.checkpoint_ref
-                    )
+                    evidence = {**row.evidence, "stop": proof}
+                    candidate = evidence.pop("candidate", None)
+                    # Cancellation can race the archive or a later stop retry.
+                    # Only a still-authorized writer may advance the seed.
+                    if candidate and token and not task.stop_requested_at:
+                        token.verify(task)
+                        row.checkpoint_ref = candidate
+                    row.evidence = evidence
                 state = self.result(row)
             # Only wake waiters once the release is visible in PostgreSQL.
             async with self.capacity:

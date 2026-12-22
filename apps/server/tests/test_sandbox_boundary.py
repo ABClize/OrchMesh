@@ -148,9 +148,9 @@ async def test_initialization_failure_is_retired_only_when_inactive(tmp_path):
     runtime.remove.assert_not_called()
 
     state.pid = None
-    runtime.get_info.side_effect = [info, None]
+    runtime.get_info.side_effect = [info, None, None]
     proof = await boxes.stop("name", None, {})
     assert proof and proof["removed"] and proof["instance_id"] == "old"
     assert proof["process"] is None and proof["exited"] is None
-    runtime.remove.assert_awaited_once_with("name", force=False)
+    runtime.remove.assert_awaited_once_with("old", force=False)
     runtime.get.assert_not_called()

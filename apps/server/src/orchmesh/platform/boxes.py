@@ -1,6 +1,7 @@
 """Linux BoxLite adapter. Persist names before create. Never boot to prove exit."""
 
 import os
+from collections.abc import Awaitable, Callable
 from contextlib import AsyncExitStack
 from dataclasses import dataclass
 from pathlib import Path
@@ -159,8 +160,13 @@ class Boxes:
                 and still_running(current.process)
             ):
                 return current
-            box = await runtime.get(name)
-        await box.start()
+            box = await runtime.get(info.id)
+            if box is None:
+                raise ValueError("Bound disk is missing")
+        # Harness verifies this handle belongs to the default runtime and
+        # starts it on first acquisition. Reuse that handle for every command.
+        backend = BoxLiteSandboxBackend(sandbox=box)
+        await backend.get_sandbox()
         info = await runtime.get_info(name)
         if (
             not info
@@ -172,7 +178,7 @@ class Boxes:
         self.verify(info, config)
         attached = Attached(
             info.id,
-            Workspace(BoxLiteSandboxBackend(sandbox=box)),
+            Workspace(backend),
             process_identity(info.state.pid),
         )
         # Dropping the last handle would stop a live task between tool calls.
@@ -180,13 +186,21 @@ class Boxes:
         return attached
 
     async def stop(
-        self, name: str, instance_id: str | None, evidence: dict
+        self,
+        name: str,
+        instance_id: str | None,
+        evidence: dict,
+        remember: Callable[[str, dict | None], Awaitable[None]] | None = None,
     ) -> dict | None:
         runtime = self.runtime()
         info = await runtime.get_info(name)
         before = evidence.get("process")
-        if not info and instance_id and not before:
-            return None
+        bound = instance_id
+        if not info and instance_id:
+            # A retry after removal may find no name. A missing name alone
+            # is insufficient if the SDK can still resolve the bound ID.
+            if not before and not evidence.get("inactive"):
+                return None
         if info:
             if instance_id and info.id != instance_id:
                 raise ValueError("Refusing to stop unrelated box")
@@ -200,22 +214,30 @@ class Boxes:
                     return None
                 before = observed or before
             if info.state.status == "running":
-                box = await runtime.get(name)
-                await box.stop()
-                info = await runtime.get_info(name)
+                box = await runtime.get(info.id)
+                if box is not None:
+                    await box.stop()
+                info = await runtime.get_info(instance_id)
             # BoxLite retains failed starts for diagnosis. The SDK only
             # permits non-forced removal of an inactive instance with no PID.
             if info and (
-                info.state.status not in {"stopped", "configured", "failed"}
+                info.id != instance_id
+                or info.state.status not in {"stopped", "configured", "failed"}
                 or info.state.pid is not None
             ):
                 return None
         if before and still_running(before):
             return None
         self.handles.pop(name, None)
-        if info:
-            await runtime.remove(name, force=False)
-        if await runtime.get_info(name):
+        if info and instance_id:
+            # A worker can die between create/start and recording its handle.
+            # Persist the identity before removal takes away the lookup by name.
+            if remember and (not bound or before != evidence.get("process")):
+                await remember(instance_id, before)
+            await runtime.remove(instance_id, force=False)
+        if await runtime.get_info(name) or (
+            instance_id and await runtime.get_info(instance_id)
+        ):
             return None
         return {
             "instance_id": instance_id,

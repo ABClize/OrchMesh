@@ -244,6 +244,37 @@ test("failed switch updates retain the actual state and allow retry", async () =
   expect(toggle).not.toBeDisabled();
 });
 
+test.each([true, false])(
+  "deleting a connection only requests emergency stop when selected (%s)",
+  async (emergency) => {
+    let deleted = false;
+    vi.mocked(platformRequest).mockImplementation(async (_, method) => {
+      if (method !== "DELETE") return deleted ? [] : [connection];
+      deleted = true;
+      return { stopping: emergency ? 3 : 0 };
+    });
+    library();
+    fireEvent.click(await screen.findByRole("button", { name: "删除连接" }));
+    const option = screen.getByRole("checkbox", { name: /紧急撤权/ });
+    expect(option).not.toBeChecked();
+    expect(option).toHaveAccessibleDescription(/你本人.*整组.*无法追回/);
+    if (emergency) fireEvent.click(option);
+    expect(deleted).toBe(false);
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: emergency ? "删除连接并停止任务" : "删除连接",
+      }),
+    );
+    await screen.findByText("还没有 MCP 连接");
+    expect(platformRequest).toHaveBeenCalledWith(
+      emergency ? "/mcp/connection?emergency=true" : "/mcp/connection",
+      "DELETE",
+    );
+    if (emergency)
+      expect(screen.getByText(/已请求停止 3 组任务/)).toBeVisible();
+  },
+);
+
 test("visible delete action still requires confirmation and cancel preserves the connection", async () => {
   vi.mocked(platformRequest).mockResolvedValue([connection]);
   library();
@@ -251,6 +282,7 @@ test("visible delete action still requires confirmation and cancel preserves the
   expect(
     screen.getByRole("alertdialog", { name: "删除 MCP 连接？" }),
   ).toBeVisible();
+  fireEvent.click(screen.getByRole("checkbox", { name: /紧急撤权/ }));
   expect(
     vi
       .mocked(platformRequest)
@@ -261,11 +293,34 @@ test("visible delete action still requires confirmation and cancel preserves the
     expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument(),
   );
   expect(screen.getByText("example-com")).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "删除连接" }));
+  expect(screen.getByRole("checkbox", { name: /紧急撤权/ })).not.toBeChecked();
   expect(
     vi
       .mocked(platformRequest)
       .mock.calls.some(([, method]) => method === "DELETE"),
   ).toBe(false);
+});
+
+test("a failed emergency deletion keeps the dialog open and a retry reports zero new stops", async () => {
+  let attempts = 0;
+  vi.mocked(platformRequest).mockImplementation(async (_, method) => {
+    if (method !== "DELETE") return attempts < 2 ? [connection] : [];
+    if (++attempts === 1) throw new Error("连接删除失败");
+    return { stopping: 0 };
+  });
+  library();
+  fireEvent.click(await screen.findByRole("button", { name: "删除连接" }));
+  fireEvent.click(screen.getByRole("checkbox", { name: /紧急撤权/ }));
+  const confirm = screen.getByRole("button", { name: "删除连接并停止任务" });
+  fireEvent.click(confirm);
+  expect(await screen.findByText("连接删除失败")).toBeVisible();
+  expect(screen.getByRole("alertdialog")).toContainElement(confirm);
+  expect(confirm).toBeEnabled();
+  fireEvent.click(confirm);
+  expect(await screen.findByText("本次没有新增停止请求。")).toBeVisible();
+  expect(screen.queryByText("连接删除失败")).toBeNull();
+  expect(attempts).toBe(2);
 });
 
 test("on-demand discovery lists real tools and HTTP mode survives editing", async () => {

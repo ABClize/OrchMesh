@@ -106,22 +106,30 @@ async def collected_outputs(session: AsyncSession, owner, cid, callers):
     return targets.where((Task.parent_id == caller.id) | Task.id.in_(borrowed))
 
 
+def borrowed_sources(ids):
+    # Uploads, root outputs and a root's own children's deliveries are not loans.
+    return (
+        select(Artifact.id, Task)
+        .select_from(Artifact)
+        .join(Task, Task.id == Artifact.task_id)
+        .where(
+            Artifact.id.in_(ids),
+            Task.owner_id == Artifact.owner_id,
+            Task.conversation_id == Artifact.conversation_id,
+            Task.parent_id != Task.root_id,
+        )
+    )
+
+
 async def revoked_root_files(session: AsyncSession, owner, ids) -> set[str]:
     """A fork or a later root may hold a snapshot of another branch's delivery."""
     if not ids:
         return set()
-    # Uploads, root outputs and a root's own children's deliveries are not loans.
     loans = (
         await session.execute(
-            select(Artifact.id, Task.id, Task.root_id)
-            .join(Task, Task.id == Artifact.task_id)
-            .where(
-                Artifact.id.in_(ids),
-                Artifact.owner_id == owner,
-                Task.owner_id == owner,
-                Task.conversation_id == Artifact.conversation_id,
-                Task.parent_id != Task.root_id,
-            )
+            borrowed_sources(ids)
+            .with_only_columns(Artifact.id, Task.id, Task.root_id)
+            .where(Task.owner_id == owner)
         )
     ).all()
     if not loans:

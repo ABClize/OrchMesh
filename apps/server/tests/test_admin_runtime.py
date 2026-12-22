@@ -172,10 +172,16 @@ async def test_ancestor_stop_even_off_page_and_overlapping_cleanup(app, runtime)
     assert row["sandbox"] == "closing" and row["severity"] == "notice"
     assert row["closing"][0]["id"] == "close/root"
     assert "退出" in row["summary"]
+    read.return_value.append(workflow("close/root/child", "ERROR"))
+    (row,) = (await get(task_id="child"))["items"]
+    assert row["severity"] == "warning" and "停止工作流出错" in row["summary"]
+    assert [w["id"] for w in row["closing"]] == ["close/root/child"]
+    read.return_value[2].status = "PENDING"
     read.return_value.append(workflow("close/child", "ERROR"))
     (row,) = (await get(task_id="child"))["items"]
     assert row["severity"] == "notice"
-    read.return_value[1].status = "MAX_RECOVERY_ATTEMPTS_EXCEEDED"
+    assert [w["id"] for w in row["closing"]] == ["close/child", "close/root/child"]
+    read.return_value[2].status = "MAX_RECOVERY_ATTEMPTS_EXCEEDED"
     (row,) = (await get(task_id="child"))["items"]
     assert row["severity"] == "warning" and "停止" in row["summary"]
     async with app.state.db.sessions() as db:

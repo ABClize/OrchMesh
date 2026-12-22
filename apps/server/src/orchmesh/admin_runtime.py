@@ -35,6 +35,7 @@ from .storage import (
 Severity = Literal["normal", "notice", "warning", "unavailable"]
 OperationState = Literal["none", "pending", "unknown", "acknowledged"]
 SandboxState = Literal["none", "bound", "closing"]
+type CloseCandidates = dict[str, list[tuple[str, str]]]
 
 
 class WorkflowCheck(BaseModel):
@@ -104,8 +105,9 @@ async def runtime_page(
         tasks = list(await session.scalars(page))
         closing = await _close_candidates(session, tasks)
     ids = {t.id for t in tasks}
+    ids.update(wid for pairs in closing.values() for pair in pairs for wid in pair)
     # The SDK uses its own pool. Never hold a business connection across this call.
-    checks = await _workflows(manager, ids.union(*closing.values()))
+    checks = await _workflows(manager, ids)
     items = []
     if tasks:
         async with manager.db.sessions() as session:
@@ -120,8 +122,8 @@ async def runtime_page(
 
 async def _close_candidates(
     session: AsyncSession, tasks: list[Task]
-) -> dict[str, list[str]]:
-    """stop_tree enqueues one workflow for a branch, including off-page children."""
+) -> CloseCandidates:
+    """Look up each task's own cleanup and, before it starts, the initiating stop."""
     stopped = [t for t in tasks if t.stop_requested_at]
     if not stopped:
         return {}
@@ -159,7 +161,9 @@ async def _close_candidates(
             branch.append(tid)
             tid = entry[0]
         # A second, wider stop may also be covering an unfinished subtree.
-        candidates[task.id] = [close_workflow_id(i) for i in branch]
+        candidates[task.id] = [
+            (close_workflow_id(i, task.id), close_workflow_id(i)) for i in branch
+        ]
     return candidates
 
 
@@ -200,7 +204,7 @@ async def _compare(
     session: AsyncSession,
     manager: Tasks,
     tasks: list[Task],
-    candidates: dict[str, list[str]],
+    candidates: CloseCandidates,
     checks: dict[str, WorkflowCheck] | None,
 ) -> list[RuntimeDiagnostic]:
     ids = [t.id for t in tasks]
@@ -258,7 +262,11 @@ async def _compare(
             continue
         revision, generation, sealing, ack = facts[t.id]
         execution = workflows.get(t.id)
-        closing = [workflows[i] for i in candidates.get(t.id, []) if i in workflows]
+        closing = [
+            w
+            for own, start in candidates.get(t.id, [])
+            if (w := workflows.get(own) or workflows.get(start))
+        ]
         actions = (
             pending[t.id, t.pause_id] if t.pause_id and t.status == "waiting" else {}
         )

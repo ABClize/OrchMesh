@@ -11,7 +11,7 @@ from ..config import Settings
 
 APPLICATION = "orchmesh"
 QUEUE = "orchmesh-tasks-v2"
-VERSION = "orchmesh-v2.21"
+VERSION = "orchmesh-v2.22"
 
 # Unknown future statuses must not pass the offline restore check as completed.
 WORKFLOW_FAILURES = frozenset(
@@ -24,8 +24,10 @@ WORKFLOW_TERMINALS = WORKFLOW_FAILURES | {
 ACTIVE_WORKFLOWS = tuple(w.value for w in Workflow if w.value not in WORKFLOW_TERMINALS)
 
 
-def close_workflow_id(task_id: str) -> str:
-    return f"close/{task_id}"
+def close_workflow_id(initiator: str, task_id: str | None = None) -> str:
+    if not task_id or task_id == initiator:
+        return f"close/{initiator}"
+    return f"close/{initiator}/{task_id}"
 
 
 class Dispatch:

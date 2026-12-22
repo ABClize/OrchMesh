@@ -5,7 +5,7 @@ from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 
-from dbos import DBOS, AsyncSQLAlchemyDatasource
+from dbos import DBOS, AsyncSQLAlchemyDatasource, SetWorkflowID
 from pydantic_ai import Conversation
 from pydantic_ai.exceptions import RunTimedOut, UsageLimitExceeded
 
@@ -14,6 +14,7 @@ from . import agent, history, lifecycle, transcript
 from .context import InputTooLarge
 from .coordination import Claim, NoLongerActive, claim, locked_task
 from .delivery import DeliveryFailure, InvalidDelivery, Selection
+from .dispatch import close_workflow_id
 from .result_schema import ResultMismatch
 from .tasks import Tasks
 from .tool_errors import PlatformToolError
@@ -256,13 +257,32 @@ def _register_tasks(
             return
 
     @DBOS.workflow(name="close_tasks")
-    async def close_tasks(tids: list[str]) -> None:
+    async def close_tasks(
+        tid: str,
+        children: lifecycle.StopBranches,
+        cancel: list[str] | None = None,
+        *,
+        initiator: str | None = None,
+    ) -> None:
         attach()
-        # DBOS checkpoints its own management write in the same transaction.
-        await DBOS.cancel_workflows_async(tids, cancel_children=True)
-        for tid in tids:
-            await seal(tid, None)
-            await retire(tid)
+        if cancel:
+            # The cleanup tree is independent of the cancelled execution trees.
+            await DBOS.cancel_workflows_async(cancel, cancel_children=True)
+        # Start siblings before waiting for any local tool or VM to exit.
+        # Scope child IDs to this stop, even when two stops cover the same task.
+        initiator = initiator or tid
+        handles = []
+        for child in sorted(children):
+            with SetWorkflowID(close_workflow_id(initiator, child)):
+                handles.append(
+                    await DBOS.start_workflow_async(
+                        close_tasks, child, children[child], initiator=initiator
+                    )
+                )
+        await seal(tid, None)
+        for handle in handles:
+            await handle.get_result()
+        await retire(tid)
 
 
 @asynccontextmanager

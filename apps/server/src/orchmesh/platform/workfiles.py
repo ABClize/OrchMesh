@@ -60,13 +60,17 @@ def install_blob(path: Path, data: bytes) -> None:
 def validate_archive(data: bytes, limit: int) -> None:
     if len(data) > limit + OVERHEAD:
         raise ValueError("Archive exceeds quota")
-    seen = set()
     total = 0
     try:
         with zipfile.ZipFile(io.BytesIO(data)) as archive:
             if len(archive.infolist()) > MAX_ENTRIES:
                 raise ValueError("Too many files")
-            for item in archive.infolist():
+            # Keep each path adjacent to its first descendant, regardless of
+            # ZIP order. A file occupying a parent would make restore fail.
+            previous = None
+            for item in sorted(
+                archive.infolist(), key=lambda i: i.filename.removesuffix("/") + "/"
+            ):
                 name = item.filename.removesuffix("/")
                 total += item.file_size
                 kind = stat.S_IFMT(item.external_attr >> 16)
@@ -74,7 +78,12 @@ def validate_archive(data: bytes, limit: int) -> None:
                     total > limit
                     or item.orig_filename != item.filename
                     or name != workspace_path(name)
-                    or name in seen
+                    or (previous and name == previous.filename.removesuffix("/"))
+                    or (
+                        previous
+                        and not previous.is_dir()
+                        and name.startswith(previous.filename + "/")
+                    )
                     or item.compress_type != zipfile.ZIP_STORED
                     or item.compress_size != item.file_size
                     or item.flag_bits & 1
@@ -82,7 +91,7 @@ def validate_archive(data: bytes, limit: int) -> None:
                     or (item.is_dir() and item.file_size)
                 ):
                     raise ValueError("Unsafe checkpoint")
-                seen.add(name)
+                previous = item
             if archive.testzip() is not None:
                 raise ValueError("Corrupt checkpoint")
     except (zipfile.BadZipFile, NotImplementedError, RuntimeError) as exc:

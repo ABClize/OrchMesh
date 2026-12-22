@@ -326,48 +326,69 @@ test("no qualifying trial means no publication, and a single qualifying trial st
   );
 });
 
-test("marketplace requires a version-specific confirmation and supports revocation", async () => {
-  const path = "/agents/research-agent/mcp-access";
-  let granted = false;
-  const { client } = page();
-  await screen.findByRole("button", { name: "开始对话" });
-  const original = vi.mocked(platformRequest).getMockImplementation()!;
-  vi.mocked(platformRequest).mockImplementation(
-    async (url, method, body, signal) => {
-      if (url === "/agents")
-        return [{ ...published, tools: [], mcp_count: 1, requires_mcp: true }];
-      if (url.startsWith(path)) {
-        if (method === "PUT") granted = true;
-        if (method === "DELETE") granted = false;
-        return {
-          version_id: "published",
-          granted,
-          confirmation: granted ? null : "proof",
-          grant_id: granted ? "grant" : null,
-          connections: [{ name: "orders", tools: ["lookup"] }],
-        };
-      }
-      return original(url, method, body, signal);
-    },
-  );
-  await act(async () => {
-    await client.invalidateQueries({ queryKey: ["agents", "market"] });
-  });
-  expect(await screen.findByText("1 个 MCP 连接")).toBeVisible();
-  expect(screen.queryByText("专注对话")).toBeNull();
-  fireEvent.click(await screen.findByRole("button", { name: "管理 MCP 授权" }));
-  expect(await screen.findByText(/lookup/)).toBeVisible();
-  expect(granted).toBe(false);
-  fireEvent.click(screen.getByRole("button", { name: "授权此版本" }));
-  expect(await screen.findByText(/已授权/)).toBeVisible();
-  expect(platformRequest).toHaveBeenCalledWith(path, "PUT", {
-    version_id: "published",
-    confirmation: "proof",
-  });
-  fireEvent.click(screen.getByRole("button", { name: "撤销授权" }));
-  expect(await screen.findByText(/未授权/)).toBeVisible();
-  expect(platformRequest).toHaveBeenCalledWith(
-    path + "?grant_id=grant",
-    "DELETE",
-  );
-});
+test.each([false, true])(
+  "marketplace confirms the current grant before revocation (emergency %s)",
+  async (emergency) => {
+    const path = "/agents/research-agent/mcp-access";
+    let granted = false;
+    const { client } = page();
+    await screen.findByRole("button", { name: "开始对话" });
+    const original = vi.mocked(platformRequest).getMockImplementation()!;
+    vi.mocked(platformRequest).mockImplementation(
+      async (url, method, body, signal) => {
+        if (url === "/agents")
+          return [
+            { ...published, tools: [], mcp_count: 1, requires_mcp: true },
+          ];
+        if (url.startsWith(path)) {
+          if (method === "PUT") granted = true;
+          if (method === "DELETE") {
+            granted = false;
+            return { granted, stopping: emergency ? 2 : 0 };
+          }
+          return {
+            version_id: "published",
+            granted,
+            confirmation: granted ? null : "proof",
+            grant_id: granted ? "grant" : null,
+            connections: [{ name: "orders", tools: ["lookup"] }],
+          };
+        }
+        return original(url, method, body, signal);
+      },
+    );
+    await act(async () => {
+      await client.invalidateQueries({ queryKey: ["agents", "market"] });
+    });
+    expect(await screen.findByText("1 个 MCP 连接")).toBeVisible();
+    expect(screen.queryByText("专注对话")).toBeNull();
+    fireEvent.click(
+      await screen.findByRole("button", { name: "管理 MCP 授权" }),
+    );
+    expect(await screen.findByText(/lookup/)).toBeVisible();
+    expect(granted).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "授权此版本" }));
+    expect(await screen.findByText(/已授权/)).toBeVisible();
+    expect(platformRequest).toHaveBeenCalledWith(path, "PUT", {
+      version_id: "published",
+      confirmation: "proof",
+    });
+    const stop = screen.getByRole("checkbox", { name: /紧急撤权/ });
+    expect(stop).not.toBeChecked();
+    expect(stop).toHaveAccessibleDescription(/此授权.*整组/);
+    if (emergency) fireEvent.click(stop);
+    expect(granted).toBe(true);
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: emergency ? "撤销授权并停止任务" : "撤销授权",
+      }),
+    );
+    expect(await screen.findByText(/未授权/)).toBeVisible();
+    expect(platformRequest).toHaveBeenCalledWith(
+      path + "?grant_id=grant" + (emergency ? "&emergency=true" : ""),
+      "DELETE",
+    );
+    if (emergency)
+      expect(screen.getByText(/已请求停止 2 组任务/)).toBeVisible();
+  },
+);

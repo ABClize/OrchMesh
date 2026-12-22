@@ -44,6 +44,10 @@ import {
   AlertDialogAction,
 } from "@/components/ui/alert-dialog";
 import { LoadingNotice } from "@/components/loading-notice";
+import {
+  EmergencyStop,
+  stoppingNotice,
+} from "@/features/platform/EmergencyStop";
 
 const NAME_RULES =
   "只能使用小写英文字母 a–z、数字 0–9 和短横线（-），以小写英文字母开头，最多 32 个字符。不能使用汉字、大写字母、空格、下划线或其他符号。留空自动命名。";
@@ -97,7 +101,10 @@ export function McpLibrary() {
   });
   const [editor, setEditor] = useState<Editor | null>(null);
   const [original, setOriginal] = useState("");
-  const [deleting, setDeleting] = useState<McpServer | null>(null);
+  const [deleting, setDeleting] = useState<
+    (McpServer & { emergency: boolean }) | null
+  >(null);
+  const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const dirty = !!editor && JSON.stringify(editor) !== original;
@@ -111,6 +118,7 @@ export function McpLibrary() {
   async function action(work: () => Promise<unknown>) {
     setBusy(true);
     setError("");
+    setNotice("");
     try {
       await work();
       await query.invalidateQueries({ queryKey: ["mcps"] });
@@ -143,7 +151,12 @@ export function McpLibrary() {
             </Button>
           }
         />
-        {!editor && failure()}
+        {!editor && !deleting && failure()}
+        {notice && (
+          <p role="status" className="text-sm text-muted-foreground">
+            {notice}
+          </p>
+        )}
         {list.isPending ? (
           <LoadingNotice label="正在读取 MCP…" />
         ) : list.error ? (
@@ -244,7 +257,10 @@ export function McpLibrary() {
                     <Button
                       variant="destructive"
                       disabled={busy}
-                      onClick={() => setDeleting(item)}
+                      onClick={() => {
+                        setError("");
+                        setDeleting({ ...item, emergency: false });
+                      }}
                     >
                       <Trash2 data-icon="inline-start" />
                       删除连接
@@ -484,23 +500,42 @@ export function McpLibrary() {
               <AlertDialogTitle>删除 MCP 连接？</AlertDialogTitle>
               <AlertDialogDescription>
                 {deleting?.name}{" "}
-                将从你的连接中移除。绑定此连接的智能体也将无法继续使用它；已发布智能体的其他使用者同样会受影响。
+                将从你的连接中移除。绑定此连接的智能体将无法继续使用它，其他使用者也可能受影响。
               </AlertDialogDescription>
             </AlertDialogHeader>
+            {deleting && (
+              <EmergencyStop
+                scope="仅你本人绑定此连接的活动任务"
+                checked={deleting.emergency}
+                disabled={busy}
+                onChange={(emergency) =>
+                  setDeleting({ ...deleting, emergency })
+                }
+              />
+            )}
+            {failure()}
             <AlertDialogFooter>
               <AlertDialogCancel disabled={busy}>取消</AlertDialogCancel>
               <AlertDialogAction
+                variant={deleting?.emergency ? "destructive" : "default"}
                 disabled={busy}
                 onClick={(e) => {
                   e.preventDefault();
                   if (deleting)
                     void action(async () => {
-                      await platformRequest(`/mcp/${deleting.id}`, "DELETE");
+                      const { id, emergency } = deleting;
+                      const result = await platformRequest<{
+                        stopping: number;
+                      }>(
+                        `/mcp/${id}${emergency ? "?emergency=true" : ""}`,
+                        "DELETE",
+                      );
+                      if (emergency) setNotice(stoppingNotice(result.stopping));
                       setDeleting(null);
                     });
                 }}
               >
-                删除连接
+                {deleting?.emergency ? "删除连接并停止任务" : "删除连接"}
               </AlertDialogAction>
             </AlertDialogFooter>
           </AlertDialogContent>
