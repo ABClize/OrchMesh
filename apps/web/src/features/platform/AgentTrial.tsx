@@ -9,7 +9,7 @@ import { PageBack } from "@/components/page-back";
 import { LoadingNotice } from "@/components/loading-notice";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Sheet, SheetContent } from "@/components/ui/sheet";
-import { useChat } from "@/features/chat/store";
+import { chatBusy, useChat } from "@/features/chat/store";
 import { Workbench } from "@/features/workspace/Workbench";
 import { useFiles } from "@/features/workspace/files";
 import { useDetails } from "@/features/observation/detailsStore";
@@ -38,7 +38,7 @@ export function AgentTrial({
   const query = useQueryClient();
   const [editing, setEditing] = useState(false);
   const [saving, setSaving] = useState(false);
-  const running = useChat((state) => state.status === "running");
+  const running = useChat(chatBusy);
   const detailsOpen = useDetails(
     (state) => state.open && state.target?.conversationId === conversationId,
   );
@@ -82,7 +82,7 @@ export function AgentTrial({
   const chat = (
     <Suspense fallback={<LoadingNotice label="正在加载试运行对话…" />}>
       <Chat
-        key={conversationId}
+        key={JSON.stringify([ownerId, conversationId])}
         id={conversationId}
         ownerId={ownerId}
         trial

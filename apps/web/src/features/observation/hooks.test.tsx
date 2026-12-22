@@ -10,6 +10,7 @@ vi.mock("./stream", () => ({ observeStream: vi.fn(() => Promise.resolve()) }));
 afterEach(() => {
   cleanup();
   vi.useRealTimers();
+  vi.unstubAllGlobals();
   vi.clearAllMocks();
 });
 const page = {
@@ -130,4 +131,63 @@ test("idle graph readers leave connections available and discover later requests
   const count = vi.mocked(platformRequest).mock.calls.length;
   await act(() => vi.advanceTimersByTimeAsync(6000));
   expect(platformRequest).toHaveBeenCalledTimes(count);
+});
+
+test("idle discovery resumes after an outage without losing the last graph or duplicating streams", async () => {
+  vi.useFakeTimers();
+  const previous = {
+    nodes: [],
+    edges: [],
+    calls: [{ id: "old", status: "succeeded" }],
+  };
+  const active = {
+    ...previous,
+    calls: [{ id: "other-window", status: "waiting" }],
+  };
+  vi.mocked(platformRequest)
+    .mockResolvedValueOnce(previous)
+    .mockRejectedValueOnce(new Error("offline"))
+    .mockRejectedValueOnce(
+      Object.assign(new Error("restarting"), { status: 503 }),
+    )
+    .mockResolvedValue(active);
+  const hook = renderHook(() => useAgentGraph("conversation", true));
+  await act(() => vi.advanceTimersByTimeAsync(3000));
+  expect(hook.result.current.connection).toBe("reconnecting");
+  expect(hook.result.current.data).toEqual(previous);
+  expect(observeStream).not.toHaveBeenCalled();
+  await act(() => vi.advanceTimersByTimeAsync(15000));
+  expect(hook.result.current.data).toEqual(active);
+  expect(observeStream).toHaveBeenCalledOnce();
+  expect(platformRequest).toHaveBeenCalledTimes(4);
+});
+
+test.each([401, 403, 404, 409])(
+  "graph HTTP %s stops automatic retries",
+  async (status) => {
+    vi.useFakeTimers();
+    const actual =
+      await vi.importActual<typeof import("@/lib/platform")>("@/lib/platform");
+    vi.mocked(platformRequest).mockImplementation(actual.platformRequest);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => Response.json({}, { status })),
+    );
+    const hook = renderHook(() => useAgentGraph("conversation", true));
+    await act(() => vi.advanceTimersByTimeAsync(30000));
+    expect(hook.result.current.connection).toBe("error");
+    expect(platformRequest).toHaveBeenCalledOnce();
+    expect(observeStream).not.toHaveBeenCalled();
+  },
+);
+
+test("leaving during graph recovery cancels the scheduled read", async () => {
+  vi.useFakeTimers();
+  vi.mocked(platformRequest).mockRejectedValue(new Error("offline"));
+  const hook = renderHook(() => useAgentGraph("conversation", true));
+  await act(async () => {});
+  expect(hook.result.current.connection).toBe("reconnecting");
+  hook.unmount();
+  await act(() => vi.advanceTimersByTimeAsync(30000));
+  expect(platformRequest).toHaveBeenCalledOnce();
 });

@@ -311,3 +311,123 @@ test("the blank upgrade path opts out of memory and pins the chosen version on b
     },
   );
 });
+
+function submittedId(request: { body: { request_id: string } }) {
+  return request.body.request_id;
+}
+
+test("a 5xx receipt can identify an earlier request and must retire its retry id", async () => {
+  const post = vi
+    .spyOn(api, "POST")
+    .mockResolvedValueOnce({
+      error: { detail: "unknown" },
+      response: new Response(null, { status: 503 }),
+    } as never)
+    .mockResolvedValueOnce({
+      data: { id: "fresh" },
+      response: new Response(),
+    } as never);
+  const readBack = vi.fn(async () => ({
+    task_id: "newer-window",
+    status: "running" as const,
+    read_only: false,
+    messages: [
+      {
+        id: "accepted:0",
+        task_id: "accepted",
+        role: "user" as const,
+        request_id: submittedId(post.mock.calls[0][1]),
+        content: "相同问题",
+        timestamp: 1,
+      },
+    ],
+  }));
+  const send = () =>
+    sendPrompt(
+      "confirmed",
+      "相同问题",
+      { skills: [] },
+      "引用",
+      undefined,
+      [],
+      readBack,
+    );
+  await expect(send()).resolves.toBe("accepted");
+  expect(post).toHaveBeenCalledOnce();
+  await expect(send()).resolves.toBe("fresh");
+  expect(readBack).toHaveBeenCalledOnce();
+  expect(submittedId(post.mock.calls[0][1])).not.toBe(
+    submittedId(post.mock.calls[1][1]),
+  );
+});
+
+test("a definite rejection never waits for a receipt", async () => {
+  const readBack = vi.fn();
+  vi.spyOn(api, "POST").mockResolvedValueOnce({
+    error: { detail: "拒绝执行" },
+    response: new Response(null, { status: 403 }),
+  } as never);
+  await expect(
+    sendPrompt(
+      "declined",
+      "请求",
+      { skills: [] },
+      "引用",
+      undefined,
+      [],
+      readBack,
+    ),
+  ).rejects.toThrow("拒绝执行");
+  expect(readBack).not.toHaveBeenCalled();
+});
+
+test.each(["network", "server", "rejected"])(
+  "first send verifies only uncertain admission against the created conversation (%s)",
+  async (outcome) => {
+    const post = vi.spyOn(api, "POST").mockResolvedValueOnce({
+      data: { id: "first-receipt" },
+      response: new Response(),
+    } as never);
+    if (outcome === "network")
+      post.mockRejectedValueOnce(new TypeError("offline"));
+    else
+      post.mockResolvedValueOnce({
+        error: { detail: "拒绝请求" },
+        response: new Response(null, {
+          status: outcome === "server" ? 500 : 403,
+        }),
+      } as never);
+    const get = vi.spyOn(api, "GET").mockImplementationOnce(
+      async () =>
+        ({
+          data: {
+            task_id: "accepted",
+            status: "running",
+            messages: [
+              {
+                role: "user",
+                task_id: "accepted",
+                request_id: submittedId(post.mock.calls[1][1]),
+              },
+            ],
+          },
+          response: new Response(),
+        }) as never,
+    );
+    const send = createDraftSender();
+    if (outcome === "rejected") {
+      await expect(send("第一条消息")).rejects.toThrow("拒绝请求");
+      expect(get).not.toHaveBeenCalled();
+    } else {
+      await expect(send("第一条消息")).resolves.toBe("first-receipt");
+      expect(get).toHaveBeenCalledExactlyOnceWith(
+        "/api/conversations/{conversation_id}",
+        {
+          params: { path: { conversation_id: "first-receipt" } },
+          signal: expect.any(AbortSignal),
+        },
+      );
+    }
+    expect(post).toHaveBeenCalledTimes(2);
+  },
+);

@@ -66,7 +66,7 @@ function ToolRenderer(
 ) {
   const { Fallback } = props;
   const { toolName, argsText, result, status, isError } = props;
-  // Pi keeps the error flag and content, but drops the server's isUnknown field.
+  // A missing receipt is distinct from a confirmed tool failure.
   if (isError) {
     const receipt = toolResult(result);
     if (receipt.kind === "orchmesh.unknown.v1" && receipt.unknown === true)

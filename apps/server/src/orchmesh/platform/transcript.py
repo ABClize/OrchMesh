@@ -1,10 +1,10 @@
 """Project typed PA messages. Never expose raw provider requests or private metadata."""
 
 import json
-from copy import deepcopy
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
+from pydantic import BaseModel, Field
 from pydantic_ai.messages import (
     ModelRequest,
     ModelResponse,
@@ -55,16 +55,20 @@ def arguments(part: ToolCallPart) -> dict:
     return data
 
 
-def assistant_part(part) -> dict | None:
+class ChatTool(BaseModel):
+    type: Literal["tool-call"] = "tool-call"
+    toolCallId: str
+    toolName: str
+    args: dict[str, Any]
+    result: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    isError: bool = False
+
+
+def assistant_part(part) -> dict | ChatTool | None:
     if isinstance(part, TextPart):
         return {"type": "text", "text": part.content}
     if isinstance(part, ToolCallPart):
-        return {
-            "type": "toolCall",
-            "id": part.tool_call_id,
-            "name": part.tool_name,
-            "arguments": {},
-        }
+        return ChatTool(toolCallId=part.tool_call_id, toolName=part.tool_name, args={})
     return None
 
 
@@ -155,14 +159,15 @@ def _can_show_arguments(part: ToolReturnPart | RetryPromptPart) -> bool:
     return not (part.content.get("error") or part.content.get("unknown"))
 
 
-def project(messages, *, publication: str | None = None) -> list[dict]:
+def public_steps(messages, *, publication: str | None = None) -> list[dict]:
+    """Resolve each call once, in its own Task and in provider order."""
     out = []
     # Harness supplies a run ID for each call of Agent.run. Keep it private.
     # A deferred tool's return still belongs to the step that requested it.
     # A partial stream or a rejected call can contain arbitrary unvalidated
     # input. Pair by call ID; deferred questions and waits are already
     # validated when the saved batch becomes visible.
-    pending: dict[str, tuple[ToolCallPart, dict]] = {}
+    pending: dict[str, tuple[ToolCallPart, ChatTool]] = {}
     previous_run = None
     turn = 1
     for m in messages:
@@ -175,7 +180,7 @@ def project(messages, *, publication: str | None = None) -> list[dict]:
             for part in m.parts:
                 if block := assistant_part(part):
                     blocks.append(block)
-                    if isinstance(part, ToolCallPart):
+                    if isinstance(part, ToolCallPart) and isinstance(block, ChatTool):
                         pending[part.tool_call_id] = part, block
             if blocks:
                 out.append(
@@ -206,16 +211,46 @@ def project(messages, *, publication: str | None = None) -> list[dict]:
                 ):
                     reply = result(part, publication)
                     pair = pending.pop(part.tool_call_id, None)
-                    if pair and _can_show_arguments(part):
+                    if pair:
                         call, block = pair
-                        if call.tool_name == part.tool_name:
-                            block["arguments"] = arguments(call)
+                        block.result = reply["content"][0]["text"]
+                        block.isError = reply["isError"]
+                        if call.tool_name == part.tool_name and _can_show_arguments(
+                            part
+                        ):
+                            block.args = arguments(call)
+                    # Keep the receipt's own time and ordering for the timeline.
                     out.append(reply)
     # Do not change the saved history prefix when an answer arrives.
     for call, block in pending.values():
         if call.tool_name in {"ask_user_question", "wait_for_tasks", "get_task_result"}:
-            block["arguments"] = arguments(call)
+            block.args = arguments(call)
     return out
+
+
+def timeline_rows(steps: list[dict]) -> list[dict]:
+    """The observation API exposes separate calls and receipts in step order."""
+    rows = []
+    for row in steps:
+        if row["role"] == "assistant":
+            blocks = [
+                {
+                    "type": "toolCall",
+                    "id": p.toolCallId,
+                    "name": p.toolName,
+                    "arguments": p.args,
+                }
+                if isinstance(p, ChatTool)
+                else p
+                for p in row["content"]
+            ]
+            row = {**row, "content": blocks}
+        rows.append(row)
+    return rows
+
+
+def project(messages, *, publication: str | None = None) -> list[dict]:
+    return timeline_rows(public_steps(messages, publication=publication))
 
 
 async def entries(session, task: Task):
@@ -253,21 +288,22 @@ def _distinct_mcp_ids(messages: list[dict]) -> None:
     for index, message in enumerate(messages):
         if message["role"] == "toolResult":
             raw = message["toolCallId"]
-            message["toolCallId"] = pending.pop(raw, raw)
+            messages[index] = {**message, "toolCallId": pending.pop(raw, raw)}
         elif message["role"] == "assistant":
             pending.clear()
-            for block in message["content"]:
+            for position, block in enumerate(message["content"]):
                 if block["type"] != "toolCall":
                     continue
                 raw = block["id"]
                 if block["name"].startswith("mcp__"):
+                    message["content"][position] = block = block.copy()
                     while block["id"] in seen:
                         block["id"] += f":{index}"
                     pending[raw] = block["id"]
                 seen.add(block["id"])
 
 
-async def display(session, task: Task, live=None) -> list[dict]:
+async def task_steps(session, task: Task, live=None) -> list[dict]:
     if task.legacy:
         return (
             await session.scalar(
@@ -280,11 +316,19 @@ async def display(session, task: Task, live=None) -> list[dict]:
             or []
         )
     if live and task.status == "running" and live.get(task.id):
-        messages = deepcopy(live[task.id])
+        messages = list(live[task.id])
     else:
-        messages = project(
+        messages = public_steps(
             [e.message for e in await entries(session, task)], publication=task.outcome
         )
+    return messages
+
+
+async def display(session, task: Task, live=None) -> list[dict]:
+    steps = await task_steps(session, task, live)
+    if task.legacy:
+        return steps
+    messages = timeline_rows(steps)
     if not messages:
         messages = [user_message(task)]
     if messages[0]["role"] == "user":
@@ -300,7 +344,7 @@ async def stream(ctx, events):
     tid = ctx.deps.turn.token.task_id
     stamp = None
     parts = {}
-    base = project(ctx.messages[ctx.deps.turn.offset :])
+    base = public_steps(ctx.messages[ctx.deps.turn.offset :])
     async for event in events:
         if tid not in app.live:
             continue
@@ -313,7 +357,7 @@ async def stream(ctx, events):
         blocks = [block for p in parts.values() if (block := assistant_part(p))]
         if blocks:
             if stamp is None and any(
-                b["type"] == "toolCall" or b.get("text") for b in blocks
+                isinstance(b, ChatTool) or b.get("text") for b in blocks
             ):
                 stamp = milliseconds(now_utc())
             app.live[tid] = [

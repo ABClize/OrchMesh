@@ -92,6 +92,11 @@ class Auth:
         user = await session.get(User, user_id)
         return user if user and user.is_active else None
 
+    async def stream_user(self, token: Annotated[str, Depends(bearer)]) -> User:
+        # A request-scoped session would hold a connection for the entire SSE stream.
+        async with self.db.sessions() as session:
+            return await self.current_user(token, session)
+
     async def valid_token(self, token: str) -> bool:
         async with self.db.sessions() as session:
             return await self.resolve(token, session) is not None

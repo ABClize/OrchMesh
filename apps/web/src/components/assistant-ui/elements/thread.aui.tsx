@@ -14,6 +14,7 @@ import { Image } from "@/components/assistant-ui/elements/image";
 import { MarkdownText } from "@/components/assistant-ui/elements/markdown-text";
 import {
   ComposerQuotePreview,
+  QuoteBlock,
   SelectionToolbar,
 } from "@/components/assistant-ui/elements/quote.aui";
 import {
@@ -51,7 +52,9 @@ import {
   type TextMessagePartComponent,
   type ToolCallMessagePartComponent,
   useAuiState,
+  useMessageQuote,
 } from "@assistant-ui/react";
+import { useActionBarCopy } from "@assistant-ui/core/react";
 import {
   ArrowDownIcon,
   ArrowUpIcon,
@@ -934,6 +937,7 @@ const UserMessage: FC = () => {
           <MessagePrimitive.Parts
             components={{
               Text: UserSkillText,
+              Quote: QuoteBlock,
               File: UserFilePart,
               Image: UserImagePart,
             }}
@@ -953,21 +957,30 @@ const UserMessage: FC = () => {
 };
 
 const UserActionBar: FC = () => {
+  const quote = useMessageQuote();
+  const { copy, disabled } = useActionBarCopy({
+    copyToClipboard: (text) =>
+      navigator.clipboard.writeText(
+        quote
+          ? text + "\n\n引用内容：\n> " + quote.text.replaceAll("\n", "\n> ")
+          : text,
+      ),
+  });
   return (
     <ActionBarPrimitive.Root
       hideWhenRunning
       autohide="not-last"
       className="aui-user-action-bar-root flex flex-col items-end"
     >
-      <ActionBarPrimitive.Copy asChild>
-        <TooltipIconButton
-          tooltip="复制消息"
-          showTooltip={false}
-          className="aui-user-action-copy"
-        >
-          <CopyIcon />
-        </TooltipIconButton>
-      </ActionBarPrimitive.Copy>
+      <TooltipIconButton
+        onClick={copy}
+        disabled={disabled}
+        tooltip="复制消息"
+        showTooltip={false}
+        className="aui-user-action-copy"
+      >
+        <CopyIcon />
+      </TooltipIconButton>
       <AuiIf condition={(s) => s.thread.capabilities.edit}>
         <ActionBarPrimitive.Edit asChild>
           <TooltipIconButton tooltip="编辑" className="aui-user-action-edit">

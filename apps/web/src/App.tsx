@@ -63,7 +63,7 @@ const DraftChat = lazy(() =>
   import("@/features/chat/DraftChat").then((m) => ({ default: m.DraftChat })),
 );
 import { useAuth, resetAuthCache } from "@/features/auth/useAuth";
-import { useChat } from "@/features/chat/store";
+import { chatBusy, useChat } from "@/features/chat/store";
 
 initializeTheme();
 
@@ -113,7 +113,7 @@ function Workspace() {
   const [showConversations, setShowConversations] = useState(false);
   const detailsOpen = useDetails((s) => s.open);
   const [starting, setStarting] = useState(false);
-  const running = useChat((s) => s.status === "running");
+  const running = useChat(chatBusy);
   const historyReadOnly = useChat((s) => !!s.read_only);
   const { me, signIn } = useAuth();
   const conversations = useQuery({
@@ -169,7 +169,6 @@ function Workspace() {
         setPageTrail([]);
         setPage("chat");
         setShowConversations(false);
-        useChat.getState().reset();
         useDetails.getState().close();
       });
     }
@@ -237,7 +236,6 @@ function Workspace() {
       activatePage("chat");
       setId(null);
       setProjectId(null);
-      useChat.getState().reset();
     });
   };
   if (me.isError)
@@ -422,7 +420,6 @@ function Workspace() {
                 if (id === archivedId) {
                   setDraftAgent(null);
                   setId(null);
-                  useChat.getState().reset();
                 }
               }}
             />
@@ -564,7 +561,6 @@ function Workspace() {
                   if (id === deletedId) {
                     setDraftAgent(null);
                     setId(null);
-                    useChat.getState().reset();
                   }
                 }}
               />
@@ -607,6 +603,7 @@ function Workspace() {
                         !live || !!published?.tools?.includes("collaboration")
                       }
                       key={JSON.stringify([
+                        me.data.id,
                         id,
                         currentConversation?.archived,
                         live?.agent_version,
@@ -616,7 +613,6 @@ function Workspace() {
                       reasoning={currentConversation?.reasoning ?? "default"}
                       modelId={currentConversation?.model_id}
                       archived={!!currentConversation?.archived}
-                      active={page === "chat"}
                       onUnauthorized={clearSession}
                     />
                   </Suspense>

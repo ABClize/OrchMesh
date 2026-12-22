@@ -1433,6 +1433,91 @@ export interface components {
       /** File */
       file: string;
     };
+    /** ChatAssistant */
+    ChatAssistant: {
+      /** Id */
+      id: string;
+      /** Task Id */
+      task_id?: string | null;
+      /** Timestamp */
+      timestamp: number;
+      /**
+       * @description discriminator enum property added by openapi-typescript
+       * @enum {string}
+       */
+      role: "assistant";
+      /** Content */
+      content: (
+        components["schemas"]["ChatText"] | components["schemas"]["ChatTool"]
+      )[];
+      /**
+       * Status
+       * @enum {string}
+       */
+      status:
+        | "accepted"
+        | "running"
+        | "waiting"
+        | "cancelling"
+        | "succeeded"
+        | "failed"
+        | "cancelled"
+        | "expired";
+    };
+    /** ChatText */
+    ChatText: {
+      /**
+       * Type
+       * @enum {string}
+       */
+      type: "text" | "reasoning";
+      /** Text */
+      text: string;
+    };
+    /** ChatTool */
+    ChatTool: {
+      /**
+       * Type
+       * @default tool-call
+       * @constant
+       */
+      type: "tool-call";
+      /** Toolcallid */
+      toolCallId: string;
+      /** Toolname */
+      toolName: string;
+      /** Args */
+      args: {
+        [key: string]: unknown;
+      };
+      /** Result */
+      result?: string | null;
+      /**
+       * Iserror
+       * @default false
+       */
+      isError: boolean;
+    };
+    /** ChatUser */
+    ChatUser: {
+      /** Id */
+      id: string;
+      /** Task Id */
+      task_id?: string | null;
+      /** Timestamp */
+      timestamp: number;
+      /**
+       * @description discriminator enum property added by openapi-typescript
+       * @enum {string}
+       */
+      role: "user";
+      /** Content */
+      content: string;
+      /** Quote */
+      quote?: string | null;
+      /** Request Id */
+      request_id?: string | null;
+    };
     /** Choice */
     Choice: {
       /** Id */
@@ -2093,24 +2178,29 @@ export interface components {
     /** Snapshot */
     Snapshot: {
       /** Messages */
-      messages: {
-        [key: string]: unknown;
-      }[];
+      messages: (
+        | components["schemas"]["ChatUser"]
+        | components["schemas"]["ChatAssistant"]
+      )[];
       /** Status */
-      status: string;
-      /** Run Id */
-      run_id: string | null;
-      /** Cursor */
-      cursor: number;
-      /**
-       * Stopping
-       * @default false
-       */
-      stopping: boolean;
+      status:
+        | (
+            | "accepted"
+            | "running"
+            | "waiting"
+            | "cancelling"
+            | "succeeded"
+            | "failed"
+            | "cancelled"
+            | "expired"
+          )
+        | "idle";
+      /** Task Id */
+      task_id: string | null;
       /** Pending Actions */
-      pending_actions: components["schemas"]["TaskActions"][];
+      pending_actions?: components["schemas"]["TaskActions"][];
       /** Notices */
-      notices: components["schemas"]["OperationNotice"][];
+      notices?: components["schemas"]["OperationNotice"][];
       /**
        * Read Only
        * @default false
@@ -2118,10 +2208,6 @@ export interface components {
       read_only: boolean;
       /** History Notice */
       history_notice?: string | null;
-      /** Activity */
-      activity?: {
-        [key: string]: unknown;
-      } | null;
       /** Error */
       error?: string | null;
     };

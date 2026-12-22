@@ -23,7 +23,7 @@ async def test_chat_snapshot_exposes_only_owned_current_pending_questions(app):
         async with begin() as session:
             pid = await pause(session, child, [question()])
         snapshot = (await client.get(url)).json()
-        assert snapshot["status"] == "running" and snapshot["run_id"] == root.task_id
+        assert snapshot["status"] == "running" and snapshot["task_id"] == root.task_id
         [prompt] = snapshot["pending_actions"]
         assert (
             prompt["task_id"] == child.task_id and prompt["parent_id"] == root.task_id

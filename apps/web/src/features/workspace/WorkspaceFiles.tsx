@@ -5,7 +5,7 @@ import { ArrowLeft, Folder, FileText, RefreshCw, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import { api } from "@/lib/api";
-import { useChat } from "@/features/chat/store";
+import { chatBusy, useChat } from "@/features/chat/store";
 import { fetchFile, downloadFile, useFiles } from "./files";
 
 export const HTML_POLICY =
@@ -179,7 +179,7 @@ export function WorkspaceFiles({
     show,
     projectId,
   } = useFiles();
-  const running = useChat((s) => s.status === "running");
+  const running = useChat(chatBusy);
   const listing = useQuery({
     queryKey: ["workspace", projectId, folder],
     enabled: open && !previewOnly,

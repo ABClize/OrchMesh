@@ -180,7 +180,7 @@ def _register_tasks(
             # Replayed children produce no stream. Rebuild the task suffix
             # while sealing, without granting access to unpublished files.
             try:
-                app.live[tid] = transcript.project(conversation.messages)
+                app.live[tid] = transcript.public_steps(conversation.messages)
             except Exception as exc:
                 failure("task.preview", exc, task_id=tid)
 

@@ -78,17 +78,22 @@ def scenario(data, pg):
                     seconds=15,
                 )
                 snapshot = app.get(f"conversations/{chat}")
-                assert snapshot["status"] == "running"
+                assert (
+                    snapshot["task_id"] == publishing
+                    and snapshot["status"] == "running"
+                )
                 assert not app.tasks(chat)[0]["result"]
                 node = app.get(f"conversations/{chat}/graph")["calls"][0]
                 assert node["activity"] == "saving" and not node["worker_attached"]
                 assert app.get("admin/overview")["attached_workers"] == 0
-                assert snapshot["messages"][-1]["role"] == "assistant"
-                assert snapshot["messages"][-1]["content"][0]["text"] == "complete"
+                preview = snapshot["messages"][-1]
+                assert preview["role"] == "assistant" and preview["status"] == "running"
+                assert preview["content"][0]["text"] == "complete"
             finally:
                 db.execute("SELECT pg_advisory_unlock(707141)")
             assert app.wait(chat, publishing)["result"] == "complete"
-            assert len(app.get(f"conversations/{chat}")["messages"]) == 2
+            _, final = app.get(f"conversations/{chat}")["messages"]
+            assert final["id"] == preview["id"] and final["status"] == "succeeded"
             print("PASS preview remains visible until the result commits", flush=True)
 
             cid, tid = app.start("PUBLISH_DENIED", "block")

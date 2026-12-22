@@ -10,7 +10,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import httpx
-from harness import api, batch, call, model_server, service_env
+from harness import api, batch, call, chat_calls, model_server, service_env
 from postgres import connect, database, docker, until
 
 BATCHES = [("city", "port"), *((f"route{i}",) for i in range(1, 7))]
@@ -77,12 +77,20 @@ def resume_batch(data, model, admin, pg):
         assert submit(app, tid, first["city"], "East") == 200
         assert app.wait(cid, tid, "waiting")["actions"] == [first["port"]]
         assert len(model.requests) == 1
+        with app.chat_events(cid) as frames:
+            waiting = next(frames)
+        assert waiting["type"] == "snapshot" and waiting["status"] == "waiting"
+        assert waiting["task_id"] == tid
+        (pending,) = waiting["pending_actions"]
+        assert pending["task_id"] == tid and pending["actions"] == [first["port"]]
 
     docker("kill", pg[0])
     docker("start", pg[0])
     dsn, db = connect(*pg)
     with db, api(data, model, admin, dsn) as app:
         assert app.wait(cid, tid, "waiting")["actions"] == [first["port"]]
+        with app.chat_events(cid) as frames:
+            assert next(frames) == waiting
         assert submit(app, tid, first["city"], "East") == 200
         assert submit(app, tid, first["city"], "West") == 409
         assert submit(app, tid, first["port"], "West") == 200
@@ -95,6 +103,23 @@ def resume_batch(data, model, admin, pg):
             assert submit(app, tid, q, "East") == 200
         assert app.wait(cid, tid)["result"] == "DONE"
         assert model.actions == [group[0] for group in BATCHES] + ["DONE"]
+        with app.chat_events(cid) as frames:
+            (done,) = frames
+        assert done == {"type": "snapshot", **app.get(f"conversations/{cid}")}
+        assert done["status"] == "succeeded" and not done["pending_actions"]
+        chat = done["messages"]
+        assert all(
+            m["task_id"] == tid and m["role"] in ("user", "assistant") for m in chat
+        )
+        assert len({m["id"] for m in chat}) == len(chat)
+        calls = chat_calls(chat)
+        assert [p["toolCallId"] for p in calls] == [
+            k for group in BATCHES for k in group
+        ]
+        assert all(
+            ("West" if p["toolCallId"] == "port" else "East") in p["result"]
+            for p in calls
+        )
         assert not db.execute(
             "SELECT 1 FROM pending_action WHERE task_id=%s "
             "AND (resolved_at IS NULL OR payload ? 'state')",
@@ -112,7 +137,7 @@ def resume_batch(data, model, admin, pg):
             ("West" if m["tool_call_id"] == "port" else "East") in m["content"]
             for m in answers
         )
-        print("PASS partial batch, 7 pauses, 8 answers and one inherited history")
+        print("PASS chat takeover, 7 pauses, 8 inline answers and inherited history")
     return dsn
 
 

@@ -38,6 +38,16 @@ def batch(*responses):
     }
 
 
+def chat_calls(messages):
+    return [
+        part
+        for message in messages
+        if message["role"] == "assistant"
+        for part in message["content"]
+        if part["type"] == "tool-call"
+    ]
+
+
 class ModelServer(ThreadingHTTPServer):
     def __init__(self, scenario: Callable[[str, dict, dict], dict]):
         super().__init__(("127.0.0.1", 0), Model)
@@ -138,6 +148,16 @@ class API:
         r = self.client.get(path)
         r.raise_for_status()
         return r.json()
+
+    @contextmanager
+    def chat_events(self, cid):
+        with self.client.stream("GET", f"conversations/{cid}/events") as response:
+            response.raise_for_status()
+            yield (
+                json.loads(line.removeprefix("data:"))
+                for line in response.iter_lines()
+                if line.startswith("data:")
+            )
 
     def start(self, text, key, cid=None, **options):
         cid = cid or self("conversations", **options)["id"]

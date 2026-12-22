@@ -275,8 +275,8 @@ test("a persisted quote is readable and copying a user message retains its full 
             role: "user",
             createdAt: base.createdAt,
             attachments: [],
-            metadata: { custom: {} },
-            content: [{ type: "text", text }],
+            metadata: { custom: { quote: { text: "先核对日期\n再检查金额" } } },
+            content: [{ type: "text", text: "解释这句话" }],
           },
         ]}
       />,

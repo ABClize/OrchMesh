@@ -353,8 +353,7 @@ async def test_legacy_readonly_and_fork_preserve_file_binding(app):
         assert child["directory_id"] == str(directory)
         state = (await one.get("/api/conversations/" + child["id"])).json()
         assert (
-            state["read_only"] is False
-            and state["messages"][0]["content"][0]["text"] == "history"
+            state["read_only"] is False and state["messages"][0]["content"] == "history"
         )
 
 

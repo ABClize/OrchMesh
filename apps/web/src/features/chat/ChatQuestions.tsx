@@ -3,7 +3,7 @@ import {
   type ToolCallMessagePartComponent,
 } from "@assistant-ui/react";
 import { MessageCircleQuestion } from "lucide-react";
-import { record } from "@/features/observation/model";
+import { isActive, record } from "@/features/observation/model";
 import { useChat } from "./store";
 import { toolResult } from "./toolResult";
 
@@ -14,7 +14,8 @@ export const ChatQuestionTool: ToolCallMessagePartComponent = (props) => {
   );
   const pending = useChat(
     (state) =>
-      state.status === "running" &&
+      isActive(state.status) &&
+      state.status !== "cancelling" &&
       state.pending_actions?.some(
         (task) =>
           task.task_id === taskId &&
@@ -82,7 +83,7 @@ export const ChatQuestionTool: ToolCallMessagePartComponent = (props) => {
 export function ChatRunIndicator() {
   const pending = useChat(
     (state) =>
-      state.stopping ||
+      state.status === "cancelling" ||
       state.pending_actions?.some((group) => group.actions.length),
   );
   if (pending) return null;

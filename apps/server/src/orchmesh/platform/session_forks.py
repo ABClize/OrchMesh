@@ -5,7 +5,7 @@ from sqlalchemy import or_, select
 
 from ..storage import Artifact, Conversation, Task
 from .artifacts import collected_outputs, revoked_root_files
-from .transcript import display
+from .chat import task_messages
 
 
 async def freeze_fork(settings, session, source: Conversation, task_id: str | None):
@@ -53,7 +53,10 @@ async def freeze_fork(settings, session, source: Conversation, task_id: str | No
     )
     messages = list(source.legacy_messages)
     for task in rows:
-        messages.extend(await display(session, task))
+        messages.extend(
+            message.model_dump(exclude={"id", "task_id", "request_id"})
+            for message in await task_messages(session, task)
+        )
     binding = {"input_ids": ids, "source_task_id": selected.id if selected else None}
     if not source.legacy:
         binding.update(

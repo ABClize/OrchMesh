@@ -1,4 +1,5 @@
 import { selectedCapabilities, type CapabilitySelection } from "./capabilities";
+import type { Snapshot } from "./store";
 import { getToken, watchSession } from "../../lib/session";
 import { api } from "../../lib/api";
 import { nativeSkillText } from "./skillTokens";
@@ -44,6 +45,7 @@ export async function sendPrompt(
   quote?: string,
   expectedVersion?: string | null,
   delegableIds: string[] = [],
+  readBack?: () => Promise<Snapshot | undefined>,
 ) {
   const skills = selectedCapabilities(text, capabilities).skills.map(
     ({ id, revision, kind }) => ({ id, revision, kind }),
@@ -56,36 +58,56 @@ export async function sendPrompt(
     ...(quote ? { quote } : {}),
     ...(expectedVersion ? { expected_published_version: expectedVersion } : {}),
   };
+  const prompt = nativeSkillText(text);
   const identity = JSON.stringify(selected);
   const previous = pending.get(id);
   const requestId =
     previous?.text === text && previous.identity === identity
       ? previous.id
       : crypto.randomUUID();
-  pending.set(id, { text, identity, id: requestId });
-  const { data, error, response } = await api.POST(
-    "/api/conversations/{conversation_id}/runs",
-    {
-      params: { path: { conversation_id: id } },
-      body: {
-        text: nativeSkillText(text),
-        ...selected,
-        request_id: requestId,
+  const request = { text, identity, id: requestId };
+  pending.set(id, request);
+  try {
+    const { data, error, response } = await api.POST(
+      "/api/conversations/{conversation_id}/runs",
+      {
+        params: { path: { conversation_id: id } },
+        body: {
+          text: prompt,
+          ...selected,
+          request_id: requestId,
+        },
       },
-    },
-  );
-  if (!error || response.status < 500) pending.delete(id);
-  if (error) {
-    const detail = (error as { detail?: unknown }).detail;
-    throw new Error(
-      typeof detail === "string" && /[\u4e00-\u9fff]/.test(detail)
-        ? detail
-        : response.status === 409
-          ? "已有任务运行，请稍后再试。"
-          : "发送失败，请检查连接后重试。",
     );
+    if ((!error || response.status < 500) && pending.get(id) === request)
+      pending.delete(id);
+    if (error) {
+      const detail = (error as { detail?: unknown }).detail;
+      throw new Error(
+        typeof detail === "string" && /[\u4e00-\u9fff]/.test(detail)
+          ? detail
+          : response.status === 409
+            ? "已有任务运行，请稍后再试。"
+            : "发送失败，请检查连接后重试。",
+      );
+    }
+    return data.id;
+  } catch (error) {
+    // Only a lost response or server failure leaves a pending request.
+    // A different user message, even with identical text, proves nothing.
+    if (readBack && pending.get(id) === request) {
+      const frame = await readBack();
+      const taskId = frame?.messages.findLast(
+        (message) =>
+          message.role === "user" && message.request_id === requestId,
+      )?.task_id;
+      if (taskId && pending.get(id) === request) {
+        pending.delete(id);
+        return taskId;
+      }
+    }
+    throw error;
   }
-  return data.id;
 }
 
 // Keep creation separate from submission so a failed first send can retry in
@@ -114,13 +136,27 @@ export function createDraftSender(
     );
     if (preference.error) throw new Error("保存思考设置失败，请重试。");
     if (getToken() !== session) throw new Error("登录状态已改变，请重新登录。");
+    const id = conversation;
     await sendPrompt(
-      conversation,
+      id,
       text,
       capabilities,
       undefined,
       agent?.published_version,
+      [],
+      async () => {
+        // A new chat has no event stream yet. Check the existing conversation
+        // once without creating or submitting anything else.
+        if (getToken() !== session) return;
+        const response = await api
+          .GET("/api/conversations/{conversation_id}", {
+            params: { path: { conversation_id: id } },
+            signal: AbortSignal.timeout(10_000),
+          })
+          .catch(() => undefined);
+        return response?.data;
+      },
     );
-    return conversation;
+    return id;
   };
 }

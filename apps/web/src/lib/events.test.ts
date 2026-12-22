@@ -149,3 +149,21 @@ it("a late 401 from an old stream does not clear a new login", async () => {
   expect(getToken()).toBe("new-token");
   expect(cb.unauthorized).not.toHaveBeenCalled();
 });
+
+it("stops immediately at an in-stream logout and ignores subsequent frames", async () => {
+  setToken("old");
+  const fetcher = vi
+    .fn()
+    .mockResolvedValue(
+      sse("event: unauthorized\ndata: {}\n\nevent: update\ndata: {}\n\n"),
+    );
+  vi.stubGlobal("fetch", fetcher);
+  const cb = callbacks();
+  const controller = connectEvents("/api/conversations/test/events", cb);
+  await vi.waitFor(() => expect(controller.signal.aborted).toBe(true));
+  expect(getToken()).toBeNull();
+  expect(cb.unauthorized).toHaveBeenCalledOnce();
+  expect(cb.disconnected).not.toHaveBeenCalled();
+  expect(cb.update).not.toHaveBeenCalled();
+  expect(fetcher).toHaveBeenCalledOnce();
+});

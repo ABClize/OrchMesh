@@ -38,15 +38,18 @@ vi.mock("./SkillInput", async (importOriginal) => {
 });
 vi.mock("@/lib/api", () => ({
   api: {
-    GET: vi.fn(async () => ({
-      data: source.snapshot,
-      response: new Response(null, { status: 200 }),
-    })),
     POST: vi.fn(async () => ({})),
   },
 }));
 vi.mock("@/lib/events", () => ({
-  connectEvents: vi.fn(() => new AbortController()),
+  connectEvents: vi.fn(
+    (_url: string, callbacks: Parameters<typeof connectEvents>[1]) => {
+      callbacks.update(
+        JSON.stringify({ type: "snapshot", ...source.snapshot }),
+      );
+      return new AbortController();
+    },
+  ),
 }));
 vi.mock("@/lib/platform", () => ({ platformRequest: vi.fn() }));
 vi.mock("./ReasoningSettings", () => ({ ReasoningSettings: () => null }));
@@ -119,21 +122,31 @@ beforeEach(() => {
         ],
       },
     ],
-    status: "running",
-    run_id: "task-current",
-    cursor: 0,
+    status: "waiting",
+    task_id: "task-current",
+    read_only: false,
     messages: [
-      { role: "user", content: "请确认语言", task_id: "task-current" },
       {
+        id: "task-current:0",
+        timestamp: 1,
+        role: "user",
+        content: "请确认语言",
+        task_id: "task-current",
+      },
+      {
+        id: "task-current:1",
+        timestamp: 2,
         role: "assistant",
+        status: "waiting",
         task_id: "task-current",
         content: [
           { type: "text", text: "请先选择语言。" },
           {
-            type: "toolCall",
-            id: "question-call",
-            name: "ask_user_question",
-            arguments: { questions },
+            type: "tool-call",
+            toolCallId: "question-call",
+            toolName: "ask_user_question",
+            args: { questions },
+            isError: false,
           },
         ],
       },
@@ -363,9 +376,13 @@ test("model arguments alone never enable answers, and stopped questions disappea
     screen.queryByRole("button", { name: "提交回答" }),
   ).not.toBeInTheDocument();
   act(() =>
-    useChat
-      .getState()
-      .snapshot({ ...source.snapshot, status: "cancelled", run_id: null }),
+    useChat.getState().snapshot({
+      ...source.snapshot,
+      status: "cancelled",
+      messages: source.snapshot.messages.map((m) =>
+        m.role === "assistant" ? { ...m, status: "cancelled" } : m,
+      ),
+    }),
   );
   expect(screen.getByText("提问已结束")).toBeInTheDocument();
   expect(screen.queryByText("已回答")).not.toBeInTheDocument();
@@ -553,16 +570,14 @@ test("reconnection requires fresh authority, preserves local input and handles r
   ).toBe(false);
 });
 
-test.each(["expired", "cancelled"])(
+test.each(["expired", "cancelled"] as const)(
   "%s drops actions even with stale cards and retains unconfirmed operations",
   async (status) => {
     source.snapshot.pending_actions![0].actions.push(approval);
     source.snapshot.notices = [notice];
     page();
     await screen.findByRole("button", { name: "允许这一次" });
-    act(() =>
-      useChat.getState().snapshot({ ...source.snapshot, status, run_id: null }),
-    );
+    act(() => useChat.getState().snapshot({ ...source.snapshot, status }));
     expect(
       screen.queryByRole("button", { name: "允许这一次" }),
     ).not.toBeInTheDocument();
@@ -589,7 +604,11 @@ test("stop waits for cleanup across reconnect and never revives pending decision
   act(() => stream.disconnected());
   act(() => {
     stream.update(
-      JSON.stringify({ type: "snapshot", ...source.snapshot, stopping: true }),
+      JSON.stringify({
+        type: "snapshot",
+        ...source.snapshot,
+        status: "waiting",
+      }),
     );
   });
   expect(screen.getByText(/正在停止/)).toBeVisible();
@@ -601,7 +620,6 @@ test("stop waits for cleanup across reconnect and never revives pending decision
       JSON.stringify({
         type: "snapshot",
         ...source.snapshot,
-        stopping: false,
         status: "cancelled",
         pending_actions: [],
       }),
@@ -619,26 +637,19 @@ test("a historical unknown receipt is read-only and never described as a failure
     pending_actions: [],
     messages: [
       {
+        id: "task-current:1",
+        timestamp: 1,
         role: "assistant",
+        status: "succeeded",
         task_id: "task-current",
         content: [
           {
-            type: "toolCall",
-            name: approval.tool,
-            id: "publish",
-            arguments: {},
-          },
-        ],
-      },
-      {
-        role: "toolResult",
-        task_id: "task-current",
-        toolCallId: "publish",
-        isError: true,
-        content: [
-          {
-            type: "text",
-            text: JSON.stringify({
+            type: "tool-call",
+            toolName: approval.tool,
+            toolCallId: "publish",
+            args: {},
+            isError: true,
+            result: JSON.stringify({
               kind: "orchmesh.unknown.v1",
               unknown: true,
             }),

@@ -1,36 +1,29 @@
 // @vitest-environment jsdom
 import { expect, test } from "vitest";
 import { deliveredFiles } from "./files";
-import { toThreadMessages } from "../chat/store";
+import { convertMessage } from "../chat/store";
 
-test("persistent DSH tool output survives the real message projector", () => {
+test("persisted file results reach the assistant-ui tool part", () => {
   const result = JSON.stringify({
     kind: "orchmesh.files.v1",
     files: [{ path: "report.html", name: "report.html", size: 30 }],
   });
-  const projected = toThreadMessages(
-    [
+  const { content } = convertMessage({
+    id: "history:0",
+    role: "assistant",
+    status: "succeeded",
+    timestamp: 1,
+    content: [
       {
-        role: "assistant",
-        content: [
-          {
-            type: "toolCall",
-            id: "f1",
-            name: "present_files",
-            arguments: { paths: ["report.html"] },
-          },
-        ],
-      },
-      {
-        role: "toolResult",
+        type: "tool-call",
         toolCallId: "f1",
+        toolName: "present_files",
+        args: { paths: ["report.html"] },
+        result,
         isError: false,
-        content: [{ type: "text", text: result }],
       },
     ],
-    "completed",
-  );
-  const content = projected[0].content;
+  });
   if (typeof content === "string") throw new Error("Expected tool parts");
   const tool = content.find((p) => p.type === "tool-call");
   expect(deliveredFiles(tool?.result)).toEqual([
@@ -101,28 +94,32 @@ test("official deliveries stay scoped to the authorized workspace", () => {
 test("publication replaces the pending tool card without exposing a premature download", async () => {
   const { useChat } = await import("../chat/store");
   const file = { name: "proof.md", path: "@artifacts/proof/proof.md", size: 8 };
-  const update = (status: string, value: object) => {
+  const update = (status: "running" | "succeeded", value: object) => {
     useChat.getState().snapshot({
       status,
-      run_id: "run",
-      cursor: 2,
+      task_id: "run",
+      read_only: false,
       messages: [
         {
+          id: "run:1",
+          task_id: "run",
           role: "assistant",
+          timestamp: 1,
+          status,
           content: [
-            { type: "toolCall", id: "publish", name: "present", arguments: {} },
+            {
+              type: "tool-call",
+              toolCallId: "publish",
+              toolName: "present",
+              args: {},
+              result: JSON.stringify(value),
+              isError: false,
+            },
           ],
-        },
-        {
-          role: "toolResult",
-          toolCallId: "publish",
-          content: [{ type: "text", text: JSON.stringify(value) }],
         },
       ],
     });
-    const messages = toThreadMessages(useChat.getState().messages, status);
-    expect(messages).toHaveLength(1);
-    const content = messages[0].content;
+    const { content } = convertMessage(useChat.getState().messages[0]);
     if (typeof content === "string") throw new Error("Expected tool parts");
     return deliveredFiles(content.find((p) => p.type === "tool-call")?.result);
   };

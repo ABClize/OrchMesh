@@ -26,7 +26,7 @@ export async function platformRequest<T>(
     const payload = await response.json().catch(() => null);
     const detail =
       payload && typeof payload.detail === "string" ? payload.detail : null;
-    throw new Error(
+    const error = new Error(
       response.status === 401
         ? "登录已过期，请重新登录。"
         : response.status === 404
@@ -35,6 +35,7 @@ export async function platformRequest<T>(
             ? (detail ?? "当前状态不允许此操作，请刷新后重试。")
             : (detail ?? `请求失败 (${response.status})，请稍后重试。`),
     );
+    throw Object.assign(error, { status: response.status });
   }
   return response.json();
 }

@@ -1,6 +1,6 @@
 import { record } from "@/features/observation/model";
 
-/** Pi projects plain tool results to a string. Details may keep the text parts. */
+/** Chat embeds the result string. The timeline keeps individual text parts. */
 export function toolResult(value: unknown): Record<string, unknown> {
   const text =
     typeof value === "string"

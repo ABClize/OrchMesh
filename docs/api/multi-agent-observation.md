@@ -162,7 +162,7 @@ activity：存在待答问题为 `waiting_user`，存在等待依赖为 `waiting
 
 返回 calls 中调用摘要的全部字段，另含：
 
-- `messages`：当前聊天投影；活跃任务含实时流式内容。消息格式沿用现有聊天接口，刷新时整体替换，勿与历史事件重复追加。
+- `messages` 展示当前任务的公开步骤，保留独立的工具调用与回执。活跃任务可包含流式预览，刷新时整体替换。对话页面使用[聊天快照](../development/task-runtime-v2.md#聊天同步与断线恢复)，工具结果内联在对应的调用中。
 - `questions`：现有 DSH 提问批次，使用原 answers 接口作答。
 - `waiting_for`：当前依赖任务 ID。
 - `artifacts`：`{id,name,size,path}`；path 为已有文件接口支持的 `@artifacts/<id>/<name>`，不是宿主机文件路径。

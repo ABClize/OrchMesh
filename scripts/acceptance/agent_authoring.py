@@ -9,7 +9,7 @@ from pathlib import Path
 
 from agent_publication import reader, register
 from capabilities import AUTHOR, GUIDE, tools
-from harness import api, call, model_server
+from harness import api, call, chat_calls, model_server
 from postgres import connect, database, docker
 from runtime_recovery import ask, submit
 from toolsets import outcomes, results
@@ -74,9 +74,9 @@ def respond(user, seen, body):
 
 def card(app, cid, key):
     messages = app.get(f"conversations/{cid}")["messages"]
-    (result,) = [m for m in messages if m.get("toolCallId") == key]
-    assert not result["isError"], result
-    value = json.loads(result["content"][0]["text"])
+    (part,) = [p for p in chat_calls(messages) if p["toolCallId"] == key]
+    assert not part.get("isError"), part
+    value = json.loads(part["result"])
     assert value["kind"] == "orchmesh.agent-draft" and value["status"] == "draft"
     return value
 

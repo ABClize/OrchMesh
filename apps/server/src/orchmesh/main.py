@@ -3,7 +3,6 @@ import time
 import uuid
 from collections.abc import AsyncIterable
 from contextlib import asynccontextmanager
-from copy import deepcopy
 from typing import Annotated
 
 from fastapi import Depends, FastAPI, HTTPException, Request
@@ -16,7 +15,8 @@ from .auth import Auth, bearer
 from .config import Settings
 from .logging import failure, logger
 from .platform.capabilities import MAX_EXPLICIT_SKILLS, ExplicitSkill
-from .platform.interactions import ActionAnswer, OperationNotice, TaskActions
+from .platform.chat import Snapshot, snapshot_for
+from .platform.interactions import ActionAnswer
 from .platform.publication import Revision, active_agent, check_revision, live_version
 from .projects import ProjectRead
 from .storage import Conversation, Database, User
@@ -99,20 +99,6 @@ class Prompt(BaseModel, extra="forbid"):
 
 class RunRead(BaseModel):
     id: uuid.UUID
-
-
-class Snapshot(BaseModel):
-    messages: list[dict]
-    status: str
-    run_id: str | None
-    cursor: int
-    stopping: bool = False
-    pending_actions: list[TaskActions]
-    notices: list[OperationNotice]
-    read_only: bool = False
-    history_notice: str | None = None
-    activity: dict | None = None
-    error: str | None = None
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -489,74 +475,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             value.reasoning = effort
         return read(value)
 
-    async def snapshot_for(
-        conversation, *, run_id: str | None = None, replace_from: int = 0
-    ):
-        from .platform.transcript import display
-        from .platform.views import human_actions, open_actions, operation_notices
-
-        messages = [] if run_id else deepcopy(conversation.legacy_messages)
-        for message in messages:
-            message.pop("task_id", None)
-        async with db.sessions() as session:
-            query = (
-                select(Task)
-                .where(
-                    Task.conversation_id == conversation.id,
-                    Task.owner_id == conversation.user_id,
-                )
-                .order_by(Task.created_at, Task.id)
-            )
-            if run_id:
-                query = query.where(Task.root_id == run_id)
-            tasks = list(await session.scalars(query.where(Task.parent_id.is_(None))))
-            last = tasks[-1] if tasks else None
-            notices = await operation_notices(
-                session, conversation.user_id, conversation.id
-            )
-            pending = []
-            if last and last.status in ACTIVE:
-                tree = list(
-                    await session.scalars(
-                        query.where(Task.root_id == last.id, Task.pause_id.is_not(None))
-                    )
-                )
-                actions = await open_actions(session, tree)
-                pending = [
-                    {
-                        "task_id": t.id,
-                        "parent_id": t.parent_id,
-                        "name": t.inputs.execution_spec["agent_name"],
-                        "actions": [a.model_dump() for a in items],
-                    }
-                    for t in tree
-                    if (items := human_actions(actions[t.id]))
-                ]
-            for task in tasks:
-                projected = await display(session, task, manager.live)
-                messages.extend(
-                    {**message, "task_id": task.id} for message in projected
-                )
-        return {
-            "messages": messages,
-            "cursor": replace_from + len(messages),
-            "status": ("running" if last.status in ACTIVE else last.status)
-            if last
-            else "idle",
-            "run_id": last.id if last else None,
-            "stopping": bool(last and last.status == "cancelling"),
-            "pending_actions": pending,
-            "notices": [n.model_dump() for n in notices],
-            "read_only": conversation.legacy,
-            "history_notice": conversation.history_notice,
-            "error": last.error if last else None,
-        }
-
     @app.get("/api/conversations/{conversation_id}", response_model=Snapshot)
     async def snapshot(
         conversation_id: str, user: Annotated[User, Depends(auth.current_user)]
     ):
-        return await snapshot_for(await owned(conversation_id, user))
+        return await snapshot_for(manager, await owned(conversation_id, user))
 
     @app.post("/api/conversations/{conversation_id}/runs", status_code=202)
     async def send(
@@ -621,50 +544,50 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return {"status": "accepted"}
 
     async def event_owner(
-        conversation_id: str, user: Annotated[User, Depends(auth.current_user)]
-    ):
-        await owned(conversation_id, user)
+        conversation_id: str, user: Annotated[User, Depends(auth.stream_user)]
+    ) -> Conversation:
+        return await owned(conversation_id, user)
 
     @app.get(
         "/api/conversations/{conversation_id}/events",
         response_class=EventSourceResponse,
-        dependencies=[Depends(event_owner)],
     )
     async def events(
-        conversation_id: str,
         request: Request,
         token: Annotated[str, Depends(bearer)],
-        user: Annotated[User, Depends(auth.current_user)],
+        conversation: Annotated[Conversation, Depends(event_owner)],
     ) -> AsyncIterable[ServerSentEvent]:
-        conversation = await owned(conversation_id, user)
-        state = await snapshot_for(conversation)
-        yield ServerSentEvent(event="update", data={"type": "snapshot", **state})
-        run_id = state["run_id"]
-        if not run_id or state["status"] != "running":
-            return
-        # A run can only change its own suffix. A reconnect always starts with
-        # a full snapshot. Never send an unanchored delta or retain a DB session.
-        start = next(
-            i for i, m in enumerate(state["messages"]) if m.get("task_id") == run_id
+        state = await snapshot_for(manager, conversation)
+        yield ServerSentEvent(
+            event="update", data={"type": "snapshot", **state.model_dump()}
         )
-        state["messages"] = state["messages"][start:]
+        task_id = state.task_id
+        if not task_id or state.status not in ACTIVE:
+            return
+        # The immutable prefix never travels again on this connection.
+        state.messages = [m for m in state.messages if m.task_id == task_id]
+        # A preview is replaced, never mutated, by the Pydantic AI stream.
+        # Refresh durable state even when the model is quiet or on another worker.
+        preview = manager.live.get(task_id)
+        checked = time.monotonic()
         while not await request.is_disconnected():
-            await asyncio.sleep(0.3 if not state["pending_actions"] else 1)
+            await asyncio.sleep(1 if state.pending_actions else 0.25)
+            latest = manager.live.get(task_id)
+            if latest is preview and time.monotonic() - checked < 1:
+                continue
+            preview, checked = latest, time.monotonic()
             if not await auth.valid_token(token):
                 yield ServerSentEvent(event="unauthorized", data={})
                 return
-            current = await snapshot_for(
-                conversation, run_id=run_id, replace_from=start
-            )
-            if current["run_id"] != run_id:
+            current = await snapshot_for(manager, conversation, task_id)
+            if current.task_id != task_id:
                 return
             if current != state:
                 yield ServerSentEvent(
-                    event="update",
-                    data={"type": "task", "replace_from": start, **current},
+                    event="update", data={"type": "task", **current.model_dump()}
                 )
                 state = current
-            if current["status"] != "running":
+            if current.status not in ACTIVE:
                 return
 
     @app.api_route(

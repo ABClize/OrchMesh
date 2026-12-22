@@ -8,7 +8,7 @@ import threading
 from pathlib import Path
 
 from capabilities import compact, tools
-from harness import api, call, model_server
+from harness import api, call, chat_calls, model_server
 from migration import ROOT
 from postgres import connect, database
 from runtime_recovery import ask, submit
@@ -156,11 +156,16 @@ def read_history(app, model, version):
     ]
     prior_reads = [sum(m["role"] == "tool" for m in r["messages"]) for r in rows[::2]]
     saved = app.get(f"conversations/{cid}")["messages"]
-    originals = {
-        m["toolCallId"]: m["content"][0]["text"]
-        for m in saved
-        if m["role"] == "toolResult"
-    }
+    if version == "current":
+        calls = chat_calls(saved)
+        assert len(calls) == len(results)
+        originals = {p["toolCallId"]: p["result"] for p in calls}
+    else:
+        originals = {
+            m["toolCallId"]: m["content"][0]["text"]
+            for m in saved
+            if m["role"] == "toolResult"
+        }
     assert originals.keys() == results.keys()
     assert all(len(text) > 10000 for text in originals.values())
     metric(

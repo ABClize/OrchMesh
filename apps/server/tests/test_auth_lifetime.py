@@ -1,12 +1,44 @@
 import uuid
 from contextlib import aclosing
 from datetime import UTC, datetime, timedelta
+from unittest.mock import AsyncMock
 
 import pytest
 from conftest import authenticated
+from scenarios import task_row
 
 from orchmesh.auth import Auth
 from orchmesh.storage import User
+
+
+async def test_streams_release_login_transaction_before_waiting(app, monkeypatch):
+    client = await authenticated(app)
+    async with aclosing(client):
+        cid = (await client.post("/api/conversations")).json()["id"]
+        owner = uuid.UUID((await client.get("/api/me")).json()["id"])
+        async with app.state.db.sessions.begin() as session:
+            session.add(task_row(owner, cid, tid="live", outcome=None))
+
+        auth = app.state.auth
+        resolve = AsyncMock(wraps=auth.resolve)
+        monkeypatch.setattr(auth, "resolve", resolve)
+        transactions = []
+
+        async def expire_on_next_check(token):
+            session = resolve.await_args.args[1]
+            transactions.append(session.in_transaction())
+            return False
+
+        monkeypatch.setattr(auth, "valid_token", expire_on_next_check)
+        for path in (
+            f"conversations/{cid}",
+            f"conversations/{cid}/graph",
+            "tasks/live",
+        ):
+            response = await client.get(f"/api/{path}/events")
+            assert response.status_code == 200
+            assert "event: unauthorized" in response.text
+        assert transactions == [False, False, False]
 
 
 def advance_token_clock(monkeypatch: pytest.MonkeyPatch, instant: datetime) -> None:

@@ -579,19 +579,19 @@ def router(auth, manager) -> APIRouter:
         return await observation.graph(conversation_id, user, root_id)
 
     async def graph_owner(
-        conversation_id: str, user: Annotated[User, Depends(auth.current_user)]
-    ):
+        conversation_id: str, user: Annotated[User, Depends(auth.stream_user)]
+    ) -> User:
         await observation.graph(conversation_id, user, None)
+        return user
 
     @api.get(
         "/conversations/{conversation_id}/graph/events",
         response_class=EventSourceResponse,
-        dependencies=[Depends(graph_owner)],
     )
     async def graph_events(
         conversation_id: str,
         request: Request,
-        user: Annotated[User, Depends(auth.current_user)],
+        user: Annotated[User, Depends(graph_owner)],
         token: Annotated[str, Depends(bearer)],
         root_id: str | None = None,
     ) -> AsyncIterable[ServerSentEvent]:
@@ -652,22 +652,22 @@ def router(auth, manager) -> APIRouter:
 
     async def stream_owner(
         task_id: str,
-        user: Annotated[User, Depends(auth.current_user)],
+        user: Annotated[User, Depends(auth.stream_user)],
         after: Annotated[int, Query(ge=-1)] = -1,
         last_event_id: Annotated[str | None, Header()] = None,
-    ):
+    ) -> User:
         parse_cursor(task_id, after, last_event_id)
         await observation.owned_task(task_id, user)
+        return user
 
     @api.get(
         "/tasks/{task_id}/events",
         response_class=EventSourceResponse,
-        dependencies=[Depends(stream_owner)],
     )
     async def events(
         task_id: str,
         request: Request,
-        user: Annotated[User, Depends(auth.current_user)],
+        user: Annotated[User, Depends(stream_owner)],
         token: Annotated[str, Depends(bearer)],
         after: Annotated[int, Query(ge=-1)] = -1,
         last_event_id: Annotated[str | None, Header()] = None,

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { canRetryRead } from "@/lib/events";
 import { platformRequest } from "@/lib/platform";
 import { observeStream, type Connection } from "./stream";
 import {
@@ -22,11 +23,13 @@ export function useAgentGraph(conversationId: string, enabled: boolean) {
     if (!enabled) return;
     const controller = new AbortController();
     let stream: AbortController | undefined;
+    let failures = 0;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const path = `/conversations/${encodeURIComponent(conversationId)}/graph`;
     setFeed((previous) => ({ data: previous.data, connection: "connecting" }));
     const accept = (data: AgentGraph) => {
       if (controller.signal.aborted) return false;
+      failures = 0;
       const active = data.calls.some((call) => isActive(call.status));
       setFeed({
         data,
@@ -59,13 +62,19 @@ export function useAgentGraph(conversationId: string, enabled: boolean) {
             },
           });
         })
-        .catch((error: Error) => {
-          if (!controller.signal.aborted)
-            setFeed((previous) => ({
-              ...previous,
-              connection: "error",
-              error: error.message,
-            }));
+        .catch((error: Error & { status?: number }) => {
+          if (controller.signal.aborted) return;
+          const retryable = canRetryRead(error.status);
+          setFeed((previous) => ({
+            ...previous,
+            connection: retryable ? "reconnecting" : "error",
+            error: error.message,
+          }));
+          if (retryable)
+            timer = setTimeout(
+              () => void read(),
+              Math.min(3000 * 2 ** failures++, 15000),
+            );
         });
     void read();
     return () => {

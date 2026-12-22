@@ -147,3 +147,22 @@ test("storage failure leaves the input usable and surfaces a save error", () => 
   expect(view.result.current.composer.getState().text).toBe("仍可编辑");
   expect(view.result.current.storageError).toBe(true);
 });
+
+test("the native composer restores a rejected quote once and preserves subsequent typing", async () => {
+  const request = deferred();
+  const view = renderHook(() =>
+    useDraft("alice", "one", () => request.promise),
+  );
+  const composer = view.result.current.composer;
+  const quote = { text: "原引用", messageId: "previous:1" };
+  act(() => {
+    composer.setText("重新解释");
+    composer.setQuote(quote);
+  });
+  await act(() => composer.send());
+  act(() => composer.setText("补充条件"));
+  await act(async () => request.reject(new Error("暂时不可用")));
+  expect(composer.getState().quote).toEqual(quote);
+  expect(composer.getState().text).toBe("重新解释\n补充条件");
+  expect(localStorage.getItem(key)).toBe("重新解释\n补充条件");
+});

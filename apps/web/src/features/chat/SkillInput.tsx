@@ -14,8 +14,6 @@ import { useLexicalComposerContext } from "@lexical/react/LexicalComposerContext
 import { useEffect } from "react";
 import { useCapabilities } from "./capabilities";
 import { referencedSkill, skillSegments } from "./skillTokens";
-import { splitQuotedPrompt } from "./quotes";
-import { QuoteBlock } from "@/components/assistant-ui/elements/quote.aui";
 
 export function SkillToken({ name }: { name: string }) {
   return (
@@ -77,17 +75,6 @@ export function SkillInput(props: LexicalComposerInputProps) {
 }
 
 export const UserSkillText: TextMessagePartComponent = ({ text }) => {
-  const parsed = splitQuotedPrompt(text);
-  if (parsed.quote !== undefined)
-    return (
-      <div className="flex flex-col gap-2">
-        <QuoteBlock.Root>
-          <QuoteBlock.Icon />
-          <QuoteBlock.Text>{parsed.quote}</QuoteBlock.Text>
-        </QuoteBlock.Root>
-        <UserText text={parsed.text} />
-      </div>
-    );
   return <UserText text={text} />;
 };
 

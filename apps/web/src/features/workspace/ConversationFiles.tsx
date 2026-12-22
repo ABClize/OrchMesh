@@ -6,7 +6,7 @@ import { BackButton } from "@/components/back-button";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import { platformRequest } from "@/lib/platform";
-import { useChat } from "@/features/chat/store";
+import { chatBusy, useChat } from "@/features/chat/store";
 import { DeliveryFiles } from "./Delivery";
 import { WorkspaceFiles } from "./WorkspaceFiles";
 import { useFiles } from "./files";
@@ -15,7 +15,7 @@ type FileTask = { id: string; prompt: string; artifacts: FileItem[] };
 export function ConversationFiles({ id }: { id: string }) {
   const [legacy, setLegacy] = useState(false);
   const path = useFiles((s) => s.path);
-  const running = useChat((s) => s.status === "running");
+  const running = useChat(chatBusy);
   const inputs = useQuery({
     queryKey: ["inputs", id],
     queryFn: ({ signal }) =>

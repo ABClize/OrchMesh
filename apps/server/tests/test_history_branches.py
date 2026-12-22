@@ -47,8 +47,8 @@ async def test_fork_freezes_selected_prefix_files_without_mutating_source(app):
         ).json()["id"]
         dest = f"/api/conversations/{fork}"
         snapshot = (await client.get(dest)).json()
-        assert snapshot["cursor"] == 1 and snapshot["history_notice"]
-        assert "task_id" not in snapshot["messages"][0]
+        assert len(snapshot["messages"]) == 1 and snapshot["history_notice"]
+        assert snapshot["messages"][0]["task_id"] is None
         assert (await client.get(source)).json() == previous
         nested = (await client.post(dest + "/fork")).json()["id"]
         for branch in (fork, nested):
@@ -249,7 +249,9 @@ async def test_read_only_import_fork_keeps_display_and_starts_a_clean_model_hist
         fresh = (await client.post(url + "/fork")).json()["id"]
         snapshot = (await client.get(f"/api/conversations/{fresh}")).json()
         assert snapshot["history_notice"] and not snapshot["read_only"]
-        assert snapshot["messages"] == [{"role": "assistant", "content": "old"}]
+        (old,) = snapshot["messages"]
+        assert old["task_id"] is None and old["role"] == "assistant"
+        assert old["content"] == [{"type": "text", "text": "old"}]
         new = await service.admit(owner, fresh, "now", "key")
         async with service.db.sessions() as session:
             inputs = (await session.get(Task, new)).inputs

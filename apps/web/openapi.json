@@ -5649,6 +5649,201 @@
         ],
         "title": "Body_upload_api_skills_upload_post"
       },
+      "ChatAssistant": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "task_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Id"
+          },
+          "timestamp": {
+            "type": "integer",
+            "title": "Timestamp"
+          },
+          "role": {
+            "type": "string",
+            "const": "assistant",
+            "title": "Role",
+            "default": "assistant"
+          },
+          "content": {
+            "items": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/ChatText"
+                },
+                {
+                  "$ref": "#/components/schemas/ChatTool"
+                }
+              ]
+            },
+            "type": "array",
+            "title": "Content"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "accepted",
+              "running",
+              "waiting",
+              "cancelling",
+              "succeeded",
+              "failed",
+              "cancelled",
+              "expired"
+            ],
+            "title": "Status"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "timestamp",
+          "content",
+          "status"
+        ],
+        "title": "ChatAssistant"
+      },
+      "ChatText": {
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": [
+              "text",
+              "reasoning"
+            ],
+            "title": "Type"
+          },
+          "text": {
+            "type": "string",
+            "title": "Text"
+          }
+        },
+        "type": "object",
+        "required": [
+          "type",
+          "text"
+        ],
+        "title": "ChatText"
+      },
+      "ChatTool": {
+        "properties": {
+          "type": {
+            "type": "string",
+            "const": "tool-call",
+            "title": "Type",
+            "default": "tool-call"
+          },
+          "toolCallId": {
+            "type": "string",
+            "title": "Toolcallid"
+          },
+          "toolName": {
+            "type": "string",
+            "title": "Toolname"
+          },
+          "args": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Args"
+          },
+          "result": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Result"
+          },
+          "isError": {
+            "type": "boolean",
+            "title": "Iserror",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "toolCallId",
+          "toolName",
+          "args"
+        ],
+        "title": "ChatTool"
+      },
+      "ChatUser": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "task_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Id"
+          },
+          "timestamp": {
+            "type": "integer",
+            "title": "Timestamp"
+          },
+          "role": {
+            "type": "string",
+            "const": "user",
+            "title": "Role",
+            "default": "user"
+          },
+          "content": {
+            "type": "string",
+            "title": "Content"
+          },
+          "quote": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Quote"
+          },
+          "request_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Request Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "timestamp",
+          "content"
+        ],
+        "title": "ChatUser"
+      },
       "Choice": {
         "properties": {
           "id": {
@@ -7521,17 +7716,48 @@
         "properties": {
           "messages": {
             "items": {
-              "additionalProperties": true,
-              "type": "object"
+              "oneOf": [
+                {
+                  "$ref": "#/components/schemas/ChatUser"
+                },
+                {
+                  "$ref": "#/components/schemas/ChatAssistant"
+                }
+              ],
+              "discriminator": {
+                "propertyName": "role",
+                "mapping": {
+                  "assistant": "#/components/schemas/ChatAssistant",
+                  "user": "#/components/schemas/ChatUser"
+                }
+              }
             },
             "type": "array",
             "title": "Messages"
           },
           "status": {
-            "type": "string",
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "accepted",
+                  "running",
+                  "waiting",
+                  "cancelling",
+                  "succeeded",
+                  "failed",
+                  "cancelled",
+                  "expired"
+                ]
+              },
+              {
+                "type": "string",
+                "const": "idle"
+              }
+            ],
             "title": "Status"
           },
-          "run_id": {
+          "task_id": {
             "anyOf": [
               {
                 "type": "string"
@@ -7540,16 +7766,7 @@
                 "type": "null"
               }
             ],
-            "title": "Run Id"
-          },
-          "cursor": {
-            "type": "integer",
-            "title": "Cursor"
-          },
-          "stopping": {
-            "type": "boolean",
-            "title": "Stopping",
-            "default": false
+            "title": "Task Id"
           },
           "pending_actions": {
             "items": {
@@ -7581,18 +7798,6 @@
             ],
             "title": "History Notice"
           },
-          "activity": {
-            "anyOf": [
-              {
-                "additionalProperties": true,
-                "type": "object"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Activity"
-          },
           "error": {
             "anyOf": [
               {
@@ -7609,10 +7814,7 @@
         "required": [
           "messages",
           "status",
-          "run_id",
-          "cursor",
-          "pending_actions",
-          "notices"
+          "task_id"
         ],
         "title": "Snapshot"
       },

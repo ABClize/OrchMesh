@@ -5,7 +5,7 @@ import secrets
 import tempfile
 from pathlib import Path
 
-from harness import api, call, model_server
+from harness import api, call, chat_calls, model_server
 from postgres import connect, database
 
 
@@ -38,53 +38,55 @@ def respond(user, results, body):
 
 
 def scenario(app):
-    cid, one = app.start("first", "1")
+    cid = app("conversations")["id"]
+    path = f"conversations/{cid}"
+    with app.chat_events(cid) as frames:
+        (idle,) = frames
+    assert idle == {"type": "snapshot", **app.get(path)}
+    assert idle["status"] == "idle" and idle["task_id"] is None
+    quote = "原始引用\n> 保留格式"
+    one = app(f"{path}/runs", text="first", quote=quote, request_id="1")["id"]
     assert app.wait(cid, one)["result"] == "one"
     _, two = app.start("second", "2", cid)
     assert app.wait(cid, two)["result"] == "two"
-    path = f"conversations/{cid}"
     original = app.get(path)
-    assert len(original["messages"]) == 4, original
-    assert [m["task_id"] for m in original["messages"]] == [one, one, two, two]
+    prefix = original["messages"]
+    assert [m["task_id"] for m in prefix] == [one, one, two, two]
+    assert prefix[0]["content"] == "first" and prefix[0]["quote"] == quote
+    assert prefix[0]["request_id"] == "1" and prefix[2]["request_id"] == "2"
+    assert len({m["id"] for m in prefix}) == 4
     fork = app(f"{path}/fork", source_task_id=one)["id"]
     _, other = app.start("branch", "3", fork)
     assert app.wait(fork, other)["result"] == "separate"
     assert app.get(path) == original
-    assert len(app.get(f"conversations/{fork}")["messages"]) == 4
+    branch = app.get(f"conversations/{fork}")["messages"]
+    assert [m.get("task_id") for m in branch] == [None, None, other, other]
+    assert branch[0]["quote"] == quote and branch[0].get("request_id") is None
     _, tid = app.start("interrupt", "4", cid)
     app.wait(cid, tid, "waiting")
-    q = app.get(path)["pending_actions"][0]
-    assert q["actions"][0]["call_id"] == "question"
+    waiting = app.get(path)
+    assert waiting["status"] == "waiting" and waiting["task_id"] == tid
+    (q,) = waiting["pending_actions"]
+    (call,) = chat_calls(waiting["messages"])
+    assert q["task_id"] == tid and q["actions"][0]["call_id"] == call["toolCallId"]
+    assert call["toolCallId"] == "question" and call.get("result") is None
+    assert waiting["messages"][:4] == prefix
+    assert waiting["messages"][-1]["status"] == "waiting"
 
-    # A new SSE reader always gets a full snapshot. Later frames replace only
-    # the active task, including the terminal transition after cancellation.
-    def next_frame(lines):
-        return next(
-            json.loads(line.removeprefix("data: "))
-            for line in lines
-            if line.startswith("data: ")
-        )
-
-    with app.client.stream("GET", f"{path}/events") as response:
-        response.raise_for_status()
-        frames = response.iter_lines()
-        snapshot = next_frame(frames)
-        assert snapshot["type"] == "snapshot" and snapshot["run_id"] == tid
-        assert snapshot["messages"][:4] == original["messages"]
+    # A reconnect starts from the full persisted conversation. After a stop,
+    # the stream must end with just the cancelled task and no stale actions.
+    with app.chat_events(cid) as frames:
+        assert next(frames) == {"type": "snapshot", **waiting}
         assert app(f"{path}/stop", task_id=tid)["status"] == "cancelling"
-        for _ in range(20):
-            frame = next_frame(frames)
-            assert frame["type"] == "task" and frame["replace_from"] == 4, frame["type"]
-            assert frame["run_id"] == tid and all(
-                m["task_id"] == tid for m in frame["messages"]
-            )
-            assert frame["cursor"] == 4 + len(frame["messages"])
-            if frame["status"] == "cancelled":
-                break
-        else:
-            raise AssertionError("SSE never closed")
-        assert not frame["pending_actions"]
+        updates = list(frames)
+    for frame in updates:
+        assert frame["type"] == "task" and frame["task_id"] == tid
+        assert frame["messages"] and all(m["task_id"] == tid for m in frame["messages"])
+    assert updates and updates[-1]["status"] == "cancelled"
+    assert updates[-1]["messages"][-1]["status"] == "cancelled"
+    assert not updates[-1]["pending_actions"]
     app.wait(cid, tid, "cancelled")
+    assert app.get(path)["messages"] == prefix + updates[-1]["messages"]
     _, new = app.start("fresh_after_cancel", "5", cid)
     assert app(f"{path}/stop", task_id=tid)["status"] == "cancelled"
     assert app.wait(cid, new)["result"] == "clean"
@@ -130,9 +132,7 @@ def context_limit(app, model):
     ]
     assert 1 <= len(sent) < 5 and sent[-1].startswith("WINDOW_4")
     messages = app.get(f"conversations/{cid}")["messages"]
-    assert len(messages) == 10 and messages[0]["content"][0]["text"].startswith(
-        "WINDOW_0"
-    )
+    assert len(messages) == 10 and messages[0]["content"].startswith("WINDOW_0")
     prompt = app.get(f"tasks/{tid}/effective-prompt")["snapshot"]["input"]
     shown = [
         item["content"][0]["text"]

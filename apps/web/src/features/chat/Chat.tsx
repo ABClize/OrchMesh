@@ -11,7 +11,7 @@ import { useComposerDraft } from "./useComposerDraft";
 import { TaskInputs } from "../platform/TaskInputs";
 import { ChatRunIndicator } from "./ChatQuestions";
 import { TaskActions } from "@/features/observation/TaskActions";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   AssistantRuntimeProvider,
   useExternalStoreRuntime,
@@ -25,10 +25,11 @@ import { sendPrompt } from "./commands";
 import { Thread } from "@/components/assistant-ui/elements/thread.aui";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { api } from "@/lib/api";
-import { connectEvents } from "@/lib/events";
-import { toThreadMessages, useChat, type Snapshot } from "./store";
-
-class HistoryBusy extends Error {}
+import { getToken } from "@/lib/session";
+import { Button } from "@/components/ui/button";
+import { isActive } from "@/features/observation/model";
+import { chatBusy, convertMessage, useChat } from "./store";
+import { useChatStream } from "./useChatStream";
 
 const components = {
   Welcome,
@@ -63,7 +64,6 @@ export function Chat({
   id: string;
   ownerId: string;
   onUnauthorized: () => void;
-  active?: boolean;
   archived?: boolean;
   reasoning?: string;
   modelId?: string | null;
@@ -83,113 +83,45 @@ export function Chat({
   const savingModel =
     useIsMutating({ mutationKey: ["model-preference", id] }) > 0;
   const readOnly = !!state.read_only || archived;
-  const mounted = useRef(true);
+  const { connection, mounted, refresh, readBack } = useChatStream(
+    id,
+    onUnauthorized,
+  );
   const admission = useRef<Promise<string> | null>(null);
+  const pendingStop = useRef<string | null>(null);
   const query = useQueryClient();
-  const source = useRef<AbortController | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [connectionError, setConnectionError] = useState(false);
+  const [sendError, setSendError] = useState<string | null>(null);
+  const ready = connection === "ready";
+  const busy = chatBusy(state);
+  const stopping = state.status === "cancelling";
   const notice =
+    (typeof connection === "object" && connection.error) ||
+    (connection === "reconnecting" && "连接中断，正在重新获取任务进度。") ||
+    sendError ||
     state.error ||
-    (connectionError && "连接中断，正在重新获取任务进度。") ||
-    (state.stopping && "正在停止，等待任务清理完成。") ||
+    (stopping && "正在停止，等待任务清理完成。") ||
     (state.status === "expired" && "等待已超时。可发送新消息继续。") ||
     (state.status === "cancelled" && "已停止。已经发生的外部操作无法撤销。");
-  const messages = useMemo(
-    () => toThreadMessages(state.messages, state.status),
-    [state.messages, state.status],
-  );
-
-  function subscribe() {
-    if (!mounted.current) return;
-    source.current?.abort();
-    source.current = connectEvents(`/api/conversations/${id}/events`, {
-      update(data) {
-        setConnectionError(false);
-        const value = JSON.parse(data);
-        if (value.type === "snapshot" || value.type === "task") {
-          if (value.type === "snapshot") useChat.getState().snapshot(value);
-          else useChat.getState().updateTask(value);
-          if (value.status !== "running") {
-            void query.invalidateQueries({ queryKey: ["workspace"] });
-            void query.invalidateQueries({ queryKey: ["conversations"] });
-            void query.invalidateQueries({ queryKey: ["capabilities"] });
-            return true;
-          }
-        }
-        return false;
-      },
-      disconnected: () => setConnectionError(true),
-      failed: (message) => {
-        setConnectionError(false);
-        useChat.setState({ error: message });
-      },
-      unauthorized: onUnauthorized,
-    });
-  }
-
-  useEffect(() => {
-    let alive = true;
-    mounted.current = true;
-    useChat.getState().reset();
-    setLoading(true);
-    void query
-      .fetchQuery({
-        queryKey: ["snapshot", id],
-        staleTime: 0,
-        retry: (count, error) => error instanceof HistoryBusy && count < 3,
-        retryDelay: 1000,
-        queryFn: async ({ signal }) => {
-          const { data, error, response } = await api.GET(
-            "/api/conversations/{conversation_id}",
-            { params: { path: { conversation_id: id } }, signal },
-          );
-          if (response.status === 409)
-            throw new HistoryBusy("执行环境正在读取，请重新打开对话。");
-          if (error) throw new Error("读取对话失败，请稍后重试。");
-          return data as Snapshot;
-        },
-      })
-      .then((data) => {
-        if (!alive) return;
-        useChat.getState().snapshot(data);
-        if (data.status === "running") subscribe();
-      })
-      .catch((error: Error) => {
-        if (alive) useChat.setState({ error: error.message });
-      })
-      .finally(() => {
-        if (alive) setLoading(false);
-      });
-    return () => {
-      alive = false;
-      mounted.current = false;
-      source.current?.abort();
-      useChat.getState().reset();
-    };
-    // Chat is keyed by conversation, keeping subscription ownership local.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [id]);
 
   const runtime = useExternalStoreRuntime({
-    messages,
-    suggestions: messages.length === 0 && !trial ? suggestions : [],
-    convertMessage: (message) => message,
-    isRunning: state.status === "running",
-    isLoading: loading,
+    messages: state.messages,
+    convertMessage,
+    suggestions: state.messages.length === 0 && !trial ? suggestions : [],
+    isRunning: busy,
+    activeRunId: isActive(state.status)
+      ? (state.task_id ?? undefined)
+      : undefined,
+    isLoading: connection === "loading",
+    isSendDisabled: !ready || busy,
     isDisabled: readOnly || savingModel || versionBlocked,
     onNew: async (message) => {
       const text = message.content
         .filter((p) => p.type === "text")
         .map((p) => p.text)
         .join("\n");
-      useChat.setState({
-        status: "running",
-        error: null,
-        stopping: false,
-        run_id: null,
-        pending_actions: [],
-      });
+      let reloaded = false;
+      setSendError(null);
+      useChat.setState({ submitting: true });
       try {
         admission.current = draft.send(text, () =>
           sendPrompt(
@@ -201,32 +133,68 @@ export function Chat({
             messageQuote(message.metadata),
             expectedVersion,
             canDelegate ? delegableIds : [],
+            () => {
+              reloaded = true;
+              return readBack();
+            },
           ),
         );
         const taskId = await admission.current;
         if (!mounted.current) return;
-        useChat.setState({ run_id: taskId });
-        setSkillSelection([]);
-        setDelegableIds([]);
+        // A receipt recovered from SSE already has authoritative task state.
+        if (!reloaded) {
+          useChat.setState({
+            task_id: taskId,
+            status: "accepted",
+            error: null,
+            pending_actions: [],
+          });
+          refresh();
+        }
+        setSkillSelection((current) =>
+          current === skillSelection ? [] : current,
+        );
+        setDelegableIds((current) => (current === delegableIds ? [] : current));
         if (trial) void query.invalidateQueries({ queryKey: ["agents"] });
         void query.invalidateQueries({ queryKey: ["conversations", ownerId] });
-        subscribe();
       } catch (error) {
         if (!mounted.current) return;
         void query.invalidateQueries({ queryKey: ["agents"] });
-        useChat.setState({ status: "failed", error: (error as Error).message });
+        setSendError((error as Error).message);
         throw error;
       } finally {
+        if (mounted.current) useChat.setState({ submitting: false });
         admission.current = null;
       }
     },
     onCancel: async () => {
       // Capture this submission before awaiting. A later snapshot may point to
       // a different task, even if the user stays in the same conversation.
-      const taskId = admission.current
-        ? await admission.current.catch(() => null)
-        : useChat.getState().run_id;
-      if (!taskId || useChat.getState().stopping) return;
+      const token = getToken();
+      const submitted = admission.current;
+      const taskId = submitted
+        ? await submitted.catch(() => null)
+        : useChat.getState().task_id;
+      const canStop = () => {
+        const latest = useChat.getState();
+        return (
+          mounted.current &&
+          latest.task_id === taskId &&
+          isActive(latest.status) &&
+          latest.status !== "cancelling"
+        );
+      };
+      // Navigation can detach this page while the original POST is pending.
+      // The stop still belongs to that submission and the same login.
+      const detached = submitted && token && !mounted.current;
+      if (
+        !taskId ||
+        getToken() !== token ||
+        pendingStop.current === taskId ||
+        (!detached && !canStop())
+      )
+        return;
+      pendingStop.current = taskId;
       try {
         const { data, error } = await api.POST(
           "/api/conversations/{conversation_id}/stop",
@@ -236,26 +204,16 @@ export function Chat({
           },
         );
         if (error) throw error;
-        const latest = useChat.getState();
-        if (
-          mounted.current &&
-          data?.status === "cancelling" &&
-          latest.run_id === taskId &&
-          latest.status === "running"
-        )
+        if (data?.status === "cancelling" && canStop())
           useChat.setState({
-            stopping: true,
+            status: "cancelling",
             error: null,
             pending_actions: [],
           });
       } catch {
-        const latest = useChat.getState();
-        if (
-          mounted.current &&
-          latest.run_id === taskId &&
-          latest.status === "running"
-        )
-          useChat.setState({ error: "停止请求失败，请重试。" });
+        if (canStop()) useChat.setState({ error: "停止请求失败，请重试。" });
+      } finally {
+        if (pendingStop.current === taskId) pendingStop.current = null;
       }
     },
   });
@@ -305,7 +263,19 @@ export function Chat({
             )}
             {notice && (
               <Alert className="mx-auto mt-3 max-w-3xl">
-                <AlertDescription>{notice}</AlertDescription>
+                <AlertDescription>
+                  {notice}
+                  {(typeof connection === "object" ||
+                    connection === "reconnecting") && (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => refresh()}
+                    >
+                      重新连接
+                    </Button>
+                  )}
+                </AlertDescription>
               </Alert>
             )}
             <div className="chat-conversation-view flex min-h-0 flex-1 flex-col">
@@ -315,12 +285,12 @@ export function Chat({
                 messagesFooter={
                   <TaskActions
                     groups={
-                      state.status === "running" && !state.stopping
+                      isActive(state.status) && !stopping
                         ? state.pending_actions
                         : []
                     }
                     notices={state.notices}
-                    readOnly={readOnly || connectionError || !!state.error}
+                    readOnly={readOnly || !ready}
                   />
                 }
                 composerActions={
@@ -328,7 +298,7 @@ export function Chat({
                     <>
                       <TaskInputs
                         id={id}
-                        disabled={loading || state.status === "running"}
+                        disabled={!ready || busy}
                         selected={canDelegate ? delegableIds : []}
                         onSelect={canDelegate ? setDelegableIds : undefined}
                       />
@@ -336,7 +306,7 @@ export function Chat({
                         id={id}
                         value={reasoning}
                         modelId={modelId}
-                        running={loading || state.status === "running"}
+                        running={!ready || busy}
                       />
                     </>
                   ) : undefined

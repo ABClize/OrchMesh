@@ -1,11 +1,12 @@
 import { useMemo, useState } from "react";
-import type { ComposerRuntime } from "@assistant-ui/react";
+import { MessageNotSentError, type ComposerRuntime } from "@assistant-ui/react";
 import { draftKey, readLocal, subscribeLocal, writeLocal } from "./localDrafts";
 
 type Composer = Pick<ComposerRuntime, "getState" | "setText" | "subscribe">;
 
 // The official composer clears text before invoking onNew. Keep the submitted
-// text until admission succeeds; a failed admission must restore the input.
+// text in browser storage until admission succeeds. The composer restores
+// the original text and quote together on MessageNotSentError.
 export function createComposerDraft(key: string) {
   let composer: Composer | null = null;
   let pending: string | null = null;
@@ -52,16 +53,7 @@ export function createComposerDraft(key: string) {
         return result;
       } catch (error) {
         pending = null;
-        if (!composer && readLocal(key) !== lastStored) throw error;
-        // Preserve both the failed message and anything typed while sending.
-        const restored =
-          currentText && currentText !== text
-            ? `${text}\n\n${currentText}`
-            : text;
-        currentText = restored;
-        save(restored);
-        composer?.setText(restored);
-        throw error;
+        throw new MessageNotSentError((error as Error).message);
       }
     },
   };
