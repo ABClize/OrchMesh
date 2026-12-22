@@ -326,6 +326,15 @@ async def test_existing_private_trial_keeps_frozen_resources_and_history(app, tm
         )
         app.state.manager.settings.models = profiles()
         app.state.manager.client = Mock()
+        from test_agent_mcp import connection
+
+        server = await connection(author, "personal")
+        (
+            await author.put(
+                f"/api/mcp/{server['id']}/state",
+                json={"id": server["id"], "enabled": True},
+            )
+        ).raise_for_status()
         tid = await app.state.manager.admit(
             owner_id, cid, "Use the frozen skill", "existing-history"
         )
@@ -333,6 +342,8 @@ async def test_existing_private_trial_keeps_frozen_resources_and_history(app, tm
             task = await session.get(Task, tid)
             assert task.definition["skills"][0]["revision"] == d["revision"]
             turn = await prepare(session, task, Claim.current(task))
+            assert not task.inputs.execution_spec["mcps"]
+            assert not turn.builtin.knowledge and not turn.builtin.memory
             assert "save_skill_draft" not in toolset(turn).tools
             await staged_packages(
                 session, task.definition["skills"], tmp_path / "trial"

@@ -21,7 +21,7 @@ from pydantic_ai.models.wrapper import WrapperModel
 
 from . import evidence, preferences, relevance
 from .context import budget_for, cost, is_prompt
-from .coordination import authorized
+from .coordination import authorized, require_resources
 from .dependencies import RunDeps
 
 
@@ -125,13 +125,16 @@ class ContextModel(WrapperModel):
         index = next(
             (i for i in reversed(range(len(messages))) if is_prompt(messages[i])), None
         )
-        if index is None:
-            return messages
-        recall = turn.builtin.recall and (
-            turn.history_base or index < turn.offset or turn.past_results
+        recall = (
+            index is not None
+            and turn.builtin.recall
+            and (turn.history_base or index < turn.offset or turn.past_results)
         )
         async with self.deps.app.db.sessions.begin() as session:
             task = await authorized(session, turn.token)
+            await require_resources(session, task)
+            if index is None:
+                return messages
             selected = (
                 await preferences.selected(session, task) if turn.builtin.memory else []
             )

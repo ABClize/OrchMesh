@@ -23,9 +23,22 @@ from test_models import profiles
 from orchmesh.models import http_client, resolve_provider
 from orchmesh.platform import agent, history, remote_tools, tools
 from orchmesh.platform.dependencies import RunDeps
-from orchmesh.platform.operations import identity
+from orchmesh.platform.operations import OperationConflict, identity
+from orchmesh.platform.tool_errors import PlatformToolError
 from orchmesh.platform.turn import prepare, prepare_input
 from orchmesh.storage import Task
+
+
+@pytest.mark.parametrize(
+    "error",
+    [PlatformToolError("MCP_REVOKED", "此任务使用的授权已失效。"), OperationConflict()],
+)
+def test_tool_error_survives_durable_step_replay(error):
+    restored = pickle.loads(pickle.dumps(error))
+    assert type(restored) is type(error)
+    assert restored.code == error.code
+    assert restored.public_message == error.public_message
+    assert str(restored) == f"{error.code}: {error.public_message}"
 
 
 @pytest.mark.parametrize(

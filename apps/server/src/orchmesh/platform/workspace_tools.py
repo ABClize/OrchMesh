@@ -34,7 +34,7 @@ from .operations import (
 )
 from .sandboxes import check_execution
 from .skill_runtime import skill_runtime_guidance
-from .skills import bound_packages
+from .skills import bound_packages, require_skills
 from .tool_errors import PlatformToolError
 
 FilePath = Annotated[str, Field(min_length=1, max_length=4096)]
@@ -208,6 +208,7 @@ async def _inspect(ctx: RunContext[RunDeps], path: str, query: _Read | _Glob | _
             ):
                 path = "/skills"
             if bindings and (path == "/skills" or path.startswith("/skills/")):
+                await require_skills(session, task)
                 files: dict[str, str] = {}
                 for rev in await bound_packages(session, bindings):
                     prefix = "/skills/" + rev.definition["name"] + "/"

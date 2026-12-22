@@ -44,6 +44,7 @@ async def test_current_agent_creator_round_trips_the_official_harness_parser(tmp
         "agent-creator-v8.json",
         "agent-creator-v9.json",
         "agent-creator-v10.json",
+        "agent-creator-v11.json",
     ],
 )
 async def test_agent_creator_upgrade_keeps_previous_bindings_and_catalog_identity(

@@ -14,7 +14,7 @@ import {
 } from "@/components/ui/native-select";
 import { platformRequest } from "@/lib/platform";
 import { toolLabel } from "@/lib/toolLabels";
-import { agentToolNames, sharingNotice } from "./agentTools";
+import { agentToolLabels, sharingNotice } from "./agentTools";
 import { useCatalogAction, type AgentDetail } from "./catalog";
 
 export function PublishAgentDialog({
@@ -110,9 +110,9 @@ export function PublishAgentDialog({
           {draft.shareable && <p>已允许任务复用。{sharingNotice}</p>}
           {!!draft.mcps?.length && (
             <p>
-              使用者共用作者的 MCP 连接（
+              此版本需要 MCP 连接（
               {agent.mcp_names.join("、") || "连接不可用"}
-              ），可用作者账号调用绑定的工具。
+              ），其他使用者需单独授权自己的连接。
             </p>
           )}
           {!!draft.knowledge_ids?.length && (
@@ -161,10 +161,10 @@ export function DraftResources({ draft }: { draft: AgentDetail["draft"] }) {
         {draft.instructions}
       </p>
       <p className="text-muted-foreground">
-        {draft.tools?.map((t) => agentToolNames[t] ?? t).join(" · ") ||
+        {agentToolLabels(draft.tools, draft.mcps?.length).join(" · ") ||
           "专注对话"}{" "}
-        · {draft.skills?.length ?? 0} 个技能 · {draft.mcps?.length ?? 0} 个 MCP
-        连接 · {draft.knowledge_ids?.length ?? 0} 份资料
+        · {draft.skills?.length ?? 0} 个技能 ·{" "}
+        {draft.knowledge_ids?.length ?? 0} 份资料
       </p>
     </details>
   );

@@ -163,6 +163,7 @@ async def save_directory(
     if item:
         if item.revision != revision.id:
             item.revision = revision.id
+            item.source_task_id = source_task_id
             item.version += 1
     else:
         item = SkillDraft(

@@ -229,6 +229,16 @@ async def test_input_copy_requires_grant_and_preserves_bom_crlf_and_binary(
     with pytest.raises(ValueError):
         async with service.db.sessions.begin() as session:
             await settle(session, service, peer, "input", row.id)
+    # A child-only grant has no valid source until the parent can share the file.
+    with pytest.raises(ValueError, match="INPUT_REVOKED"):
+        async with service.db.sessions.begin() as session:
+            await settle(session, service, child, "input", row.id)
+    async with service.db.sessions.begin() as session:
+        parent = await session.get(Task, root.task_id)
+        parent.inputs.execution_spec = {
+            **parent.inputs.execution_spec,
+            "grants": [grant],
+        }
     async with service.db.sessions.begin() as session:
         await settle(session, service, child, "input", row.id)
     page = await task_result(service, root, child.task_id)

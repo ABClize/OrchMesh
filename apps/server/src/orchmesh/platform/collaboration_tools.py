@@ -71,7 +71,8 @@ async def start_agent_task(
             pattern), boolean, integer or number (minimum, maximum, exclusive
             bounds, multipleOf). Scalars allow enum or const. Declare every
             field and rule needed by the caller. No refs or combinators.
-        input_ids: File IDs explicitly granted to this task.
+        input_ids: Root conversation files or collected deliveries. A child
+            cannot forward files received from its parent.
         version_id: Optional published version from discover_agents.
         retry_of: ID of your failed, expired or cancelled assignment to redo.
         share_as: Short public title. Only for shareable versions when the title
@@ -97,6 +98,8 @@ async def start_agent_task(
     except InvalidResultSchema as exc:
         raise PlatformToolError("INVALID_RESULT_SCHEMA", exc.detail) from None
     except HTTPException as exc:
+        if exc.status_code == 403:
+            raise PlatformToolError("ACCESS_REQUIRED", exc.detail) from None
         if exc.status_code == 409:
             raise PlatformToolError("ASSIGNMENT_CONFLICT", exc.detail) from None
         if exc.status_code == 422:

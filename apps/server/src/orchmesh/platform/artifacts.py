@@ -23,7 +23,7 @@ from ..storage import (
 )
 from ..workspace import MAX_FILE
 from ..workspace_access import open_confined
-from .mcp import bound_servers
+from .mcp_grants import agent_servers, connection_grant
 from .skills import freeze_skills
 from .workfiles import install_blob, read_guest, workspace_path
 
@@ -33,7 +33,10 @@ async def current_shares(session: AsyncSession, targets) -> list[str]:
     candidates = await session.execute(
         select(
             Task.id,
-            AgentDefinition.owner_id,
+            AgentDefinition,
+            Task.owner_id,
+            TaskInput.execution_spec["mcp_access_id"].as_string(),
+            TaskInput.execution_spec["mcps"],
             AgentVersion.id,
             AgentVersion.definition["mcps"],
             AgentVersion.definition["skills"],
@@ -55,18 +58,25 @@ async def current_shares(session: AsyncSession, targets) -> list[str]:
     )
     # Lock publication pointers first, then resources as in candidate promotion.
     # The decision is valid for this transaction only, never across tool calls.
-    valid: dict[str, bool] = {}
+    valid = {}
     shared = []
-    for tid, owner, version, mcps, skills in candidates:
-        if version not in valid:
+    for tid, agent, owner, consent, actual, version, mcps, skills in candidates:
+        key = (owner, version)
+        if key not in valid:
             try:
-                await bound_servers(session, owner, mcps or [])
+                servers, grant_id = await agent_servers(
+                    session, agent, version, mcps or [], owner
+                )
                 await freeze_skills(session, skills or [])
             except (HTTPException, ValueError):
-                valid[version] = False
+                valid[key] = None
             else:
-                valid[version] = True
-        if valid[version]:
+                valid[key] = (grant_id, [connection_grant(s) for s in servers])
+        bindings = [
+            {k: v for k, v in row.items() if k != "tool_loading"}
+            for row in actual or []
+        ]
+        if valid[key] == (consent, bindings):
             shared.append(tid)
     return shared
 

@@ -14,6 +14,7 @@ import {
   usePublishedAgents,
   type AgentChatTarget,
 } from "@/features/platform/catalog";
+import { McpAccess } from "@/features/platform/McpAccess";
 import { AgentUpgrade } from "@/features/platform/AgentUpgrade";
 import { Navigation } from "@/features/conversations/Navigation";
 import { useConversationSelection } from "@/features/conversations/useConversationSelection";
@@ -489,6 +490,9 @@ function Workspace() {
                             ?.title ?? "新对话")
                         : "工作空间"}
               </span>
+              {page === "chat" && !needsUpgrade && published?.requires_mcp && (
+                <McpAccess agent={published} />
+              )}
               {page === "chat" && (
                 <Button
                   variant="outline"

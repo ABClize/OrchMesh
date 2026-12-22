@@ -15,8 +15,8 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..storage import McpServer, User
-from .mcp_grants import connection_grant, owned_servers
+from ..storage import AgentMcpAccess, McpServer, User
+from .mcp_grants import connection_grant, owned_servers, reviewed_servers
 
 ConnectionId = Annotated[str, Field(min_length=1, max_length=64)]
 
@@ -177,20 +177,86 @@ async def freeze_agent_mcps(
     return result
 
 
-async def bound_servers(
-    session: AsyncSession, owner: uuid.UUID, bindings: list[dict]
-) -> list[McpServer]:
-    """Task admission must not silently follow a changed connection or catalog."""
-    servers = await owned_servers(
-        session, owner, [b["id"] for b in bindings], lock=True
+class McpConsent(BaseModel, extra="forbid"):
+    version_id: ConnectionId
+    confirmation: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
+async def personal_access(
+    session, settings, agent, version, owner, confirm: McpConsent | None = None
+):
+    """Preview and commit compare the same locked connections."""
+    from .operations import identity
+
+    templates = version.definition.get("mcps", [])
+    if not templates or agent.owner_id == owner:
+        raise HTTPException(409, "此智能体无需另行授权。")
+    access = await session.get(
+        AgentMcpAccess, (owner, agent.id), with_for_update=bool(confirm)
     )
-    if len(servers) != len(bindings) or any(
-        not binding.get("catalog_revision")
-        or connection_grant(servers[binding["id"]]) != binding
-        for binding in bindings
-    ):
-        raise HTTPException(409, "MCP 连接或工具目录已改变，请作者重新试运行并发布。")
-    return [servers[b["id"]] for b in bindings]
+    try:
+        originals = await reviewed_servers(session, agent.owner_id, templates)
+    except HTTPException:
+        originals = []  # Still allow revocation when the author connection is gone.
+    rows = await session.scalars(
+        select(McpServer)
+        .where(
+            McpServer.owner_id == owner,
+            McpServer.name.in_([t["name"] for t in templates]),
+        )
+        .order_by(McpServer.id)
+        .with_for_update(read=True)
+    )
+    personal = {row.name: row for row in rows}
+    bindings, items = [], []
+    for original in originals:
+        row = personal.get(original.name)
+        tools = []
+        if (
+            row
+            and connection_grant(row)["catalog_revision"]
+            == connection_grant(original)["catalog_revision"]
+        ):
+            left, right = decrypt(settings, original), decrypt(settings, row)
+            if all(left[k] == right[k] for k in ("url", "transport", "toolLoading")):
+                bindings.append(connection_grant(row))
+                tools = [spec["remote"] for spec in (row.last_probe or {})["tools"]]
+        items.append({"name": original.name, "tools": tools})
+    granted = bool(
+        access
+        and access.bindings
+        and access.version_id == version.id
+        and access.bindings == bindings
+        and len(bindings) == len(templates)
+    )
+    stamp = None
+    if len(bindings) == len(templates) and not granted:
+        stamp = identity(
+            str(owner),
+            agent.id,
+            version.id,
+            bindings,
+            access.grant_id if access else None,
+        )
+    if confirm:
+        if stamp != confirm.confirmation:
+            raise HTTPException(409, "连接或授权状态已变化，请刷新后重新确认。")
+        access = AgentMcpAccess(
+            owner_id=owner,
+            agent_id=agent.id,
+            version_id=version.id,
+            grant_id=str(uuid.uuid4()),
+            bindings=bindings,
+        )
+        await session.merge(access)
+        granted, stamp = True, None
+    return {
+        "version_id": version.id,
+        "connections": items,
+        "confirmation": stamp,
+        "granted": granted,
+        "grant_id": access.grant_id if access and access.bindings else None,
+    }
 
 
 def router(settings, auth, db):

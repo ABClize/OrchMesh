@@ -9,9 +9,13 @@ Model = TypeVar("Model", bound=BaseModel)
 
 class PlatformToolError(ValueError):
     def __init__(self, code: str, message: str):
+        # DBOS replays failed steps by reconstructing exceptions from their args.
+        super().__init__(code, message)
         self.code = code
         self.public_message = message
-        super().__init__(f"{code}: {message}")
+
+    def __str__(self) -> str:
+        return f"{self.code}: {self.public_message}"
 
 
 def validate_tool_arguments(schema: type[Model], value: object) -> Model:
@@ -49,5 +53,5 @@ def validation_message(definition: dict, error: ValidationError) -> str:
 
 def tool_error_message(error: Exception) -> str:
     if isinstance(error, PlatformToolError):
-        return f"{error.code}: {error.public_message}"
+        return str(error)
     return "Platform operation failed; inspect state before retrying"

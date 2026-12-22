@@ -23,9 +23,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ..storage import (
     AgentDefinition,
     Skill,
+    SkillDraft,
     SkillInstallation,
     SkillPublication,
     SkillRevision,
+    Task,
     User,
 )
 from .tool_errors import PlatformToolError
@@ -483,6 +485,74 @@ async def default_assistant_skills(session: AsyncSession, owner) -> list[dict]:
     )
 
 
+async def available_skills(
+    session: AsyncSession, task: Task, *, historical: bool = False
+) -> set:
+    """Check bound packages in bulk, never fetch source files or private drafts."""
+    bindings = {
+        (b["id"], b["revision"])
+        for b in task.definition.get("skills", [])
+        if b.get("kind") != "draft"
+    }
+    if not bindings:
+        return set()
+    pinned = (task.version.definition if task.version else {}).get("skills", [])
+    version_pairs = {(b["id"], b["revision"]) for b in pinned}
+    installed = select(SkillInstallation.skill_id).where(
+        SkillInstallation.owner_id == task.owner_id
+    )
+    published = (
+        select(SkillPublication)
+        .where(
+            SkillPublication.skill_id == Skill.id,
+            SkillPublication.revision == SkillRevision.id,
+        )
+        .exists()
+    )
+    available = await session.execute(
+        select(Skill.id, SkillRevision.id, Skill.builtin, Skill.id.in_(installed))
+        .join(SkillRevision, Skill.name == SkillRevision.definition["name"].as_string())
+        .where(
+            Skill.enabled.is_(True),
+            Skill.id.in_([sid for sid, _ in bindings]),
+            SkillRevision.id.in_([rev for _, rev in bindings]),
+            (Skill.revision == SkillRevision.id) | published,
+        )
+        .with_for_update(read=True, of=Skill)
+    )
+    # Uninstall affects future selection and recall, not the admitted task.
+    return {
+        (sid, revision)
+        for sid, revision, builtin, selected in available
+        if (sid, revision) in bindings
+        and (not historical or builtin or selected or (sid, revision) in version_pairs)
+    }
+
+
+async def require_skills(session: AsyncSession, task: Task) -> None:
+    """An immutable revision still needs a live publication or private owner."""
+    bindings = task.definition.get("skills", [])
+    public = await available_skills(session, task)
+    for item in bindings:
+        if item.get("kind") == "draft":
+            draft = await session.get(
+                SkillDraft,
+                item["id"],
+                with_for_update={"read": True},
+                populate_existing=True,
+            )
+            if (
+                draft
+                and draft.owner_id == task.owner_id
+                and not draft.deleted_at
+                and not task.parent_id
+            ):
+                continue
+        elif (item["id"], item["revision"]) in public:
+            continue
+        raise PlatformToolError("SKILL_REVOKED", "技能已下架或不可访问，请重新选择。")
+
+
 async def bound_packages(
     session: AsyncSession, bindings: list[dict]
 ) -> list[SkillRevision]:
@@ -537,7 +607,9 @@ def router(settings, auth, db):
     ) -> dict:
         async with db.sessions() as session:
             item = await session.get(Skill, identifier)
-            if not item:
+            if not item or not (
+                item.enabled or user.is_superuser or user.id == item.author_id
+            ):
                 raise HTTPException(404, "技能不存在或已删除。")
             rev = await session.get(SkillRevision, revision or item.revision)
             if (

@@ -23,9 +23,12 @@ from .operations import (
     identity,
     outstanding,
     pending_result,
+    require_mcp_access,
     unconfirmed_tasks,
 )
 from .result_pages import result_page
+from .skills import require_skills
+from .tool_errors import PlatformToolError
 from .views import file_summary
 
 
@@ -109,6 +112,39 @@ async def authorized(
     if collaboration and "collaboration" not in task.definition.get("tools", []):
         raise HTTPException(403, "此任务没有协作权限")
     return task
+
+
+async def require_resources(session: AsyncSession, task: Task) -> None:
+    """Recheck mandatory resources before sending context or publishing a result."""
+    spec = task.inputs.execution_spec
+    await require_mcp_access(session, task)
+    await require_skills(session, task)
+    if "collaboration" in task.definition.get("tools", []):
+        # A resumed model request can already contain a borrowed report. Only
+        # collected results depend on the share, never the creator's own copy.
+        borrowed = set(
+            await session.scalars(
+                same_tree(task)
+                .with_only_columns(Task.id)
+                .join(Delegation, Delegation.target_id == Task.id)
+                .where(
+                    Delegation.caller_id == task.id,
+                    Delegation.collected_at.is_not(None),
+                    Task.parent_id != task.id,
+                )
+            )
+        )
+        if borrowed and borrowed != set(await current_shares(session, borrowed)):
+            raise PlatformToolError("SHARE_REVOKED", "已领取的共享结果授权已失效。")
+    if task.parent_id and spec.get("grants"):
+        # A borrowed delivery can be withdrawn after it was delegated.
+        parent = await session.scalar(same_tree(task).where(Task.id == task.parent_id))
+        expected = {g["id"]: g for g in spec["grants"]}
+        if (
+            not parent
+            or await delegable_files(session, parent, set(expected)) != expected
+        ):
+            raise PlatformToolError("INPUT_REVOKED", "委派的文件已不可用。")
 
 
 def same_tree(task: Task):

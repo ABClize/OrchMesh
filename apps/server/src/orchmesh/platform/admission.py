@@ -35,8 +35,8 @@ from .authoring import interrupted_draft
 from .capabilities import authorize_invocation, request_identity, select_capabilities
 from .delivery import Delivery, available_deliveries
 from .dispatch import Dispatch
-from .mcp import bound_servers, decrypt
-from .mcp_grants import connection_grant
+from .mcp import decrypt
+from .mcp_grants import agent_servers, connection_grant
 from .operations import identity
 from .publication import (
     Revision,
@@ -129,6 +129,7 @@ class ExecutionSpec(BaseModel):
     search: dict | None
     grants: list[dict]
     mcps: list[dict]
+    mcp_access_id: str | None = None
     checkpoint: str | None
     source_session: str | None
     interrupted_draft: dict | None = None
@@ -188,7 +189,13 @@ async def delegable_files(session, parent: Task, ids: set[str]) -> dict[str, dic
     """Intersect frozen inputs and collected outputs with their current manifests."""
     if not ids:
         return {}
-    fixed = {x["id"]: x for x in parent.inputs.execution_spec["grants"]}
+    # Inputs are a one-hop read grant. Only a root can delegate its conversation
+    # files. A child can delegate results it has explicitly collected itself.
+    fixed = (
+        {}
+        if parent.parent_id
+        else {x["id"]: x for x in parent.inputs.execution_spec["grants"]}
+    )
     delivered = await collected_outputs(
         session, parent.owner_id, parent.conversation_id, [parent.id]
     )
@@ -270,6 +277,7 @@ async def create_task(
     trial = parent is None and conversation.trial_revision is not None
     base: dict = {}
     version_id = "assistant-v1"
+    mcp_access_id = None
     try:
         if selected:
             agent = await active_agent(
@@ -293,15 +301,21 @@ async def create_task(
             ):
                 raise HTTPException(422, "此版本未开放共享，请省略 share_as。")
             effective = dict(base)
-            servers = await bound_servers(session, agent.owner_id, base.get("mcps", []))
+            servers, mcp_access_id = await agent_servers(
+                session, agent, version.id, base.get("mcps", []), owner
+            )
         else:
             effective = await default_definition(
                 session, user, conversation, prompts.assistant
             )
-            servers = await session.scalars(
-                select(McpServer)
-                .where(McpServer.owner_id == owner, McpServer.enabled.is_(True))
-                .order_by(McpServer.name)
+            servers = (
+                []
+                if conversation.skill_trial
+                else await session.scalars(
+                    select(McpServer)
+                    .where(McpServer.owner_id == owner, McpServer.enabled.is_(True))
+                    .order_by(McpServer.name)
+                )
             )
         if not parent:
             await select_capabilities(
@@ -360,6 +374,7 @@ async def create_task(
         task_request_limit=settings.task_request_limit,
         search=search_route(settings) if "web" in effective.get("tools", []) else None,
         grants=await file_grants(session, conversation, parent, request.input_ids),
+        mcp_access_id=mcp_access_id,
         mcps=[_freeze_connection(s, settings) for s in servers],
         checkpoint=prior.get("checkpoint"),
         source_session=prior.get("source_session"),

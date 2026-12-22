@@ -366,7 +366,7 @@ test("agent editors select MCP connections and explain that callers share them",
     button: 0,
     ctrlKey: false,
   });
-  expect(screen.getByText(/所有使用者共用这些连接/)).toBeVisible();
+  expect(screen.getByText(/其他使用者需单独授权自己的连接/)).toBeVisible();
   fireEvent.click(await screen.findByRole("button", { name: "添加MCP" }));
   expect(screen.queryByRole("button", { name: "添加 未检测" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "添加 research-mcp" }));

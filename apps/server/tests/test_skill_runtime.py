@@ -14,7 +14,7 @@ from orchmesh.platform.capabilities import authorize_invocation
 from orchmesh.platform.coordination import Claim
 from orchmesh.platform.tool_errors import PlatformToolError
 from orchmesh.platform.turn import prepare
-from orchmesh.storage import SkillRevision, Task
+from orchmesh.storage import Skill, SkillRevision, Task
 
 
 def package():
@@ -54,7 +54,19 @@ async def test_file_tools_follow_only_admitted_authority(app, bound, executing):
             task.inputs.execution_spec["definition"]["skills"] = [BINDING]
         token = Claim.current(task)
         async with service.db.sessions.begin() as session:
-            session.add_all([task, package()])
+            session.add_all(
+                [
+                    task,
+                    package(),
+                    Skill(
+                        id="sample",
+                        name="test-skill",
+                        description="A skill",
+                        source="test",
+                        revision="v1",
+                    ),
+                ]
+            )
         async with service.db.sessions.begin() as session:
             task = await session.get(Task, token.task_id)
             prepared = await prepare(session, task, token)

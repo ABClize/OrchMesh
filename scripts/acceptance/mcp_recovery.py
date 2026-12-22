@@ -1,5 +1,6 @@
 """Run the real MCP SDK, cut the worker between an external effect and its receipt."""
 
+import asyncio
 import json
 import re
 import secrets
@@ -10,6 +11,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 import uvicorn
+from agent_publication import reader, register
 from harness import api, call, model_server
 from mcp.server import MCPServer
 from postgres import connect, database, until
@@ -346,6 +348,34 @@ def scenario(data, pg, url, effects, release, marker, *, listings, sse=False):
             assert evidence["operation_id"] == saved["operation_id"]
             assert marker not in str(saved)
             print("PASS unrepresentable reply, one dispatch, compact evidence")
+
+            password = secrets.token_urlsafe(24)
+            asyncio.run(register(dsn, password))
+            with reader(app, password) as caller:
+                configure(caller, url, "on-demand", "sse" if sse else "streamable-http")
+                access = f"agents/{agent}/mcp-access"
+                cid = caller("conversations", agent_id=agent)["id"]
+                runs = f"conversations/{cid}/runs"
+                payload = {"text": "personal", "request_id": "personal"}
+                assert caller.client.post(runs, json=payload).status_code == 403
+                check = caller.get(access)
+                proof = {k: check[k] for k in ("version_id", "confirmation")}
+                granted = (
+                    caller.client.put(access, json=proof).raise_for_status().json()
+                )
+                assert granted["granted"]
+                assert (
+                    caller.wait(*caller.start("personal", "personal", cid))["result"]
+                    == "verified"
+                )
+                caller.client.delete(
+                    access, params={"grant_id": granted["grant_id"]}
+                ).raise_for_status()
+                assert caller.client.put(access, json=proof).status_code == 409
+                payload["request_id"] = "revoked"
+                assert caller.client.post(runs, json=payload).status_code == 403
+                assert effects.count("personal") == 1
+                print("PASS caller consent, one operation and revoked replay denied")
 
             # A fresh successful probe at the same address must not silently
             # authorize a published agent to use new credentials.

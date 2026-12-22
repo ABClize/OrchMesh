@@ -11,7 +11,7 @@ from . import evidence, history, preferences, remote_tools, transcript
 from .authoring import agent_author, skill_author
 from .capabilities import SKILLS
 from .context import window
-from .coordination import Claim, authorized
+from .coordination import Claim, authorized, require_resources
 from .delivery import Delivery, requirement
 from .skill_runtime import trusted_creators
 from .tasks import Tasks
@@ -72,7 +72,8 @@ async def prepare(session: AsyncSession, task: Task, token: Claim) -> Turn:
         collaboration="collaboration" in permissions,
         execution="execution" in permissions,
         has_skills=bool(skills),
-        knowledge=not task.parent_id or bool(definition.get("knowledge")),
+        knowledge=(not task.parent_id and not definition.get("skill_trial"))
+        or bool(definition.get("knowledge")),
         web="web" in permissions,
         search=bool(spec.get("search")),
     )
@@ -159,6 +160,9 @@ async def prepare_input(app: Tasks, token: Claim, resuming: bool) -> tuple[Turn,
     """Freeze one authorized input for replay, without holding locks during MCP I/O."""
     async with app.db.sessions.begin() as session:
         task = await authorized(session, token)
+        if resuming:
+            # An approved tool may execute before the next model request.
+            await require_resources(session, task)
         turn = await prepare(session, task, token)
         conversation = await history.load(session, task, resuming=resuming)
         inherited = 0

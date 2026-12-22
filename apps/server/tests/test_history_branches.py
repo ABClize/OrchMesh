@@ -7,6 +7,7 @@ import pytest
 from conftest import authenticated
 from fastapi import HTTPException
 from scenarios import complete, configure, start
+from test_agent_mcp import connection
 from test_task_coordination import published
 
 from orchmesh.platform.coordination import delegate
@@ -69,6 +70,13 @@ async def test_child_files_must_be_explicit_and_from_authorized_parent_scope(app
         ]
         grant = await upload(client, cid)
         outside = await upload(client, other)
+        personal = await connection(client, "parent-only")
+        (
+            await client.put(
+                f"/api/mcp/{personal['id']}/state",
+                json={"id": personal["id"], "enabled": True},
+            )
+        ).raise_for_status()
         tid = await service.admit(owner, cid, "main", "one")
         root = await start(service, tid)
         agent = await published(service, owner)
@@ -94,6 +102,30 @@ async def test_child_files_must_be_explicit_and_from_authorized_parent_scope(app
             async with service.db.sessions() as session:
                 child = await session.get(Task, task["task_id"])
                 assert [g["id"] for g in child.inputs.execution_spec["grants"]] == ids
+                parent = await session.get(Task, tid)
+                assert parent.inputs.execution_spec["mcps"][0]["id"] == personal["id"]
+                assert child.session_id != parent.session_id
+                assert not child.inputs.execution_spec["checkpoint"]
+                assert not child.inputs.execution_spec["source_session"]
+                assert not child.inputs.start_after_entry
+                assert not child.inputs.execution_spec["mcps"]
+            if ids:
+                worker = await start(service, child.id)
+                another = await published(service, owner, name="helper")
+                with pytest.raises(HTTPException) as denied_forward:
+                    await delegate(
+                        service,
+                        worker,
+                        "forward",
+                        another,
+                        "forward",
+                        delivery="report",
+                        input_ids=ids,
+                    )
+                assert denied_forward.value.status_code == 404
+                await delegate(
+                    service, worker, "safe", another, "no files", delivery="report"
+                )
 
 
 async def test_request_identity_is_owner_scoped_across_conversations(app):

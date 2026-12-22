@@ -130,7 +130,7 @@ async def test_disabled_detail_and_deleted_installation_removal(
             f"/api/skills/{skill['id']}/state",
             json={"enabled": False, "revision": skill["revision"]},
         )
-        assert (await two.get(f"/api/skills/{skill['id']}")).status_code == 200
+        assert (await two.get(f"/api/skills/{skill['id']}")).status_code == 404
         assert (await two.put(path)).status_code == 409
         assert (await one.get("/api/capabilities")).json()["skills"] == []
         assert (await one.get("/api/skill-installations")).json()[0]["enabled"] is False

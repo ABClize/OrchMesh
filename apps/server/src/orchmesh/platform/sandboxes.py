@@ -16,7 +16,13 @@ from ..logging import failure
 from ..storage import Artifact, SandboxBinding, Task, now_utc
 from . import boxes, workfiles
 from .artifacts import collected_outputs
-from .coordination import Claim, NoLongerActive, authorized, locked_task
+from .coordination import (
+    Claim,
+    NoLongerActive,
+    authorized,
+    locked_task,
+    require_resources,
+)
 from .operations import outstanding
 from .skills import bound_packages, safe_path, unpack
 from .tool_errors import PlatformToolError
@@ -152,12 +158,13 @@ class Sandboxes:
         skills = []
         async with self.db.sessions.begin() as session:
             task = await authorized(session, token)
+            await require_resources(session, task)
             if first:
                 revisions = await bound_packages(
                     session, task.definition.get("skills", [])
                 )
                 skills = [(rev.definition["name"], rev.files) for rev in revisions]
-            grants = task.inputs.execution_spec["grants"] if first else []
+            grants = task.inputs.execution_spec["grants"]
             fixed = {g["id"]: g for g in grants}
             sources = await collected_outputs(
                 session, task.owner_id, task.conversation_id, [task.id]
@@ -165,7 +172,6 @@ class Sandboxes:
             rows = await session.scalars(
                 select(Artifact).where(
                     Artifact.owner_id == task.owner_id,
-                    Artifact.id.not_in(installed),
                     Artifact.id.in_(fixed.keys())
                     | (
                         (Artifact.conversation_id == task.conversation_id)
@@ -173,13 +179,15 @@ class Sandboxes:
                     ),
                 )
             )
+            available = set()
             for source in rows:
                 grant = {"id": source.id, "name": source.name, "digest": source.digest}
                 if fixed.pop(source.id, grant) != grant:
                     raise ValueError("Input changed")
-                inputs.append((grant, source.path))
-                installed.add(source.id)
-            if fixed:
+                available.add(source.id)
+                if first or source.id not in installed:
+                    inputs.append((grant, source.path))
+            if fixed or not installed.issubset(available):
                 raise ValueError("Input no longer authorized")
         seed = None
         if first and (ref := binding.checkpoint_ref):
@@ -188,7 +196,7 @@ class Sandboxes:
             seed = self.data / "checkpoints" / (ref + ".zip")
         if first or inputs:
             await asyncio.to_thread(stage, root, skills, inputs, seed, self.limit)
-        return sorted(installed)
+        return sorted(available)
 
     async def open(self, token: Claim, binding: SandboxBinding):
         name = binding.creation_key

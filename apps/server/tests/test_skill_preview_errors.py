@@ -75,7 +75,7 @@ async def test_skill_preview_uses_exact_names_and_reports_incorrect_ids(
                 manager, task, "inspect_skill", {"name": "same-name"}, "ambiguous"
             )
         assert ambiguous.value.code == "AMBIGUOUS_SKILL_NAME"
-        selected = await execute_tool(
-            manager, task, "inspect_skill", {"id": drafts[0]["id"]}, "exact-draft"
-        )
-        assert selected["id"] == drafts[0]["id"]
+        with pytest.raises(PlatformToolError, match="SKILL_NOT_SELECTED"):
+            await execute_tool(
+                manager, task, "inspect_skill", {"id": drafts[0]["id"]}, "exact-draft"
+            )

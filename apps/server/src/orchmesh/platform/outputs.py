@@ -81,6 +81,12 @@ async def read_tool_result(
     """
     for part, text in _available(ctx):
         if _ref(part, text) == ref:
+            if part.tool_name.startswith("mcp__"):
+                from .coordination import authorized, require_resources
+
+                async with ctx.deps.app.db.sessions.begin() as session:
+                    task = await authorized(session, ctx.deps.turn.token)
+                    await require_resources(session, task)
             return _page(ref, text, offset, limit, query)
     if ctx.deps.turn.past_results:
         from .recall import branch

@@ -6,10 +6,11 @@ from collections.abc import Collection
 from typing import NamedTuple
 from uuid import UUID
 
+from fastapi import HTTPException
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..storage import AgentDefinition, McpServer, Task
+from ..storage import AgentDefinition, AgentMcpAccess, McpServer, Task
 
 
 def public_name(server, name):
@@ -45,6 +46,47 @@ async def owned_servers(
     return {row.id: row for row in rows}
 
 
+async def reviewed_servers(session, owner, bindings, *, lock=True):
+    """The reviewed endpoint, credentials and catalog must still be current."""
+    rows = await owned_servers(session, owner, [b["id"] for b in bindings], lock=lock)
+    if len(rows) != len(bindings) or any(
+        not b.get("catalog_revision") or connection_grant(rows[b["id"]]) != b
+        for b in bindings
+    ):
+        raise HTTPException(409, "MCP 连接或工具目录已变化，请重新核对授权。")
+    return [rows[b["id"]] for b in bindings]
+
+
+async def agent_servers(
+    session, agent, version_id, templates, owner, *, lock=True
+) -> tuple[list[McpServer], str | None]:
+    """Authors use their tested account. Nobody else inherits that account."""
+    if not templates:
+        return [], None
+    originals = await reviewed_servers(session, agent.owner_id, templates, lock=lock)
+    if owner == agent.owner_id:
+        return originals, None
+    access = await session.get(
+        AgentMcpAccess,
+        (owner, agent.id),
+        with_for_update={"read": True} if lock else None,
+        populate_existing=True,
+    )
+    if (
+        not access
+        or access.version_id != version_id
+        or agent.published_version != version_id
+        or [(g["name"], g["catalog_revision"]) for g in access.bindings]
+        != [(g["name"], g["catalog_revision"]) for g in templates]
+    ):
+        raise HTTPException(
+            403, "请通过「管理 MCP 授权」为此版本授权自己的连接。也可在智能体广场操作。"
+        )
+    return await reviewed_servers(
+        session, owner, access.bindings, lock=lock
+    ), access.grant_id
+
+
 class Connection(NamedTuple):
     grant: dict
     server: McpServer
@@ -64,23 +106,32 @@ async def connections(
         version = task.version
         if not version or version.agent_id != task.agent_id:
             return {}
-        # Loading is a runtime detail. Every other field must match the
-        # immutable version, even if a task grant matches a newer server.
-        frozen = [
-            {k: v for k, v in grant.items() if k != "tool_loading"}
-            for grant in bindings
-        ]
-        if frozen != version.definition.get("mcps", []):
-            return {}
-        author = select(AgentDefinition.owner_id).where(
-            AgentDefinition.id == task.agent_id, AgentDefinition.archived.is_(False)
+        agent = await session.get(
+            AgentDefinition,
+            task.agent_id,
+            with_for_update={"read": True} if lock else None,
+            populate_existing=True,
         )
-        owner = await session.scalar(
-            author.with_for_update(read=True) if lock else author
-        )
-        if not owner:
+        if not agent or agent.archived:
             return {}
-    servers = await owned_servers(session, owner, grants.keys(), lock=lock)
+        try:
+            rows, consent = await agent_servers(
+                session,
+                agent,
+                version.id,
+                version.definition.get("mcps", []),
+                owner,
+                lock=lock,
+            )
+        except HTTPException:
+            return {}
+        if consent != task.inputs.execution_spec.get("mcp_access_id"):
+            return {}
+        servers = {row.id: row for row in rows}
+        if servers.keys() != grants.keys():
+            return {}
+    else:
+        servers = await owned_servers(session, owner, grants.keys(), lock=lock)
     result = {}
     for server in servers.values():
         if not task.agent_id and not server.enabled:

@@ -18,8 +18,13 @@ const { send, createSender } = vi.hoisted(() => {
 vi.mock("./commands", () => ({ createDraftSender: createSender }));
 vi.mock("./ReasoningSettings", () => ({ ReasoningSettings: () => null }));
 vi.mock("@/components/assistant-ui/elements/thread.aui", () => ({
-  Thread: () => (
+  Thread: ({
+    components: { Welcome },
+  }: {
+    components: { Welcome: React.ComponentType };
+  }) => (
     <ComposerPrimitive.Root>
+      <Welcome />
       <ComposerPrimitive.Input aria-label="草稿" />
       <ComposerPrimitive.Send>发送</ComposerPrimitive.Send>
     </ComposerPrimitive.Root>
@@ -150,6 +155,8 @@ test("agent inputs retain separate drafts and send only after the user submits",
                   name: agentId,
                   description: "",
                   published_version: "version-one",
+                  mcp_count: 1,
+                  requires_mcp: agentId === "mermaid-agent",
                   blank,
                   tools: [],
                   shareable: false,
@@ -172,6 +179,9 @@ test("agent inputs retain separate drafts and send only after the user submits",
     target: { value: "绘制流程图" },
   });
   rendered.rerender(view("mermaid-agent", true));
+  expect(
+    screen.queryByRole("button", { name: "管理 MCP 授权" }),
+  ).not.toBeNull();
   expect(screen.getByLabelText("草稿")).toHaveProperty("value", "");
   expect(createSender).toHaveBeenLastCalledWith(
     undefined,
@@ -181,6 +191,7 @@ test("agent inputs retain separate drafts and send only after the user submits",
     target: { value: "空白对话专用草稿" },
   });
   rendered.rerender(view("map-agent"));
+  expect(screen.queryByRole("button", { name: "管理 MCP 授权" })).toBeNull();
   expect(screen.getByLabelText("草稿")).toHaveProperty("value", "");
   rendered.rerender(view(null));
   expect(screen.getByLabelText("草稿")).toHaveProperty("value", "普通任务草稿");

@@ -19,6 +19,12 @@ export const agentTools = [
     description: "允许读取网页内容。平台配置搜索服务后，也可搜索网页。",
   },
 ] as const;
-export const agentToolNames: Record<string, string> = Object.fromEntries(
+const agentToolNames: Record<string, string> = Object.fromEntries(
   agentTools.map((tool) => [tool.id, tool.name]),
 );
+
+export function agentToolLabels(tools: readonly string[] = [], mcpCount = 0) {
+  const labels = tools.map((tool) => agentToolNames[tool] ?? tool);
+  if (mcpCount > 0) labels.unshift(`${mcpCount} 个 MCP 连接`);
+  return labels;
+}

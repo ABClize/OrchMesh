@@ -138,10 +138,23 @@ async def test_skill_queries_keep_user_marketplace_and_task_scopes_separate(
         assert result["scope"] == "mine" and "current_task_skills" not in result
         assert not any(item["available_in_current_task"] for item in result["skills"])
         private = draft_response.json()
-        preview = await execute_tool(
-            manager, task, "inspect_skill", {"id": private["id"]}, "my-preview"
+        with pytest.raises(ValueError, match="SKILL_NOT_SELECTED"):
+            await execute_tool(
+                manager, task, "inspect_skill", {"id": private["id"]}, "my-preview"
+            )
+        selected = (await client.post("/api/conversations")).json()["id"]
+        selection = await manager.admit(
+            owner, selected, "/my-private inspect", "selected-draft"
         )
-        assert preview["kind"] == "draft" and preview["preview_only"]
+        async with app.state.db.sessions() as session:
+            explicit = await session.get(Task, selection)
+        preview = await execute_tool(
+            manager,
+            explicit,
+            "inspect_skill",
+            {"id": private["id"]},
+            "selected-preview",
+        )
         assert preview["definition"]["content"] == "Private body."
         with pytest.raises(ValueError, match="我的技能"):
             await execute_tool(
@@ -252,6 +265,18 @@ async def test_current_skill_query_keeps_the_tasks_frozen_version(app, monkeypat
         )
         assert preview["revision"] == skill["revision"]
         assert preview["definition"]["content"] == "Return SKILL_V1."
+        (
+            await client.put(
+                f"/api/skills/{skill['id']}/state",
+                json={"enabled": False, "revision": changed.json()["revision"]},
+            )
+        ).raise_for_status()
+        for name, args in [
+            ("inspect_skill", {"id": skill["id"], "scope": "current"}),
+            ("read", {"path": "/skills/frozen-query/SKILL.md"}),
+        ]:
+            with pytest.raises(ValueError, match="SKILL_REVOKED"):
+                await execute_tool(manager, task, name, args, "revoked-" + name)
 
 
 @pytest.mark.parametrize(

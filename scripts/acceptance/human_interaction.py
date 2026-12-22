@@ -254,6 +254,21 @@ def run(pg, data, model, remote):
         assert effects == ["ALLOW", "hold", "committed-error", "committed-error"]
         print("PASS warnings survive cancellation and question timeout")
 
+        # The trusted lookup runs before the human answers. A successful
+        # receipt may already be present in the saved Harness conversation.
+        cid, tid = app.start("READ_THEN_REVOKE", "before-withdrawal")
+        items = pending(app, cid, tid)
+        assert set(items) == {"question"} and effects.count("READ_THEN_REVOKE") == 1
+        calls = len(model.requests)
+        app.client.put(
+            f"mcp/{dest}/state", json={"id": dest, "enabled": False}
+        ).raise_for_status()
+        assert submit(app, tid, items["question"], EAST) == 200
+        ended = app.wait(cid, tid, "failed")
+        assert len(model.requests) == calls and effects.count("READ_THEN_REVOKE") == 1
+        assert "授权" in ended["error"] and not ended["result"], ended["error"]
+        print("PASS revoked after receipt, no further model call or result")
+
 
 if __name__ == "__main__":
     with (

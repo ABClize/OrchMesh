@@ -377,7 +377,7 @@ export function AgentEditor({
               <FieldGroup>
                 <p className="text-sm text-muted-foreground">
                   选择此智能体使用的 MCP
-                  连接。发布后，所有使用者共用这些连接，并使用连接账户的权限。
+                  连接。发布后，其他使用者需单独授权自己的连接。
                 </p>
                 <p className="text-sm text-muted-foreground">
                   仅可添加已检测出可用工具的连接。请在侧栏「MCP」中测试连接。连接配置或工具目录变化后，需重新试运行并发布。

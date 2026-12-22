@@ -199,7 +199,9 @@ test("publishing confirms one exact trial and revision without falling forward o
   fireEvent.click(await screen.findByRole("menuitem", { name: "发布新版本" }));
   const dialog = await screen.findByRole("dialog");
   expect(dialog).toHaveTextContent("候选版本 candidat");
-  expect(dialog).toHaveTextContent("作者的 MCP 连接（报表）");
+  expect(dialog).toHaveTextContent("此版本需要 MCP 连接（报表）");
+  expect(dialog).toHaveTextContent("1 个 MCP 连接");
+  expect(dialog).not.toHaveTextContent("专注对话");
   expect(dialog).toHaveTextContent("1 份资料");
   const confirm = screen.getByRole("button", { name: "确认发布" });
   expect(confirm).toBeDisabled();
@@ -321,5 +323,51 @@ test("no qualifying trial means no publication, and a single qualifying trial st
     "/agents/research-agent/publish",
     "POST",
     { trial_task_id: "run-one", expected_revision: 4 },
+  );
+});
+
+test("marketplace requires a version-specific confirmation and supports revocation", async () => {
+  const path = "/agents/research-agent/mcp-access";
+  let granted = false;
+  const { client } = page();
+  await screen.findByRole("button", { name: "开始对话" });
+  const original = vi.mocked(platformRequest).getMockImplementation()!;
+  vi.mocked(platformRequest).mockImplementation(
+    async (url, method, body, signal) => {
+      if (url === "/agents")
+        return [{ ...published, tools: [], mcp_count: 1, requires_mcp: true }];
+      if (url.startsWith(path)) {
+        if (method === "PUT") granted = true;
+        if (method === "DELETE") granted = false;
+        return {
+          version_id: "published",
+          granted,
+          confirmation: granted ? null : "proof",
+          grant_id: granted ? "grant" : null,
+          connections: [{ name: "orders", tools: ["lookup"] }],
+        };
+      }
+      return original(url, method, body, signal);
+    },
+  );
+  await act(async () => {
+    await client.invalidateQueries({ queryKey: ["agents", "market"] });
+  });
+  expect(await screen.findByText("1 个 MCP 连接")).toBeVisible();
+  expect(screen.queryByText("专注对话")).toBeNull();
+  fireEvent.click(await screen.findByRole("button", { name: "管理 MCP 授权" }));
+  expect(await screen.findByText(/lookup/)).toBeVisible();
+  expect(granted).toBe(false);
+  fireEvent.click(screen.getByRole("button", { name: "授权此版本" }));
+  expect(await screen.findByText(/已授权/)).toBeVisible();
+  expect(platformRequest).toHaveBeenCalledWith(path, "PUT", {
+    version_id: "published",
+    confirmation: "proof",
+  });
+  fireEvent.click(screen.getByRole("button", { name: "撤销授权" }));
+  expect(await screen.findByText(/未授权/)).toBeVisible();
+  expect(platformRequest).toHaveBeenCalledWith(
+    path + "?grant_id=grant",
+    "DELETE",
   );
 });

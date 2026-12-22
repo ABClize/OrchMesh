@@ -19,7 +19,11 @@ async def search(session, task, query):
             ),
         )
     documents = task.definition.get("knowledge", [])
-    if task.version_id == "assistant-v1":
+    if (
+        task.version_id == "assistant-v1"
+        and not task.parent_id
+        and not task.definition.get("skill_trial")
+    ):
         rows = (
             await session.scalars(
                 select(Knowledge).where(Knowledge.owner_id == task.owner_id)

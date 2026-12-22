@@ -1,6 +1,6 @@
 # V2 运行、升级与验收
 
-2026-12-22 · 适用于 `orchmesh-v2.19` · [执行架构](../architecture/agent-platform-v2.md) · [安装入口](../../README.md) · [环境变量](../../.env.example)
+2026-12-22 · 适用于 `orchmesh-v2.20` · [执行架构](../architecture/agent-platform-v2.md) · [安装入口](../../README.md) · [环境变量](../../.env.example)
 
 **范围**　单台 Linux 主机，一个 FastAPI 服务进程，PostgreSQL 保存业务、DBOS 与 Harness 数据，本机目录保存密钥、文件和虚拟机状态。代码推送不会迁移已有服务。启动 `make dev` 或 `make run` 会先运行 `alembic upgrade head`。
 
@@ -87,7 +87,7 @@ docker compose exec -T db pg_restore -U orchmesh --single-transaction \
 
 **区分 DBOS 库升级与工作流协议升级。** DBOS 3.3.0 → 3.9.0 的实验沿用相同工作流代码和应用版本，验证已保存步骤和等待可接管。V1 → V2 更换了 Agent 和业务工作流，必须离线排空。
 
-本次执行版本为 [`orchmesh-v2.19`](../../apps/server/src/orchmesh/platform/dispatch.py)，继续使用 `orchmesh-tasks-v2` 队列。先用旧服务把上面三项 V2 检查排空，再停旧服务、备份、同步切换前后端。启动入口会执行 `alembic upgrade head`。不要改写存量工作流的版本号来强制重放。
+本次执行版本为 [`orchmesh-v2.20`](../../apps/server/src/orchmesh/platform/dispatch.py)，继续使用 `orchmesh-tasks-v2` 队列。先用旧服务把上面三项 V2 检查排空，再停旧服务、备份、同步切换前后端。启动入口会执行 `alembic upgrade head`。不要改写存量工作流的版本号来强制重放。
 
 - [v2.14 委派迁移](../../apps/server/migrations/platform_versions/t20261222_task_discovery.py)移除子任务工作键索引，保留根请求唯一性。原有发布版本默认关闭共享，需要作者显式开启并发布。
 - [v2.15 人工介入迁移](../../apps/server/migrations/platform_versions/u20261222_human_actions.py)增加单次审批，将旧的已知悉标记迁到独立时间字段，保留真实回执。回退需恢复切换前备份。旧客户端的问答格式已移除，打开中的页面需刷新。
@@ -95,7 +95,22 @@ docker compose exec -T db pg_restore -U orchmesh --single-transaction \
 - [v2.17 发布迁移](../../apps/server/migrations/platform_versions/w20261222_publication.py)将名称和描述统一到草稿，保留旧版本及历史任务。旧试跑只能查看，重新开窗验证。线上对话以最后一次主任务为基准，没有版本证据的旧窗口先提示确认。客户端与 API 应同时切换，旧发布参数、`creator` 和 `draft:` 路径已停用。
 - [v2.18 创建流程迁移](../../apps/server/migrations/platform_versions/x20261222_trial_card.py)只增加可空的 `conversation.trial_card_id`，不追溯关联旧卡。新稿的 `tools` 默认空列表，已有显式配置和发布版本保持原样。v2.19 启动时加载内置 `agent-creator` v11，保留历史绑定，无新增数据库迁移。创建能力引导仅在默认助手有可信创建权限时加入，不覆盖管理员自定义提示词。
 
-**已有 MCP 绑定的旧发布会下架。** 旧版本没有固定获准的连接与工具目录，迁移保留草稿、历史和配置，不替作者确认当前服务。作者需测试连接，核对账号与可调用工具，重新试运行并发布。全量与按需两种模式均须检测成功且目录非空才可绑定。若凭据、地址或工具定义改变，先重新检测，再试跑和发布。默认助手仍支持未检测的个人全量连接。管理员已保存的提示词继续生效，请检查自定义的改稿和发布说明。
+**从未固定 MCP 修订的早期版本升级时，涉及的旧发布会下架。** 旧版本没有固定获准的连接与工具目录，迁移保留草稿、历史和配置，不替作者确认当前服务。作者需测试连接，核对账号与可调用工具，重新试运行并发布。全量与按需两种模式均须检测成功且目录非空才可绑定。若凭据、地址或工具定义改变，先重新检测，再试跑和发布。默认助手仍支持未检测的个人全量连接。管理员已保存的提示词继续生效，请检查自定义的改稿和发布说明。
+
+## v2.20 个人连接与委派边界
+
+[数据库迁移](../../apps/server/migrations/platform_versions/y20261222_mcp_access.py)创建个人授权表。已有发布版本不自动给其他用户授权。启动时更新内置创建指引至 v12。先排空旧工作流，再按上面的切换流程升级。不要在同一队列混跑仍会借用作者账号的旧服务。
+
+- 使用者在智能体广场或对话中点击「管理 MCP 授权」。若没有匹配项，先在 MCP 页面核对连接、传输与加载方式，使用自己的凭据测试工具。若作者的试跑连接失效，需由作者重新检测、试跑和发布。
+- `GET /api/agents/{agent_id}/mcp-access` 返回工具摘要和确认值。用户确认后用 `PUT` 提交 `version_id` 和 `confirmation`。用 `DELETE` 加查询参数 `grant_id` 撤销。未经授权的任务返回 403。连接或确认过期时重新预览。
+- [双账号测试](../../apps/server/tests/test_mcp_runtime.py)通过本地 MCP 端点核对实际请求头。[服务验收](../../scripts/acceptance/mcp_recovery.py)用临时 PostgreSQL、DBOS 和脚本模型验证未授权拒绝、确认、单次调用和撤销，另覆盖 worker 故障恢复。[共享任务测试](../../apps/server/tests/test_shared_tasks.py)验证撤销后拒绝已借用文件的再次挂载和向下转交。
+
+### 个人授权实测（2026-12-22）
+
+- **代码与服务**　`make check` 和前端生产构建通过。后端全量 621 项通过，另增加两项异常回放用例，包含新用例的定向复测 74 项通过。前端 497 项通过。数据库升级、协作、上下文、MCP 恢复和回执查证脚本通过，本机 BoxLite 验收通过 17 个场景。
+- [真实模型验收](../../scripts/acceptance/live_access.py)用 `make test-live-access` 单独运行。需要 Chat Completions 模型配置，会产生模型用量。使用临时数据库、两个测试账号和本机 MCP 服务。最后一轮 `deepseek-flash` 共 11 次请求，输入 27,285 tokens，其中 24,192 命中缓存，输出 667。作者试跑和使用者委派各查一次订单，服务按请求凭据确认实际账号。父请求中可见的偏好、私人文件名和主助手专用工具均未进入子请求，父任务收到了使用者的凭证。未授权和撤权后都返回 403，模型和工具调用均为零，重放旧确认返回 409。
+- **浏览器验收**使用构建后的前端、脚本模型和本机 MCP。首次被拒保留草稿，在原对话授权后错误提示消失，草稿等用户手动提交。审批期间撤权后再批准，任务提示授权失效。重新授权、提交新任务并单次批准后取得回执。两次任务合计只派发一次。
+- [人工介入验收](../../scripts/acceptance/human_interaction.py)覆盖已收到回执、仍在等答复时停用连接。恢复时没有向模型发送回执，也没有重复派发或交付结果。[运行时测试](../../apps/server/tests/test_runtime_policies.py)验证 DBOS 重放时保留错误类型和公开提示。
 
 ## v2.19 创建引导与失败后继续
 

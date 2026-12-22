@@ -14,10 +14,6 @@ from ..storage import (
     Conversation,
     Operation,
     SandboxBinding,
-    Skill,
-    SkillInstallation,
-    SkillPublication,
-    SkillRevision,
     Task,
     TaskInput,
 )
@@ -25,6 +21,7 @@ from . import delivery, history
 from .artifacts import collected_outputs
 from .mcp_grants import bound_connection, connections
 from .operations import UNKNOWN_RECEIPT, identity
+from .skills import available_skills
 
 MAX_ENTRIES = 2_000
 MAX_RECORD_CHARS = 4 * 1024 * 1024
@@ -101,43 +98,6 @@ async def heads(
     return (), False
 
 
-async def _skills(session: AsyncSession, task: Task) -> set:
-    """Check bound packages in bulk, never fetch source files or private drafts."""
-    bindings = {
-        (b["id"], b["revision"])
-        for b in task.definition.get("skills", [])
-        if b.get("kind") != "draft"
-    }
-    if not bindings:
-        return set()
-    pinned = (task.version.definition if task.version else {}).get("skills", [])
-    installed = select(SkillInstallation.skill_id).where(
-        SkillInstallation.owner_id == task.owner_id
-    )
-    published = (
-        select(SkillPublication)
-        .where(
-            SkillPublication.skill_id == Skill.id,
-            SkillPublication.revision == SkillRevision.id,
-        )
-        .exists()
-    )
-    available = await session.execute(
-        select(Skill.id, SkillRevision.id)
-        .join(SkillRevision, Skill.name == SkillRevision.definition["name"].as_string())
-        .where(
-            Skill.enabled.is_(True),
-            Skill.id.in_([sid for sid, _ in bindings]),
-            SkillRevision.id.in_([rev for _, rev in bindings]),
-            (Skill.revision == SkillRevision.id) | published,
-            Skill.builtin.is_(True)
-            | Skill.id.in_(installed)
-            | Skill.id.in_([b["id"] for b in pinned]),
-        )
-    )
-    return bindings.intersection(available)
-
-
 async def _commands(session, task, roots):
     """A command could have read *any* staged input, including late deliveries."""
     if "execution" not in task.definition.get("tools", []):
@@ -149,7 +109,7 @@ async def _commands(session, task, roots):
     }
     if not candidates:
         return set()
-    skills = await _skills(session, task)
+    skills = await available_skills(session, task, historical=True)
     fixed = {g["id"]: g for g in task.inputs.execution_spec["grants"]}
     live = {}
     if fixed:
@@ -327,6 +287,7 @@ async def load(
             TaskInput.request_body["prompt"].as_string().label("prompt"),
             Task.resolution["summary"].as_string().label("answer"),
             spec["mcps"].label("mcps"),
+            spec["mcp_access_id"].as_string().label("mcp_access_id"),
             spec["grants"].label("grants"),
             spec["definition"]["tools"].label("tools"),
             spec["definition"]["skills"].label("skills"),
@@ -365,7 +326,10 @@ async def load(
     for key in keys:
         if row := by_head.get(key):
             exchanges[row.id] = Exchange(row.prompt, row.answer)
-            if row.agent == task.agent_id:
+            if (
+                row.agent == task.agent_id
+                and row.mcp_access_id == task.inputs.execution_spec.get("mcp_access_id")
+            ):
                 sources[row.id] = _Source(
                     row.conversation_id,
                     (row.version_tools if row.tools is None else row.tools) or [],

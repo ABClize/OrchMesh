@@ -249,7 +249,7 @@ async def list_mcp_servers(
 ):
     """List owned MCP binding IDs and up to five probed tools per connection.
 
-    Narrow by query. Publishing shares selected connections. orchmesh_enabled
+    Narrow by query. Other users must authorize their own accounts. orchmesh_enabled
     controls only the main assistant.
     """
     # Keep an authoring lookup from putting an entire deferred catalog back
@@ -345,7 +345,7 @@ async def save_agent_draft(
     To edit, read list_agent_drafts(id), pass its id and revision as
     expected_revision and supply only changed fields. Omit both on create.
     Omitted fields retain their values. Use [] to clear bindings. Bind MCP
-    connections by id from list_mcp_servers. Publishing shares these connections.
+    connections by id from list_mcp_servers. Others authorize their own accounts.
     """
     args = _supplied(
         id=id,

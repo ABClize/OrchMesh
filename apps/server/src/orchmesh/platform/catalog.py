@@ -1,5 +1,6 @@
 """Agent drafts, immutable publication and owner-scoped durable user context."""
 
+import uuid
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -10,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ..storage import (
     AgentComment,
     AgentDefinition,
+    AgentMcpAccess,
     AgentVersion,
     Knowledge,
     Memory,
@@ -19,14 +21,16 @@ from ..storage import (
 from . import preferences
 from .admission import TrialRequest, TrialStarted, admit_trial
 from .delivery import available_deliveries
-from .mcp import agent_mcp_choices
+from .mcp import McpConsent, agent_mcp_choices, personal_access
 from .publication import (
     AgentDraftInput,
     EditDraft,
     Publication,
     RevisionCheck,
+    active_agent,
     check_revision,
     freeze_definition,
+    live_version,
     publish_candidate,
     save_draft,
     trial_previews,
@@ -229,6 +233,8 @@ def router(auth, manager):
                 select(
                     AgentDefinition.id,
                     AgentVersion.id.label("published_version"),
+                    AgentDefinition.owner_id,
+                    AgentVersion.definition["mcps"].label("mcps"),
                     AgentVersion.definition["name"].as_string().label("name"),
                     AgentVersion.definition["description"]
                     .as_string()
@@ -245,7 +251,54 @@ def router(auth, manager):
                 )
                 .where(AgentDefinition.archived.is_(False))
             )
-            return [dict(row) for row in rows.mappings()]
+            result = []
+            for row in rows.mappings():
+                item = dict(row)
+                owner, mcps = item.pop("owner_id"), item.pop("mcps")
+                if mcps:
+                    item["mcp_count"] = len(mcps)
+                    item["requires_mcp"] = user.id != owner
+                result.append(item)
+            return result
+
+    @api.get("/agents/{agent_id}/mcp-access")
+    async def preview_access(
+        agent_id: str, user: Annotated[User, Depends(auth.current_user)]
+    ) -> dict:
+        async with db.sessions.begin() as session:
+            agent = await active_agent(session, agent_id)
+            version = await live_version(session, agent, agent.published_version)
+            return await personal_access(
+                session, manager.settings, agent, version, user.id
+            )
+
+    @api.put("/agents/{agent_id}/mcp-access")
+    async def grant_access(
+        agent_id: str,
+        body: McpConsent,
+        user: Annotated[User, Depends(auth.current_user)],
+    ) -> dict:
+        async with db.sessions.begin() as session:
+            agent = await active_agent(session, agent_id, write=True)
+            version = await live_version(session, agent, body.version_id)
+            return await personal_access(
+                session, manager.settings, agent, version, user.id, body
+            )
+
+    @api.delete("/agents/{agent_id}/mcp-access")
+    async def revoke_access(
+        agent_id: str, grant_id: str, user: Annotated[User, Depends(auth.current_user)]
+    ) -> dict:
+        async with db.sessions.begin() as session:
+            access = await session.get(
+                AgentMcpAccess, (user.id, agent_id), with_for_update=True
+            )
+            if not access or access.grant_id != grant_id:
+                raise HTTPException(409, "授权已变化，请刷新。")
+            # Invalidate even a pending confirmation for a different version.
+            access.grant_id = str(uuid.uuid4())
+            access.bindings = []
+            return {"granted": False}
 
     @api.get("/agents/{agent_id}")
     async def detail(

@@ -10,6 +10,8 @@ type AgentSummary = {
 };
 
 export type PublishedAgent = AgentSummary & {
+  mcp_count?: number;
+  requires_mcp?: boolean;
   published_version: string;
   tools: string[];
   shareable: boolean;

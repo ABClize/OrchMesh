@@ -96,6 +96,7 @@ test("both library entry points open the selected agent input without creating a
     published_version: "version-one",
     shareable: false,
     tools: [],
+    mcp_count: 1,
   };
   vi.spyOn(api, "GET").mockResolvedValue({
     data: [],
@@ -126,6 +127,8 @@ test("both library entry points open the selected agent input without creating a
   });
   render(<App />);
   fireEvent.click(await screen.findByRole("button", { name: "智能体库" }));
+  expect(await screen.findByText("1 个 MCP 连接")).toBeVisible();
+  expect(screen.queryByRole("button", { name: "管理 MCP 授权" })).toBeNull();
   fireEvent.click(await screen.findByRole("button", { name: "开始对话" }));
   await waitFor(() =>
     expect(
@@ -193,6 +196,8 @@ test.each([
             name: "报告助手",
             tools: ["web"],
             published_version: "new-v2",
+            mcp_count: 1,
+            requires_mcp: true,
           },
         ];
       if (method === "POST") agent_version = "new-v2";
@@ -206,7 +211,8 @@ test.each([
       screen.getByText(previous ? /old-v1 → new-v2/ : /未确认 → new-v2/),
     ).toBeVisible();
     expect(screen.getByText(/不读写个人记忆/)).toBeVisible();
-    expect(screen.getByText(/访问网页/)).toBeVisible();
+    expect(screen.getByText(/1 个 MCP 连接、访问网页/)).toBeVisible();
+    expect(screen.getByRole("button", { name: "管理 MCP 授权" })).toBeVisible();
     expect(platformRequest).not.toHaveBeenCalledWith(
       expect.stringContaining("/upgrade"),
       "POST",
@@ -231,6 +237,9 @@ test.each([
       ).toBe(false);
     } else {
       expect(await screen.findByText("已有会话")).toBeVisible();
+      expect(
+        screen.getByRole("button", { name: "管理 MCP 授权" }),
+      ).toBeVisible();
       expect(platformRequest).toHaveBeenCalledWith(
         `/conversations/${chat.id}/upgrade`,
         "POST",

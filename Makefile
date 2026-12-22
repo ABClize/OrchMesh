@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := help
-.PHONY: help setup dev run check test test-db-upgrade test-sandbox test-restore test-sandbox-network test-platform-recovery benchmark-history benchmark-mcp test-live-collaboration
+.PHONY: help setup dev run check test test-db-upgrade test-sandbox test-restore test-sandbox-network test-platform-recovery benchmark-history benchmark-mcp test-live-collaboration test-live-access
 
 help:
 	@printf '%s\n' \
@@ -12,6 +12,7 @@ help:
 	  'make test-restore  还原临时数据库和文件，在新虚拟机里继续同一对话' \
 	  'make test-sandbox  在本机 Linux/KVM 中验证沙盒、工作区和退出证明' \
 	  'make test-platform-recovery  临时 PostgreSQL、DBOS 与跨版本故障接管（需 Docker）' \
+	  'make test-live-access  真实模型验证双账号 MCP 授权与父子任务隔离（产生模型用量）' \
 	  'make test-live-collaboration  真实模型委派与重启、KVM 文件交付（产生模型用量）' \
 	  'make benchmark-history  用临时 PostgreSQL 和本地模拟模型测量 52 轮对话的恢复数据量' \
 	  'make benchmark-mcp  使用真实模型对照 MCP 加载方式（产生模型用量）' \
@@ -94,3 +95,6 @@ benchmark-mcp:
 
 test-live-collaboration:
 	$(ACCEPT)/live_collaboration.py --live
+
+test-live-access:
+	$(ACCEPT)/live_access.py --live

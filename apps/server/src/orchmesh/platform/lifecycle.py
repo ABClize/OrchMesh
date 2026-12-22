@@ -19,6 +19,7 @@ from .coordination import (
     claim,
     collect_result,
     locked_task,
+    require_resources,
     same_tree,
 )
 from .delivery import Selection, check_success, publish_selection
@@ -125,6 +126,7 @@ async def _settle(
     ):
         raise ValueError("The sandbox has not been released")
     if outcome == "succeeded":
+        await require_resources(session, task)
         check_success(task, result)
     at = await clock(session)
     if task.pause_id:
@@ -217,6 +219,8 @@ async def publish_turn(
     pending = conversation.deferred_tool_requests
     if (pending is None) == (summary is None):
         raise ValueError("Expected either a final answer or a deferred batch")
+    if pending is not None:
+        await require_resources(session, task)
     cursor = await history.save(session, task, conversation)
     if pending is not None:
         return await pause(

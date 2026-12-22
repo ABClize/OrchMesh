@@ -9,7 +9,7 @@ from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..storage import Operation, Task, TaskInput
-from .mcp_grants import public_name
+from .mcp_grants import bound_connection, connections, public_name
 from .tool_errors import PlatformToolError
 from .workfiles import workspace_path
 
@@ -19,6 +19,7 @@ UNKNOWN_RECEIPT = "orchmesh.unknown.v1"
 class OperationConflict(PlatformToolError):
     def __init__(self):
         super().__init__("OPERATION_CONFLICT", "Operation identity conflict")
+        self.args = ()  # Replay calls this no-argument constructor.
 
 
 def pending_result() -> dict:
@@ -126,6 +127,32 @@ def _incomplete_result():
         .as_string()
         .in_(("MCP_RESULT_SIZE", "MCP_RESULT_ENCODING", "MCP_RESULT_REVOKED"))
     )
+
+
+async def require_mcp_access(session: AsyncSession, task: Task) -> None:
+    """A resumed turn can contain earlier results even without a new tool call."""
+    grants = task.inputs.execution_spec.get("mcps", [])
+    if not grants:
+        return
+    live = await connections(session, task, lock=True)
+    if len(live) == len(grants):
+        return
+    if not task.agent_id:
+        # Default-assistant connections are optional until they contribute data.
+        tools = await session.scalars(
+            select(Operation.tool)
+            .distinct()
+            .where(
+                Operation.task_id == task.id,
+                Operation.tool.startswith("mcp__", autoescape=True),
+                Operation.receipt.is_not(None),
+                Operation.acknowledged_at.is_(None),
+                _incomplete_result().is_not(True),
+            )
+        )
+        if all(bound_connection(name, grants, live) for name in tools):
+            return
+    raise PlatformToolError("MCP_REVOKED", "此任务使用的 MCP 授权已失效，请重新提交。")
 
 
 def unconfirmed_tasks(actor: Task):

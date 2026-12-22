@@ -40,8 +40,7 @@ def resolve(ctx: ModelResolutionContext[RunDeps], model_id: str):
     if profile.snapshot(route["reasoning"]) != route:
         raise ValueError("The model endpoint changed during a turn")
     model = resolve_provider(app.http, profile, route["reasoning"])
-    flags = ctx.deps.turn.builtin
-    return ContextModel(model, ctx.deps) if flags.memory or flags.recall else model
+    return ContextModel(model, ctx.deps)
 
 
 class InspectRequest(AbstractCapability[RunDeps]):

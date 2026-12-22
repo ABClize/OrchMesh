@@ -2,7 +2,8 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { platformRequest } from "@/lib/platform";
-import { agentToolNames } from "./agentTools";
+import { agentToolLabels } from "./agentTools";
+import { McpAccess } from "./McpAccess";
 import type { PublishedAgent } from "./catalog";
 
 export function AgentUpgrade({
@@ -55,6 +56,7 @@ export function AgentUpgrade({
         </Button>
       </Alert>
     );
+  const labels = agentToolLabels(published.tools, published.mcp_count);
   return (
     <Alert className="mx-auto mt-3 max-w-3xl gap-2">
       <AlertTitle>
@@ -62,17 +64,14 @@ export function AgentUpgrade({
         {published.published_version.slice(0, 8)}
       </AlertTitle>
       <AlertDescription>
-        {published.tools.length
-          ? "新版能力包括" +
-            published.tools.map((t) => agentToolNames[t] ?? t).join("、") +
-            "。"
-          : null}
+        {labels.length ? "新版能力包括" + labels.join("、") + "。" : null}
         继续此对话会让新版使用已有的对话历史和文件。空白对话不继承这些内容，也不读写个人记忆。
       </AlertDescription>
       {upgrade.error && (
         <p className="text-destructive">{upgrade.error.message}</p>
       )}
       <div className="flex flex-wrap gap-2">
+        {published.requires_mcp && <McpAccess agent={published} />}
         <Button
           size="sm"
           variant="outline"

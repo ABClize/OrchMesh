@@ -226,6 +226,17 @@ class McpServer(Base):
     last_probe: Mapped[dict | None] = mapped_column(JSON)
 
 
+class AgentMcpAccess(Base):
+    """Consent belongs to the caller. Re-granting never revives old task inputs."""
+
+    __tablename__ = "agent_mcp_access"
+    owner_id: Mapped[uuid.UUID] = mapped_column(primary_key=True)
+    agent_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    version_id: Mapped[str] = mapped_column(String(64))
+    grant_id: Mapped[str] = mapped_column(String(64))
+    bindings: Mapped[list[dict]] = mapped_column(JSON)
+
+
 class AgentComment(Base):
     __tablename__ = "agent_comment"
     id: Mapped[str] = mapped_column(

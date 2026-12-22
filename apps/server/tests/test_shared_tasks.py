@@ -1,31 +1,39 @@
 """Discovery is scoped to one tree. A title never conveys access or identity."""
 
 from contextlib import aclosing
+from types import SimpleNamespace
 
 import pytest
 from conftest import authenticated
 from fastapi import HTTPException
 from pydantic_ai import CallDeferred
+from pydantic_ai.messages import ModelRequest, ToolReturnPart
+from pydantic_ai.models import ModelRequestParameters
+from pydantic_ai.models.test import TestModel as StubModel
 from sqlalchemy import select
-from test_agent_mcp import connection, probe, publish_trial
+from test_agent_mcp import authorize_mcp, connection, probe, publish_trial
 from test_model_settings import admin
 from test_skill_installations import public_skill
 from test_task_coordination import published, series, start
-from toolkit import invoke
+from toolkit import all_tools, invoke
 
 from orchmesh.platform.admission import delegable_files
 from orchmesh.platform.artifacts import collected_outputs, publish_item, store
+from orchmesh.platform.context_model import ContextModel
 from orchmesh.platform.coordination import (
     NoLongerActive,
     claim,
     delegate,
+    require_resources,
     reuse,
     task_result,
     task_statuses,
 )
+from orchmesh.platform.dependencies import RunDeps
 from orchmesh.platform.lifecycle import advance, confirm_stop, finish, stop_tree
 from orchmesh.platform.operations import begin_effect
 from orchmesh.platform.pauses import Action, pause
+from orchmesh.platform.tool_errors import PlatformToolError
 from orchmesh.storage import AgentDefinition, AgentVersion, Delegation, Task
 
 
@@ -179,9 +187,26 @@ async def test_withdrawal_closes_borrowed_reads_and_file_grants(app, withdraw):
             await task_result(service, resume.token, child.task_id)
         assert "share_as" not in str(await task_statuses(service, resume.token))
         assert (await task_result(service, root, child.task_id))["result"] == "敏感结果"
+        # A recovered turn may already contain the earlier page. Blocking a
+        # second call to get_task_result alone would still send that copy.
+        model = ContextModel(StubModel(), RunDeps(service, all_tools(resume.token)))
+        messages = [ModelRequest(parts=[ToolReturnPart("get_task_result", page)])]
+        if withdraw == "after_collection":
+            with pytest.raises(PlatformToolError, match="SHARE_REVOKED"):
+                await model.request(messages, None, ModelRequestParameters())
+            async with begin() as session:
+                with pytest.raises(PlatformToolError, match="SHARE_REVOKED"):
+                    await finish(
+                        session, service, resume.token, "succeeded", {"summary": "late"}
+                    )
+        else:
+            # The rejected collection never gave this task the report.
+            await model.request(messages, None, ModelRequestParameters())
+        async with begin() as session:
+            await require_resources(session, await session.get(Task, root.task_id))
 
 
-@pytest.mark.parametrize("change", ["skill", "connection", "catalog"])
+@pytest.mark.parametrize("change", ["skill", "connection", "catalog", "consent"])
 async def test_revocation_closes_borrowed_grants_but_keeps_owner_artifacts(app, change):
     author, uid = await admin(app)
     async with (
@@ -209,6 +234,8 @@ async def test_revocation_closes_borrowed_grants_but_keeps_owner_artifacts(app, 
             .json()["id"]
         )
         await publish_trial(author, service, uid, agent)
+        await connection(user, "orders", "caller-secret")
+        grant_id, _ = await authorize_mcp(user, agent)
         options = {"delivery": "report", "share_as": "报价明细"}
         tid = (await delegate(service, root, "new", agent, "查订单", **options))[
             "task_id"
@@ -230,7 +257,32 @@ async def test_revocation_closes_borrowed_grants_but_keeps_owner_artifacts(app, 
                 return await delegable_files(session, actor, {item["id"]})
 
         assert item["id"] in await shared_files()
-        if change == "skill":
+        mounted = SimpleNamespace(
+            instance_id="running", evidence={"inputs": [item["id"]]}
+        )
+        assert item["id"] in await service.sandboxes.prepare(peer, mounted, directory)
+        helper = await published(service, root.owner, name="文档助手", execution=True)
+        use = await delegate(
+            service,
+            peer,
+            "use",
+            helper,
+            "分析已领取报告",
+            delivery="report",
+            input_ids=[item["id"]],
+        )
+        async with service.db.sessions.begin() as session:
+            worker = await claim(session, use["task_id"])
+        assert item["id"] in await service.sandboxes.prepare(worker, mounted, directory)
+
+        if change == "consent":
+            (
+                await user.delete(
+                    f"/api/agents/{agent}/mcp-access", params={"grant_id": grant_id}
+                )
+            ).raise_for_status()
+            await authorize_mcp(user, agent)
+        elif change == "skill":
             response = await author.put(
                 f"/api/skills/{skill['id']}/state",
                 json={"enabled": False, "revision": skill["revision"]},
@@ -250,12 +302,22 @@ async def test_revocation_closes_borrowed_grants_but_keeps_owner_artifacts(app, 
         with pytest.raises(HTTPException) as denied:
             await reuse(service, observer, "late", tid)
         assert denied.value.status_code == 404
-        with pytest.raises(HTTPException):
-            await delegate(service, observer, "auto", agent, "查订单", **options)
+        if change == "consent":
+            fresh = await delegate(
+                service, observer, "auto", agent, "查订单", **options
+            )
+            assert fresh["task_id"] != tid
+        else:
+            with pytest.raises(HTTPException):
+                await delegate(service, observer, "auto", agent, "查订单", **options)
         with pytest.raises(HTTPException) as closed:
             await task_result(service, peer, tid)
         assert closed.value.status_code == 404
         assert not await shared_files()
+        with pytest.raises(ValueError, match="INPUT_REVOKED"):
+            await service.sandboxes.prepare(worker, mounted, directory)
+        with pytest.raises(PlatformToolError, match="SHARE_REVOKED"):
+            await service.sandboxes.prepare(peer, mounted, directory)
         assert (await task_result(service, root, tid))["result"] == "授权报告"
         result = await user.get("/api/workspace/file", params={"path": item["path"]})
         assert result.raise_for_status().content == b"proof"

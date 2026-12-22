@@ -6,6 +6,7 @@ from sqlalchemy import Integer, literal, or_, select
 
 from ..storage import Skill, SkillDraft, SkillInstallation, SkillRevision, Task
 from .catalog import SUMMARY_LENGTH, page_info, search_catalog
+from .skills import require_skills
 from .tool_errors import PlatformToolError
 
 Scope = Literal["mine", "current", "catalog"]
@@ -155,6 +156,28 @@ async def preview(
             "AMBIGUOUS_SKILL_NAME", "所选范围存在同名技能，请用具体 id 选择。"
         )
     item = matches[0]
+    if scope == "current":
+        await require_skills(session, task)
+    elif item.get("kind") == "draft":
+        draft = await session.get(
+            SkillDraft,
+            item["id"],
+            with_for_update={"read": True},
+            populate_existing=True,
+        )
+        if (
+            not draft
+            or draft.deleted_at
+            or draft.owner_id != task.owner_id
+            or draft.revision != item["revision"]
+            or (
+                draft.source_task_id != task.id
+                and not _summary(task, item)["available_in_current_task"]
+            )
+        ):
+            raise PlatformToolError(
+                "SKILL_NOT_SELECTED", "请用户用 /技能名 选择私有草稿后再查阅。"
+            )
     revision = await session.get(SkillRevision, item["revision"])
     if not revision:
         raise PlatformToolError(

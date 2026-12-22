@@ -507,6 +507,25 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/agents/{agent_id}/mcp-access": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** Preview Access */
+    get: operations["preview_access_api_agents__agent_id__mcp_access_get"];
+    /** Grant Access */
+    put: operations["grant_access_api_agents__agent_id__mcp_access_put"];
+    post?: never;
+    /** Revoke Access */
+    delete: operations["revoke_access_api_agents__agent_id__mcp_access_delete"];
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/agents/{agent_id}": {
     parameters: {
       query?: never;
@@ -1631,6 +1650,13 @@ export interface components {
        * @enum {string}
        */
       status: "executing" | "completed" | "failed" | "stopped" | "unknown";
+    };
+    /** McpConsent */
+    McpConsent: {
+      /** Version Id */
+      version_id: string;
+      /** Confirmation */
+      confirmation: string;
     };
     /** McpState */
     McpState: {
@@ -3539,6 +3565,111 @@ export interface operations {
     responses: {
       /** @description Successful Response */
       201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": {
+            [key: string]: unknown;
+          };
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["HTTPValidationError"];
+        };
+      };
+    };
+  };
+  preview_access_api_agents__agent_id__mcp_access_get: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        agent_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": {
+            [key: string]: unknown;
+          };
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["HTTPValidationError"];
+        };
+      };
+    };
+  };
+  grant_access_api_agents__agent_id__mcp_access_put: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        agent_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["McpConsent"];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": {
+            [key: string]: unknown;
+          };
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["HTTPValidationError"];
+        };
+      };
+    };
+  };
+  revoke_access_api_agents__agent_id__mcp_access_delete: {
+    parameters: {
+      query: {
+        grant_id: string;
+      };
+      header?: never;
+      path: {
+        agent_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
         headers: {
           [name: string]: unknown;
         };

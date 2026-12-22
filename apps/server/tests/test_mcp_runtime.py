@@ -15,7 +15,7 @@ from pydantic_ai.mcp import MCPToolset
 from scenarios import admit, configure, start
 from sqlalchemy import select
 from starlette.responses import PlainTextResponse
-from test_agent_mcp import publish_trial
+from test_agent_mcp import authorize_mcp, publish_trial
 from test_platform import DEFINITION
 from toolkit import all_tools, invoke
 
@@ -35,7 +35,7 @@ from orchmesh.storage import McpServer, Operation, Task
 
 
 @asynccontextmanager
-async def endpoint(transport):
+async def endpoint(transport, *, tokens=None):
     mcp = MCPServer("test", log_level="ERROR")
     effects = []
     seen = []
@@ -60,8 +60,13 @@ async def endpoint(transport):
         if scope["type"] == "http":
             seen.append(scope["method"])
             headers = dict(scope["headers"])
+            token = headers.get(b"authorization")
+            valid = {b"Bearer local-mcp-acceptance-token"}
+            if tokens is not None:
+                tokens.append(token)
+                valid.add(b"Bearer personal-token")
             if (
-                headers.get(b"authorization") != b"Bearer local-mcp-acceptance-token"
+                token not in valid
                 or headers.get(b"x-acceptance-key") != b"header-proof"
             ):
                 await PlainTextResponse("denied", 403)(scope, receive, send)
@@ -95,7 +100,8 @@ async def endpoint(transport):
         ("sse", "on-demand"),
     ],
 )
-async def test_published_agent_uses_only_shared_author_mcp(app, transport, loading):
+async def test_published_agent_uses_only_personal_mcp(app, transport, loading):
+    tokens = []
     manager = configure(app)
     author, caller = (
         await authenticated(app),
@@ -104,7 +110,7 @@ async def test_published_agent_uses_only_shared_author_mcp(app, transport, loadi
     async with (
         aclosing(author),
         aclosing(caller),
-        endpoint(transport) as (url, effects, methods),
+        endpoint(transport, tokens=tokens) as (url, effects, methods),
     ):
         app.state.manager.settings.mcp_trusted_origins = [url.rsplit("/", 1)[0]]
         manager.settings.mcp_trusted_tools = {url: ["get_marker"]}
@@ -135,9 +141,33 @@ async def test_published_agent_uses_only_shared_author_mcp(app, transport, loadi
         assert set(probe) == {"ok", "tools"}
         assert set(probe["tools"][0]) == {"name", "description"}
         assert (await author.get("/api/mcp")).json()[0]["probe"] == probe
+        assert tokens and set(tokens) == {b"Bearer local-mcp-acceptance-token"}
+        tokens.clear()
+        personal = (
+            (
+                await caller.post(
+                    "/api/mcp",
+                    json={
+                        "name": "shared",
+                        "tool_loading": loading,
+                        "url": url,
+                        "transport": transport,
+                        "token": "personal-token",
+                        "headers": {"X-Acceptance-Key": "header-proof"},
+                    },
+                )
+            )
+            .raise_for_status()
+            .json()
+        )
+        assert (
+            await caller.post(
+                f"/api/mcp/{personal['id']}/probe", json={"id": personal["id"]}
+            )
+        ).json() == probe
         after_probe = methods.copy()
+        tokens.clear()
         await connection_for_unselected(author, "unselected")
-        await connection_for_unselected(caller, "shared")
         agent = (
             await author.post(
                 "/api/agents", json={**DEFINITION, "mcps": [{"id": shared["id"]}]}
@@ -149,6 +179,7 @@ async def test_published_agent_uses_only_shared_author_mcp(app, transport, loadi
             == probe["tools"]
         )
         await publish_trial(author, manager, author_id, agent)
+        await authorize_mcp(caller, agent)
         cid = (
             await caller.post("/api/conversations", json={"agent_id": agent})
         ).json()["id"]
@@ -185,7 +216,7 @@ async def test_published_agent_uses_only_shared_author_mcp(app, transport, loadi
         assert methods == after_probe
         assert "acceptance-token" not in str(spec)
         # Saving an unchanged editor must not rotate the grant to this active task.
-        saved = await author.put(f"/api/mcp/{shared['id']}", json={"url": url})
+        saved = await caller.put(f"/api/mcp/{personal['id']}", json={"url": url})
         assert saved.status_code == 200 and saved.json()["probe"]["ok"]
         token = await start(manager, tid)
         turn = replace(all_tools(token), external=(spec,))
@@ -205,6 +236,7 @@ async def test_published_agent_uses_only_shared_author_mcp(app, transport, loadi
             else:
                 traffic = methods.copy()
         assert effects == ["once"]
+        assert tokens and set(tokens) == {b"Bearer personal-token"}
         if transport == "sse":
             assert "GET" in methods and "POST" in methods
 

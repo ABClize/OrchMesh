@@ -19,6 +19,7 @@ import { Thread } from "@/components/assistant-ui/elements/thread.aui";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { createDraftSender } from "./commands";
 import { Welcome, suggestions } from "./Welcome";
+import { McpAccess } from "@/features/platform/McpAccess";
 import type { AgentChatTarget } from "@/features/platform/catalog";
 
 const messages: ThreadMessage[] = [];
@@ -43,6 +44,7 @@ export function DraftChat({
     : agent
       ? `new:agent:${agent.id}:${agent.published_version}${agent.blank ? ":blank" : ""}`
       : `new:${projectId ?? "default"}`;
+  const [error, setError] = useState("");
   const components = useMemo(
     () => ({
       Welcome: agent
@@ -56,6 +58,9 @@ export function DraftChat({
                 {agent.blank &&
                   "此对话不继承原有历史和文件，也不读写个人记忆。"}
               </p>
+              {agent.requires_mcp && (
+                <McpAccess agent={agent} onGranted={() => setError("")} />
+              )}
             </div>
           )
         : Welcome,
@@ -83,7 +88,6 @@ export function DraftChat({
   const [modelId, setModelId] = useState<string>();
   const [reasoning, setReasoning] = useState("default");
   const [sending, setSending] = useState(false);
-  const [error, setError] = useState("");
   const [creatorReady, setCreatorReady] = useState(!creatorSkill);
   const creator = capabilities.data?.skills.find(
     (skill) => skill.name === creatorSkill && skill.kind === "published",

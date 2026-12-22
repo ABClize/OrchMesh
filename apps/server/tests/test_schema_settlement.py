@@ -87,10 +87,12 @@ async def test_invalid_business_row_rolls_back_every_source(family, tmp_path, so
             row.owner_id, row.conversation_id = root.owner, root.conversation_id
             session.add(row)
             grant = {"id": row.id, "name": row.name, "digest": row.digest}
-            task.inputs.execution_spec = {
-                **task.inputs.execution_spec,
-                "grants": [grant],
-            }
+            parent = await session.get(Task, root.task_id)
+            for authorized in (parent, task):
+                authorized.inputs.execution_spec = {
+                    **authorized.inputs.execution_spec,
+                    "grants": [grant],
+                }
             key = row.id
         elif source == "present":
             item = await artifacts.store(

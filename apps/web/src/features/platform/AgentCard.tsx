@@ -1,3 +1,4 @@
+import { McpAccess } from "./McpAccess";
 import {
   MessageSquare,
   MoreHorizontal,
@@ -25,7 +26,7 @@ import {
   DropdownMenuItem,
 } from "@/components/ui/dropdown-menu";
 import type { Agent, PublishedAgent } from "./catalog";
-import { agentToolNames } from "./agentTools";
+import { agentToolLabels } from "./agentTools";
 export function AgentCard({
   agent,
   onTrial,
@@ -48,7 +49,9 @@ export function AgentCard({
   onDelete: (agent: Agent) => void;
 }) {
   const mine = "draft" in agent;
-  const tools = mine ? (agent.draft.tools ?? []) : agent.tools;
+  const labels = mine
+    ? agentToolLabels(agent.draft.tools, agent.draft.mcps?.length)
+    : agentToolLabels(agent.tools, agent.mcp_count);
   const published = !!agent.published_version;
   const changed = mine && published && agent.has_unpublished_changes;
   const invalidDraft = mine && !!agent.draft_error;
@@ -81,17 +84,12 @@ export function AgentCard({
       </CardHeader>
       <CardContent className="mt-auto flex flex-col gap-2">
         <p className="truncate text-xs text-muted-foreground">
-          {tools.map((t) => agentToolNames[t] ?? t).join(" · ") || "专注对话"}
+          {labels.join(" · ") || "专注对话"}
         </p>
         {!mine && (
           <p className="text-xs text-muted-foreground">
             版本 {agent.published_version.slice(0, 8)}
             {agent.shareable && " · 允许任务复用"}
-          </p>
-        )}
-        {mine && !!agent.draft.mcps?.length && (
-          <p className="text-xs text-muted-foreground">
-            已配置 {agent.draft.mcps.length} 个 MCP
           </p>
         )}
         {changed && (
@@ -109,6 +107,7 @@ export function AgentCard({
         )}
       </CardContent>
       <CardFooter className="flex-col items-stretch gap-2">
+        {!mine && agent.requires_mcp && <McpAccess agent={agent} />}
         {mine ? (
           <>
             <div className="flex flex-wrap items-center justify-between gap-2">

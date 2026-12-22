@@ -16,6 +16,7 @@ from .coordination import Claim, NoLongerActive, claim, locked_task
 from .delivery import DeliveryFailure, InvalidDelivery, Selection
 from .result_schema import ResultMismatch
 from .tasks import Tasks
+from .tool_errors import PlatformToolError
 from .turn import Turn, prepare_input
 
 
@@ -61,6 +62,8 @@ def _register_turn(app: Tasks, attach: Callable[[], None]):
                 )
             except NoLongerActive:
                 return None
+            except PlatformToolError as exc:
+                return FailedTurn(exc.public_message)
             except InputTooLarge:
                 return FailedTurn(
                     "本任务内容超过模型上下文窗口，请减少输入、工具或单次读取内容，或选择更大窗口的模型。"
@@ -190,6 +193,8 @@ def _register_tasks(
                 return await publish(token, conversation, summary, workspace)
             except NoLongerActive:
                 raise
+            except PlatformToolError as exc:
+                return await mark_failure(tid, exc.public_message, token)
             except ResultMismatch as exc:
                 return await mark_failure(tid, str(exc), token)
             except InvalidDelivery:
@@ -218,6 +223,9 @@ def _register_tasks(
                     decision = await resume(tid, pid)
                 except NoLongerActive:
                     return
+                except PlatformToolError as exc:
+                    pid = await mark_failure(tid, exc.public_message, pid=pid)
+                    continue
                 except ResultMismatch as exc:
                     pid = await mark_failure(tid, str(exc), pid=pid)
                     continue
