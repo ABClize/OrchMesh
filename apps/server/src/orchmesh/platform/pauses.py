@@ -22,7 +22,14 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..storage import Operation, PendingAction, Task, now_utc, utc
-from .coordination import Claim, ancestors, locked_task, same_tree, status
+from .coordination import (
+    Claim,
+    ResultUnavailable,
+    ancestors,
+    locked_task,
+    same_tree,
+    status,
+)
 from .dispatch import Dispatch
 from .interactions import Acknowledgement, Answers, Approval
 from .operations import unknown_result
@@ -104,21 +111,17 @@ def _satisfied(mode: str | None, targets: list[str], done: set[str]) -> bool:
 
 def try_wait(row: PendingAction, tree: dict[str, Task], at: datetime) -> bool:
     ids = row.depends_on
+    if "collect" in row.payload:
+        target = tree.get(ids[0]) if ids and len(ids) == 1 else None
+        if not target or (target.sharing_closed_at and target.parent_id != row.task_id):
+            resolve(row, at, result=ResultUnavailable().as_result())
+            return True
     if not ids or any(tid not in tree for tid in ids):
         resolve(row, at, result={"error": "请指定本次协作中的任务。"})
         return True
     if row.task_id in ids or ancestors(tree[row.task_id], tree).intersection(ids):
         resolve(row, at, result={"error": "不能等待自己或上级任务，以免循环等待。"})
         return True
-    if "collect" in row.payload:
-        target = tree[ids[0]]
-        if target.sharing_closed_at and target.parent_id != row.task_id:
-            resolve(
-                row,
-                at,
-                result={"error": "TASK_UNAVAILABLE", "message": "交付或授权已不可用。"},
-            )
-            return True
     done = {tid for tid in ids if tree[tid].outcome}
     if not _satisfied(row.wait_mode, ids, done):
         return False

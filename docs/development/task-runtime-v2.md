@@ -1,15 +1,15 @@
 # V2 运行、升级与验收
 
-2026-12-22 · 适用于 `orchmesh-v2.22` · [执行架构](../architecture/agent-platform-v2.md) · [安装入口](../../README.md) · [环境变量](../../.env.example)
+2026-12-23 · 适用于 `orchmesh-v2.23` · [执行架构](../architecture/agent-platform-v2.md) · [安装入口](../../README.md) · [环境变量](../../.env.example)
 
-**范围**　单台 Linux 主机，一个 FastAPI 服务进程，PostgreSQL 保存业务、DBOS 与 Harness 数据，本机目录保存密钥、文件和虚拟机状态。代码推送不会迁移已有服务。启动 `make dev` 或 `make run` 会先运行 `alembic upgrade head`。
+**范围**　单机、一个 FastAPI 业务进程和一个本机沙盒执行进程。PostgreSQL 保存业务、DBOS 与 Harness 数据，本机目录保存密钥、文件、镜像清单与封存的工作区。代码推送不会迁移已有服务。启动 `make dev` 或 `make run` 会先运行 `alembic upgrade head`。
 
 ## 新环境
 
-1. 按 [README](../../README.md) 安装。使用非 root 服务账号，确认 `test -r /dev/kvm && test -w /dev/kvm`。还需要 Linux 用户命名空间和可用的 BoxLite 宿主保护。云开发机没有 KVM 时允许看代码、跑纯对话和数据库验收，工作区执行会报不可用。
-2. `make setup` 安装依赖、准备数据库、构建本机 OCI 镜像。若已有 `ORCHMESH_DATABASE_URL`，使用 `postgresql+psycopg://...`，不会启动项目 Compose 数据库。应用账号要能创建表和 DBOS 所需的 schema。无论方式如何，业务数据与 DBOS 都用同一数据库。SQLite 只用于独立测试与旧数据读取。
-3. 镜像构建需要支持 [OCI 导出](https://docs.docker.com/build/exporters/oci-docker/)的 Buildx。当前 builder 不支持时，可用 `docker buildx create --driver docker-container --name orchmesh-oci` 创建专用 builder，之后用 `BUILDX_BUILDER=orchmesh-oci make setup`。只升级镜像时执行 `uv run --directory apps/server --locked orchmesh build-image`。已有活动任务时保持原镜像和沙盒策略。
-4. 首次配置管理员、模型后启动 `make run`。管理员已有账号不会被引导设置覆盖。后台保存的模型目录优先于环境配置。先发纯文字，再上传文件要求生成一个可下载结果，下一条消息让助手在原文件上修改。只有需要工作区的步骤才应该分配虚拟机。
+1. 先按[安装说明](gvisor-install.md)核对 Docker context 与引擎架构，注册 `runsc` 的 systrap 平台。Linux 和 Mac 的 OrbStack 均无需 KVM。使用非 root 账号。全容器部署按[单机 Compose 手册](../../deploy/README.md)隔离应用、执行端和数据库，下列步骤用于本地开发。
+2. `make setup` 安装依赖、准备数据库、构建本机任务镜像。若已有 `ORCHMESH_DATABASE_URL`，使用 `postgresql+psycopg://...`，不会启动项目 Compose 数据库。应用账号要能创建表和 DBOS 所需的 schema。无论方式如何，业务数据与 DBOS 都用同一数据库。SQLite 只用于独立测试与旧数据读取。
+3. 更新镜像时先排空任务，再执行 `uv run --directory apps/server --locked orchmesh build-image`。Buildx 将镜像加载到当前引擎，`images/current/runtime.json` 记录引擎和镜像的 ID。切换 Docker 引擎或从异机备份恢复时需重新构建。开发版按需启动子进程，部署版设置 `ORCHMESH_SANDBOX_SOCKET`，连接失败时不会改用其他执行方式。
+4. 首次配置管理员、模型后启动 `make run`。管理员已有账号不会被引导设置覆盖。后台保存的模型目录优先于环境配置。先发纯文字，再上传文件要求生成一个可下载结果，下一条消息让助手在原文件上修改。只有需要工作区的步骤才应该分配沙盒。
 
 ### 容量与网络
 
@@ -20,18 +20,18 @@
 | `TASK_REQUEST_LIMIT` | 50 | 每 Task 的模型请求预算，恢复提问继续累计 |
 | `RUN_TIMEOUT` / `QUESTION_TIMEOUT` | 1,800 秒 / 86,400 秒 | 一轮 Agent 运行和一次提问的期限。任务可以跨多轮 |
 | `APPROVAL_TIMEOUT` | 900 秒 | 从创建审批起计算。到期未答或仍在等同批其他结果，原批准均失效 |
-| `MAX_ACTIVE_SANDBOXES` | 4 | 已申请、运行中和待确认退出的 VM 总数。等待名额 15 秒仍无空位时工具返回 `SANDBOX_BUSY` |
-| `SANDBOX_MEMORY_MIB` / `SANDBOX_CHECKPOINT_MIB` | 1,024 / 64 | 每台 VM 的内存、每次保存普通工作文件的总量。最多 10,000 个条目。把大型临时依赖装在 `/tmp`，需要续用的脚本写入 `/workspace` |
-| `SANDBOX_DEPENDENCY_HOSTS` | `[]` | 虚拟机默认断网。示例 `["pypi.org","files.pythonhosted.org"]`。显式域名放行会引入 DNS 和站点访问，不保证阻断所有数据外发 |
+| `MAX_ACTIVE_SANDBOXES` | 4 | 已申请、运行中和待确认退出的沙盒总数。等待名额 15 秒仍无空位时工具返回 `SANDBOX_BUSY` |
+| `SANDBOX_MEMORY_MIB` / `SANDBOX_CHECKPOINT_MIB` | 1,024 / 64 | 每个沙盒的内存（含临时工作区）、每次保存普通工作文件的总量。最多 10,000 个条目。把大型临时依赖装在 `/tmp`，需要续用的脚本写入 `/workspace` |
+| `SANDBOX_DEPENDENCY_HOSTS` | `[]` | 默认断网。示例 `["pypi.org","files.pythonhosted.org"]`。启用后每个任务另有一个 128 MiB 的转发容器。只允许指定域名的 HTTPS 443，无法阻止向获准站点上传数据 |
 | `MCP_TRUSTED_ORIGINS` | `[]` | 私有 MCP 服务的精确来源，例如 `["http://127.0.0.1:8765"]`。该来源向整个平台用户开放直接连接，服务本身还需鉴权 |
 | `MCP_TRUSTED_TOOLS` | `{}` | 免单次审批的完整 URL 和远端原始工具名。例如 `{"https://tools.example.org/mcp":["lookup_order"]}`。对所有用户生效，限管理员核实过的工具 |
 | `MCP_RECEIPT_TOOLS` | `{}` | [按操作号查证](#配置-mcp-回执查证)。单独配置受信的只读查询，默认关闭，不会授予执行权限 |
 
-网页读取和 MCP 从平台端发起，独立于 VM。普通 `web_fetch` 用 Pydantic AI 的受限下载。若本地网络返回代理合成 IP，可选择配置 `ORCHMESH_PUBLIC_DNS_URL` 指向可信的 HTTPS DNS JSON 服务。此选项会把域名发送给该解析器，并允许网页读取使用已设置的 HTTP 代理。不能靠放行任意内网地址解决解析失败。`web_search` 需要单独的 `ORCHMESH_SEARCH_API_KEY`。MCP 修改 URL 后须重新填写认证，保存同一配置不影响正在运行的授权。
+网页读取和 MCP 从平台端发起，独立于沙盒。普通 `web_fetch` 用 Pydantic AI 的受限下载。若本地网络返回代理合成 IP，可选择配置 `ORCHMESH_PUBLIC_DNS_URL` 指向可信的 HTTPS DNS JSON 服务。此选项会把域名发送给该解析器，并允许网页读取使用已设置的 HTTP 代理。不能靠放行任意内网地址解决解析失败。`web_search` 需要单独的 `ORCHMESH_SEARCH_API_KEY`。MCP 修改 URL 后须重新填写认证，保存同一配置不影响正在运行的授权。
 
 ## 紧急撤权与沙盒回收
 
-**从 v2.21 升级时先用原服务排空工作**，包括等待中的任务、未释放的沙盒和 DBOS 工作流。按[切换步骤](#从旧版切换)检查后再一起更新前后端。v2.22 改变了 `close_tasks` 的参数与执行顺序。沿用原队列和数据库结构，不能用新版接手未完成的旧版工作流。
+**从旧版升级时用原服务排空工作**，包括等待中的任务、未释放的沙盒和 DBOS 工作流。按[切换步骤](#从旧版切换)检查后再一起更新前后端。v2.23 更换了沙盒绑定证据和执行后端，不能接管 v2.22 的活动实例。
 
 下列操作提供「紧急撤权，同时停止相关任务」，默认不勾选。普通撤权在下一次需要授权时拒绝访问，已在运行的命令可能继续。紧急撤权会主动中断整组工作，连同在等回答、等名额和借用相关文件的活动任务。
 
@@ -43,8 +43,8 @@
 
 - 相关分支可能已领取完成的子任务结果，按整个活动根任务停止。文件借用关系以授权编号和原交付记录为准。外部请求、已下载或复制的材料无法追回。结果未知的操作先查证，系统不会自动重发。
 - 对应 API 可传 `emergency=true`。返回的 `stopping` 是本次新请求停止的组数。遇到 409 先刷新核对授权、版本和任务，再重试。锁冲突或入队失败时不会只完成一半。
-- 在「管理后台 → 运行诊断」检查任务编号。看到「正在停止」时，执行资格已经失效，仍可能需要等待本机工具或虚拟机退出。各分支独立回收，父任务最后结算。不要手工清除绑定、直接改状态或强删磁盘来释放名额。
-- 对正常等待，保存普通文件后释放 VM，回答后需要工作区时再恢复。对停止或紧急撤权，未提交修改不带入下一个 Task。若旧 VM 已消失且无法取得退出证据，保留名额并排查原 BoxLite 数据目录和宿主进程。保持镜像与策略不变，使用同一版本和数据目录重启服务，让 DBOS 继续核验。
+- 在「管理后台 → 运行诊断」检查任务编号。看到「正在停止」时，执行资格已经失效，仍可能需要等待本机工具或沙盒退出。各分支独立回收，父任务最后结算。不要手工清除绑定、直接改状态或强删磁盘来释放名额。
+- 对正常等待，保存普通文件后释放沙盒，回答后按需恢复。停止或紧急撤权不会把未提交修改带入下一个 Task。退出证据不足时保留名额。先核对原引擎、容器全 ID、启动时间、运行时和挂载。保持原镜像与策略，在同一引擎、版本和数据目录重启服务，让 DBOS 继续核验。别手工重启已退出的容器，tmpfs 文件不会回来。
 
 ### 离线盘点工作区
 
@@ -59,8 +59,16 @@ uv run --directory apps/server --locked orchmesh audit-workspace orchmesh
 | 结果 | 如何处理 |
 | --- | --- |
 | `checked`、`missing`、`invalid` | 后两项非空时退出码为 1。对照同一批数据库和文件备份查缺失或损坏 |
-| `in_flight`、`deferred` | 仍有任务或 VM 未结算，先在原版本完成回收，再停服复查 |
+| `in_flight`、`deferred` | 仍有任务或沙盒未结算，先在原版本完成回收，再停服复查 |
 | `candidates`、`skipped` | 前者是未发现引用的受管文件，后者是跳过的非标准条目数量。命令不删除任何文件，候选清单不能直接作为删除清单 |
+
+### v2.23 故障验收
+
+本轮在 Mac ARM64 与 OrbStack Linux ARM64 使用 gVisor systrap、临时 PostgreSQL、真实 DBOS 和脚本模型。复测顺序及范围见[重构记录](runtime-refactor-handoff.md)。以下为本次验证的行为。
+
+- `make test-sandbox` 覆盖默认断网、只读挂载、暂停再接管、进程强停、持久等待释放、回收事务回滚、名额复用、委派交付与紧急撤权。中断后操作结果不明时不自动重发。
+- `make test-restore` 验证离线还原后用新沙盒恢复封存文件，旧授权凭证被拒绝。`make test-sandbox-network` 交替只允许 PyPI 或 npm，验证接管后策略不变并回收网络。
+- `make test-platform-recovery` 覆盖数据库、业务与 DBOS 故障。立即领取和等待恢复共用结果授权规则。另见[订阅负载和浏览器复测](observation-benchmark.md)。
 
 ### v2.22 故障验收
 
@@ -110,12 +118,14 @@ uv run --directory apps/server --locked orchmesh audit-workspace orchmesh
 
 - [接口与规则测试](../../apps/server/tests/test_admin_runtime.py)覆盖空页不查询、每页只查一次 DBOS、历史记录缺失、当前待办批次、操作在途、恢复耗尽、父级停止、重叠停止、结算期间状态变化、查询不可用和执行版本不符。业务失败可以对应成功返回的工作流。停止撤销写权后，原执行工作流也可能先正常返回。
 - [故障实验](../../scripts/acceptance/runtime_diagnostics.py)使用独立临时 PostgreSQL、真实 DBOS 和脚本模型。等待跨重启保留，正常回答和取消都能结算。单独取消 DBOS 工作流后，连续两次读取都提示排查，任务、待办和模型请求次数不变。另在停服的临时库中预置一次已用尽的尝试计数和一项旧版本绑定，再启动服务。DBOS 判定前者耗尽，后者仍为 `PENDING`，页面给出不同原因。实验未反复强停 100 次。该脚本已加入 `make test-platform-recovery`。
-- [KVM 场景](../../scripts/acceptance/sandbox_recovery.py)对照真实虚拟机的持有、退出、超时未知、用户知悉和工作进程接管，确认无回执和用户已知悉可分别显示。
+- [沙盒场景](../../scripts/acceptance/sandbox_recovery.py)对照真实沙盒的持有、退出、超时未知、用户知悉和工作进程接管，确认无回执和用户已知悉可分别显示。
 - 通过内置浏览器登录临时管理员账号，对照两个同为“等待中”的任务，验证正常待答与工作流意外取消分别显示。检查全部任务、按编号查询、展开、手动刷新和 390 像素窄屏。使用临时数据与脚本模型，未访问现有业务库或付费模型。
 
 ## 从旧版切换
 
-**先停新请求，排空任务，再停止旧应用。** 在维护窗口用旧代码完成待答、取消和清理。保持 PostgreSQL 运行。V1 的检查语句如下，结果应为空。
+**先停新请求，排空任务，再停止旧应用。** 在维护窗口用旧代码完成待答、取消和清理。保持 PostgreSQL 运行。v2.22 升级先在原环境完成 BoxLite 回收，核对下面的三项 V2 查询。备份后保留旧修订、配置及原镜像，准备空的私有 `grants/`（0700），单独注册 runsc、重建镜像，按新版本一次切换业务与执行端。无新增业务表迁移。回退时使用匹配的旧版程序、数据库与文件备份，不能用旧程序接管新版活动沙盒。
+
+V1 的检查语句如下，结果应为空。
 
 ```sql
 SELECT status, count(*) FROM task
@@ -169,13 +179,15 @@ docker compose exec -T db pg_restore -U orchmesh --single-transaction \
 
 ### 离线还原后重置 MCP 授权
 
+备份还原到原绝对路径下的干净目录。无需还原临时授权副本。Mac 的 OrbStack 可能在原目录改名后继续引用旧目录，避免把旧目录改名后立即在原路径换入另一个目录。先在独立位置验证备份，保留原数据，使用干净的恢复环境或在停服后保留数据根和空的 `grants/` 目录原位恢复。用新建沙盒核对挂载和文件后才开放流量。
+
 **恢复旧备份会把已经撤销的授权也恢复出来。** 只恢复可信来源的备份。`pg_restore` 完成后先保持服务关闭。用恢复实例的专用配置将 `ORCHMESH_DATABASE_URL` 指向目标库，将 `ORCHMESH_DATA_DIR` 指向恢复的文件目录，确认其中包含原有 `jwt-secret`。以下命令适用于已有 `agent_mcp_access` 表的 V2 备份，使用包含此命令的修订。更早的备份先在隔离环境完成[离线升级](#从旧版切换)。
 
 ```bash
 uv run --directory apps/server --locked orchmesh finalize-restore orchmesh_restore
 ```
 
-参数用来核对已配置的数据库名，不会切换连接。命令复用运行目录锁，并检查未结算任务、未释放的虚拟机和 DBOS 未结束的工作流。任一检查失败或连接无法解密时，不提交授权变更。先解决错误再重试。**普通重启和同库故障接管不运行此命令。** 启动服务不能自动识别旧备份，绕过这一步会带回备份时的权限。
+参数用来核对已配置的数据库名，不会切换连接。命令复用运行目录锁，并检查未结算任务、未释放的沙盒和 DBOS 未结束的工作流。任一检查失败或连接无法解密时，不提交授权变更。先解决错误再重试。**普通重启和同库故障接管不运行此命令。** 启动服务不能自动识别旧备份，绕过这一步会带回备份时的权限。
 
 - [离线处理](../../apps/server/src/orchmesh/cli.py)在一个事务中关闭主助手的 MCP 连接，清空个人版本授权并更换授权编号。使用原密钥重新加密每个连接，保留配置和凭据，更新连接修订并清空检测结果。备份前的待确认预览、旧授权和作者的旧绑定均不能继续使用。已发布版本、草稿和历史仍保留。
 - 核对恢复出的账号与停用状态、下架记录、外部凭据、服务地址和免审配置，再开放访问。此步骤不会使已有登录令牌失效，也不会撤销外部服务的令牌。需按备份后的变更另行核实。个人在 MCP 页面复核后自行启用主助手连接。绑定 MCP 的智能体需作者重新检测、试运行并发布，使用者再授权新版。
@@ -185,7 +197,7 @@ uv run --directory apps/server --locked orchmesh finalize-restore orchmesh_resto
 
 **区分 DBOS 库升级与工作流协议升级。** DBOS 3.3.0 → 3.9.0 的实验沿用相同工作流代码和应用版本，验证已保存步骤和等待可接管。V1 → V2 更换了 Agent 和业务工作流，必须离线排空。
 
-本次执行版本为 [`orchmesh-v2.22`](../../apps/server/src/orchmesh/platform/dispatch.py)，继续使用 `orchmesh-tasks-v2` 队列。先用旧服务把上面三项 V2 检查排空，再停旧服务、备份、同步切换前后端。启动入口会执行 `alembic upgrade head`。不要改写存量工作流的版本号来强制重放。
+本次执行版本为 [`orchmesh-v2.23`](../../apps/server/src/orchmesh/platform/dispatch.py)，继续使用 `orchmesh-tasks-v2` 队列。先用旧服务把上面三项 V2 检查排空，再停旧服务、备份、同步切换前后端。启动入口会执行 `alembic upgrade head`。不要改写存量工作流的版本号来强制重放。
 
 - [v2.14 委派迁移](../../apps/server/migrations/platform_versions/t20261222_task_discovery.py)移除子任务工作键索引，保留根请求唯一性。原有发布版本默认关闭共享，需要作者显式开启并发布。
 - [v2.15 人工介入迁移](../../apps/server/migrations/platform_versions/u20261222_human_actions.py)增加单次审批，将旧的已知悉标记迁到独立时间字段，保留真实回执。回退需恢复切换前备份。旧客户端的问答格式已移除，打开中的页面需刷新。

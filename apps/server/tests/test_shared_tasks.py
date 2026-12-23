@@ -117,7 +117,7 @@ async def test_review_and_replay_do_not_change_with_new_candidates_or_versions(a
             (await session.get(AgentDefinition, agent)).published_version = "next"
         # Retrieving a receipt cannot give an old assignment access to a new version.
         assert await delegate(*args, **options) == review
-        with pytest.raises(HTTPException):
+        with pytest.raises(PlatformToolError, match="TASK_UNAVAILABLE"):
             await task_result(service, peer, first.task_id)
         fresh = await delegate(service, peer, "fresh", agent, "查价格 0", **options)
         assert not fresh["reused"] and fresh["version_id"] == "next"
@@ -148,6 +148,84 @@ async def collect_later(service, caller, target):
     wait = deferred.value.metadata["wait"]
     async with service.db.sessions.begin() as session:
         return await pause(session, caller, [Action("read", "wait", wait)])
+
+
+async def test_collection_rolls_back_with_the_turn_and_replays_the_same_delivery(app):
+    async with aclosing(await authenticated(app)) as client:
+        service, _, child, peer = await series(app, client, share_as="报价")
+        tid = child.task_id
+        await reuse(service, peer, "join", tid)
+        pid = await collect_later(service, peer, child)
+        begin = service.db.sessions.begin
+        async with begin() as session:
+            await finish(session, service, child, "succeeded", {"summary": "共 42 元"})
+
+        # Discard the transaction after reading the answer but before commit.
+        async with begin() as session:
+            candidate = await advance(session, service, peer.task_id, pid)
+            assert candidate.results["read"]["result"] == "共 42 元"
+            await session.rollback()
+        async with begin() as session:
+            resumed = await advance(session, service, peer.task_id, pid)
+        assert resumed.results == candidate.results
+        with pytest.raises(NoLongerActive):
+            async with begin() as session:
+                await advance(session, service, peer.task_id, pid)
+        assert (
+            await invoke(service, resumed.token, "get_task_result", {"task_id": tid})
+            == resumed.results["read"]
+        )
+        statuses = await task_statuses(service, resumed.token)
+        assert [t["task_id"] for t in statuses if t["collected"]] == [tid]
+
+
+async def test_collection_refusal_is_indistinguishable_before_and_after_wait(app):
+    async with aclosing(await authenticated(app)) as client:
+        service, _, target, peer = await series(app, client, share_as="报价")
+        tid = target.task_id
+
+        async def denied(caller, task_id):
+            with pytest.raises(PlatformToolError) as failure:
+                await invoke(service, caller, "get_task_result", {"task_id": task_id})
+            return {
+                "error": failure.value.code,
+                "message": failure.value.public_message,
+            }
+
+        # Seeing a task without joining must reveal as little as an unknown ID.
+        expected = await denied(peer, "unknown")
+        assert expected["error"] == "TASK_UNAVAILABLE"
+        assert "list_agent_tasks" in expected["message"]
+        assert await denied(peer, tid) == expected
+        await reuse(service, peer, "join", tid)
+        pid = await collect_later(service, peer, target)
+        async with service.db.sessions.begin() as session:
+            agent = (await session.get(Task, tid)).agent_id
+            await finish(session, service, target, "succeeded", {"summary": "保密"})
+            (await session.get(AgentDefinition, agent)).archived = True
+        async with service.db.sessions.begin() as session:
+            resumed = await advance(session, service, peer.task_id, pid)
+        assert resumed.results["read"] == expected
+        assert await denied(resumed.token, tid) == expected
+
+
+async def test_missing_target_on_wait_replay_does_not_disclose_task_existence(app):
+    async with aclosing(await authenticated(app)) as client:
+        service, root, child = await series(app, client, 1)
+        cid = (await client.post("/api/conversations")).json()["id"]
+        other = await start(service, root.owner, cid, "other")
+        with pytest.raises(PlatformToolError) as error:
+            await invoke(service, other, "get_task_result", {"task_id": child.task_id})
+        # A replay containing a stale ID cannot turn a collection into a status read.
+        payload = {"task_ids": [child.task_id], "mode": "all", "collect": {}}
+        async with service.db.sessions.begin() as session:
+            pid = await pause(session, other, [Action("read", "wait", payload)])
+        async with service.db.sessions.begin() as session:
+            resumed = await advance(session, service, other.task_id, pid)
+        assert resumed.results["read"] == {
+            "error": error.value.code,
+            "message": error.value.public_message,
+        }
 
 
 @pytest.mark.parametrize("share_answer", [False, True])
@@ -193,6 +271,7 @@ async def test_answer_controls_borrowers_and_future_joins(app, share_answer):
             assert isinstance(read, Wait)
         else:
             assert read.results["read"]["error"] == "TASK_UNAVAILABLE"
+            assert "list_agent_tasks" in read.results["read"]["message"]
             assert "华东" not in str(read.results)
         directory = service.settings.data_dir
         item = await store(directory, tid, "receipt", 0, "region.txt", b"East")
@@ -222,7 +301,7 @@ async def test_answer_controls_borrowers_and_future_joins(app, share_answer):
         else:
             with pytest.raises(HTTPException):
                 await reuse(service, later, "later", tid)
-            with pytest.raises(HTTPException):
+            with pytest.raises(PlatformToolError, match="TASK_UNAVAILABLE"):
                 await task_result(service, read.token, tid)
 
 
@@ -294,7 +373,7 @@ async def test_private_answer_closes_shared_ancestors_but_keeps_original_chain(a
             result = await task_result(service, caller, token.task_id)
             assert result["result"] == "华东"
             assert result["private_to_caller"] is True
-        with pytest.raises(HTTPException):
+        with pytest.raises(PlatformToolError, match="TASK_UNAVAILABLE"):
             await task_result(service, read.token, top.task_id)
 
 
@@ -387,7 +466,7 @@ async def test_withdrawal_closes_borrowed_reads_and_file_grants(app, withdraw):
                     session, peer.owner, peer.conversation_id, [peer.task_id]
                 )
             )
-        with pytest.raises(HTTPException):
+        with pytest.raises(PlatformToolError, match="TASK_UNAVAILABLE"):
             await task_result(service, resume.token, child.task_id)
         assert "share_as" not in str(await task_statuses(service, resume.token))
         assert (await task_result(service, root, child.task_id))["result"] == "敏感结果"
@@ -596,9 +675,8 @@ async def test_revocation_closes_borrowed_grants_but_keeps_owner_artifacts(app, 
         else:
             with pytest.raises(HTTPException):
                 await delegate(service, observer, "auto", agent, "查订单", **options)
-        with pytest.raises(HTTPException) as closed:
+        with pytest.raises(PlatformToolError, match="TASK_UNAVAILABLE"):
             await task_result(service, peer, tid)
-        assert closed.value.status_code == 404
         assert not await shared_files()
         with pytest.raises(ValueError, match="INPUT_REVOKED"):
             await service.sandboxes.prepare(worker, mounted, directory)
@@ -652,6 +730,13 @@ async def test_cancelling_creator_keeps_borrower_and_flags_unknown_effects(app):
             assert result["status"] == "cancelled" and result["unconfirmed_operations"]
             assert result["result"] is None and result["artifacts"] == []
             assert "secret" not in str(result) and "opaque" not in str(result)
+        assert (
+            await invoke(service, resume.token, "get_task_result", {"task_id": tid})
+            == result
+        )
+        assert not any(
+            t["collected"] for t in await task_statuses(service, resume.token)
+        )
         with pytest.raises(HTTPException) as conflict:
             await delegate(
                 service, resume.token, "redo", agent, "外部请求", delivery="report"

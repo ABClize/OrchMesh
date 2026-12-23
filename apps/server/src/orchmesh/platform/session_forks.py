@@ -30,8 +30,9 @@ async def freeze_fork(settings, session, source: Conversation, task_id: str | No
     cursor = (selected.resolution or {}) if selected else inherited
     allowed = [t.id for t in rows if t.outcome == "succeeded" or t.legacy]
     # A historical fork cannot acquire files uploaded or produced after that turn.
-    grants = selected.inputs.execution_spec.get("grants", []) if selected else []
-    fixed = set(inherited.get("input_ids", [])) | {g["id"] for g in grants}
+    fixed = set(inherited.get("input_ids", []))
+    if selected:
+        fixed.update(selected.frozen_grants)
     fixed -= await revoked_root_files(session, source.user_id, fixed)
     owned = Artifact.conversation_id == source.id
     files = or_(

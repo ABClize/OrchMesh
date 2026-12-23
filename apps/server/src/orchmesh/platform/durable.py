@@ -104,7 +104,7 @@ def _register_seal(app: Tasks):
     @DBOS.step(name="seal_once")
     async def seal_once(tid: str, token: Claim | None, save: bool) -> dict | None:
         # A local exit signal is meaningful only inside this step. A new
-        # process must still verify the VM's actual exit before settlement.
+        # process must still verify the guest's actual exit before settlement.
         if token is None:
             await app.wait_for_exit(tid)
         try:
@@ -268,7 +268,7 @@ def _register_tasks(
         if cancel:
             # The cleanup tree is independent of the cancelled execution trees.
             await DBOS.cancel_workflows_async(cancel, cancel_children=True)
-        # Start siblings before waiting for any local tool or VM to exit.
+        # Start siblings before waiting for any local tool or guest to exit.
         # Scope child IDs to this stop, even when two stops cover the same task.
         initiator = initiator or tid
         handles = []

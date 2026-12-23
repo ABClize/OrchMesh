@@ -1,13 +1,12 @@
-"""Host-side trust boundaries. The KVM tests run separately on a capable machine."""
+"""Host-side trust boundaries. The gVisor tests run separately on a capable machine."""
 
 import io
-import os
 import stat
 import zipfile
 
 import pytest
 
-from orchmesh.platform.boxes import Boxes, process_identity, still_running
+from orchmesh.platform.engine import grants
 from orchmesh.platform.workfiles import (
     checkpoint,
     install_blob,
@@ -71,86 +70,18 @@ def test_checkpoint_rejects_untrusted_metadata(tmp_path):
     assert location.read_bytes() == original
 
 
-def test_pid_reuse_does_not_identify_a_previous_vm():
-    evidence = process_identity(os.getpid())
-    assert still_running(evidence)
-    assert not still_running({**evidence, "start": "obsolete"})
-    assert not still_running({**evidence, "boot": "older boot"})
-
-
-def test_networked_box_uses_one_strictly_readonly_grant_tree(tmp_path, monkeypatch):
-    import boxlite
-
-    config = {
-        "hosts": ["pypi.org"],
-        "image": "/i",
-        "memory": 512,
-        "uid": 1000,
-        "gid": 1000,
-    }
-    root = tmp_path / "grants" / "one"
+def test_only_one_dedicated_grant_tree_is_mounted(tmp_path):
+    root = tmp_path / "grants" / "orch-name"
     for leaf in ("inputs", "skills", "seed"):
         (root / leaf).mkdir(parents=True)
-    monkeypatch.setattr(boxlite, "BoxOptions", lambda **kw: kw)
-    opts = Boxes.options(root, config)
-    assert opts["volumes"] == [(str(root), "/mnt/grants", True)]
-    assert opts["network"].outbound.allow_net == ["pypi.org"]
-    assert opts["network"].inbound.mode == "disabled"
+    assert grants(tmp_path, "orch-name") == root
+    with pytest.raises(ValueError):
+        grants(tmp_path, "../orch-name")
     (root / "private").write_text("not a grant")
     with pytest.raises(ValueError):
-        Boxes.options(root, config)
+        grants(tmp_path, "orch-name")
     (root / "private").unlink()
     (root / "seed").rmdir()
     (root / "seed").symlink_to(tmp_path)
     with pytest.raises(ValueError):
-        Boxes.options(root, config)
-
-
-def test_box_requires_reserved_cpu_and_memory():
-    from types import SimpleNamespace
-
-    config = {"image": "/i", "memory": 512, "hosts": []}
-    info = SimpleNamespace(
-        cpus=1,
-        memory_mib=512,
-        image="rootfs:/i",
-        network=SimpleNamespace(
-            inbound=SimpleNamespace(mode="disabled"),
-            outbound=SimpleNamespace(mode="disabled", allow_net=[]),
-            published_ports=[],
-        ),
-    )
-    Boxes.verify(info, config)
-    for cpu, memory in [(2, 512), (1, 1024), (1, 256)]:
-        info.cpus, info.memory_mib = cpu, memory
-        with pytest.raises(ValueError, match="policy"):
-            Boxes.verify(info, config)
-
-
-async def test_initialization_failure_is_retired_only_when_inactive(tmp_path):
-    from types import SimpleNamespace
-    from unittest.mock import AsyncMock
-
-    state = SimpleNamespace(status="failed", pid=None)
-    info = SimpleNamespace(id="old", state=state)
-    runtime = AsyncMock()
-    runtime.get_info.return_value = info
-    boxes = Boxes(SimpleNamespace(data_dir=tmp_path))
-    boxes._runtime = runtime
-    evidence = {"process": process_identity(os.getpid())}
-    assert await boxes.stop("name", "old", evidence) is None
-    with pytest.raises(ValueError, match="unrelated"):
-        await boxes.stop("name", "another", {})
-    state.status = "stopping"
-    assert await boxes.stop("name", None, {}) is None
-    state.status, state.pid = "failed", os.getpid()
-    assert await boxes.stop("name", None, {}) is None
-    runtime.remove.assert_not_called()
-
-    state.pid = None
-    runtime.get_info.side_effect = [info, None, None]
-    proof = await boxes.stop("name", None, {})
-    assert proof and proof["removed"] and proof["instance_id"] == "old"
-    assert proof["process"] is None and proof["exited"] is None
-    runtime.remove.assert_awaited_once_with("old", force=False)
-    runtime.get.assert_not_called()
+        grants(tmp_path, "orch-name")

@@ -1,6 +1,6 @@
 .DEFAULT_GOAL := help
 .PHONY: benchmark-reuse
-.PHONY: help setup dev run check test test-db-upgrade test-sandbox test-restore test-sandbox-network test-platform-recovery benchmark-history benchmark-mcp test-live-collaboration test-live-access
+.PHONY: help setup dev run check test test-db-upgrade test-sandbox test-restore test-sandbox-network test-platform-recovery benchmark-sandbox benchmark-history benchmark-mcp test-live-collaboration test-live-access
 
 help:
 	@printf '%s\n' \
@@ -9,12 +9,13 @@ help:
 	  'make run    构建页面并启动单服务，Ctrl+C 停止' \
 	  'make check  Lint 与类型检查' \
 	  'make test-db-upgrade  用临时 PostgreSQL 验证数据库迁移和跨版本 DBOS 接管' \
-	  'make test-sandbox-network  在两台临时虚机中交替放行 PyPI 和 npm 的 HTTPS 请求' \
-	  'make test-restore  还原临时数据库和文件，在新虚拟机里继续同一对话' \
-	  'make test-sandbox  在本机 Linux/KVM 中验证沙盒、工作区和退出证明' \
+	  'make test-sandbox-network  在两个临时沙盒中交替放行 PyPI 和 npm 的 HTTPS 请求' \
+	  'make test-restore  还原临时数据库和文件，在新沙盒里继续同一对话' \
+	  'make test-sandbox  在本机 gVisor 中验证沙盒、工作区和退出证明' \
+	  'make benchmark-sandbox  在隔离测试机验证 1、2、4 个沙盒和单任务内存上限' \
 	  'make test-platform-recovery  临时 PostgreSQL、DBOS 与跨版本故障接管（需 Docker）' \
 	  'make test-live-access  真实模型验证双账号 MCP 授权与父子任务隔离（产生模型用量）' \
-	  'make test-live-collaboration  真实模型委派与重启、KVM 文件交付（产生模型用量）' \
+	  'make test-live-collaboration  真实模型委派与重启、gVisor 文件交付（产生模型用量）' \
 	  'make benchmark-history  用临时 PostgreSQL 和本地模拟模型测量 52 轮对话的恢复数据量' \
 	  'make benchmark-mcp  使用真实模型对照 MCP 加载方式（产生模型用量）' \
 	  'make benchmark-reuse  对照真实模型的任务发现、复用和私有回答（产生模型用量）' \
@@ -88,6 +89,9 @@ test-restore:
 
 test-sandbox-network:
 	$(ACCEPT)/sandbox_network.py
+
+benchmark-sandbox:
+	$(ACCEPT)/sandbox_capacity.py
 
 benchmark-history:
 	$(ACCEPT)/history_cost.py

@@ -1,54 +1,49 @@
-"""Linux BoxLite adapter. Persist names before create. Never boot to prove exit."""
+"""Task workspace client. Only the local Unix-socket runner can call Docker."""
 
+import asyncio
+import json
 import os
-from collections.abc import Awaitable, Callable
-from contextlib import AsyncExitStack
+import re
+import sys
+import tempfile
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
 
-from pydantic_ai.workspaces import Workspace
+from pydantic_ai.workspaces import (
+    CommandResult,
+    Workspace,
+    WorkspaceCommand,
+    WorkspaceRef,
+    WorkspaceTimeoutError,
+    WorkspaceUnavailableError,
+)
 
 from ..config import Settings
 from .tool_errors import PlatformToolError
 
-GUEST_CPUS = 1
-_default_home: Path | None = None
-
-
-def process_identity(pid: int) -> dict:
-    if pid <= 0:
-        raise ValueError("Invalid shim PID")
-    # comm may contain spaces and parentheses. starttime is Linux stat field 22.
-    tail = Path(f"/proc/{pid}/stat").read_bytes().rsplit(b") ", 1)[1].split()
-    return {
-        "pid": pid,
-        "start": tail[19].decode(),
-        "boot": Path("/proc/sys/kernel/random/boot_id").read_text().strip(),
-    }
-
-
-def still_running(evidence: dict) -> bool:
-    try:
-        return process_identity(evidence["pid"]) == evidence
-    except (ProcessLookupError, FileNotFoundError):
-        return False
-
 
 def image_path(settings: Settings) -> Path:
-    path = settings.sandbox_image_dir or settings.data_dir / "images" / "current"
-    if not (path / "index.json").is_file():
-        raise PlatformToolError("SANDBOX_IMAGE", "本机尚未准备沙盒镜像，请联系管理员。")
-    return path.resolve(strict=True)
+    root = settings.sandbox_image_dir or settings.data_dir / "images/current"
+    if not (root / "runtime.json").is_file():
+        raise PlatformToolError("SANDBOX_IMAGE", "请先构建本机 gVisor 沙盒镜像。")
+    return root.resolve(strict=True)
 
 
 def policy(settings: Settings) -> dict:
-    if not os.access("/dev/kvm", os.R_OK | os.W_OK) or os.getuid() == 0:
-        raise PlatformToolError(
-            "SANDBOX_HOST", "沙盒需要有 KVM 权限的非 root Linux 服务账号。"
-        )
+    if not os.getuid():
+        raise PlatformToolError("SANDBOX_HOST", "请使用非 root 服务账号运行沙盒。")
+    try:
+        manifest = json.loads((image_path(settings) / "runtime.json").read_text())
+        image = manifest["image"]
+        engine = manifest["engine"]
+        if not re.fullmatch("sha256:[0-9a-f]{64}", image) or not engine:
+            raise KeyError
+    except (KeyError, TypeError, json.JSONDecodeError, OSError):
+        raise PlatformToolError("SANDBOX_STORAGE", "请重新构建本机沙盒镜像。") from None
     return {
-        "image": str(image_path(settings)),
+        "image": image,
+        "engine": engine,
         "hosts": settings.sandbox_dependency_hosts,
         "memory": settings.sandbox_memory_mib,
         "uid": os.getuid(),
@@ -63,125 +58,182 @@ class Attached:
     process: dict
 
 
-class Boxes:
-    """One home and one SDK runtime per worker process. No fallback executor."""
+class Runner:
+    """Use a private child in development and a managed socket in production."""
 
     def __init__(self, settings: Settings):
-        self.home = settings.data_dir.resolve() / "boxlite"
-        self._runtime: Any = None
+        self.settings = settings
+        self.child: asyncio.subprocess.Process | None = None
+        self.temp: tempfile.TemporaryDirectory | None = None
+        self.lock = asyncio.Lock()
+
+    async def address(self) -> Path:
+        if self.settings.sandbox_socket:
+            return self.settings.sandbox_socket
+        async with self.lock:
+            if self.child is None or self.child.returncode is not None:
+                if self.temp:
+                    self.temp.cleanup()
+                self.temp = tempfile.TemporaryDirectory(dir="/tmp", prefix="om-runner-")
+                socket = Path(self.temp.name) / "runner.sock"
+                env = {
+                    k: v
+                    for k, v in os.environ.items()
+                    if k
+                    in (
+                        "PATH",
+                        "HOME",
+                        "DOCKER_HOST",
+                        "DOCKER_CONFIG",
+                        "DOCKER_CONTEXT",
+                        "TMPDIR",
+                        "DOCKER_TLS_VERIFY",
+                        "DOCKER_CERT_PATH",
+                        "XDG_RUNTIME_DIR",
+                    )
+                }
+                child = await asyncio.create_subprocess_exec(
+                    sys.executable,
+                    "-m",
+                    "orchmesh.platform.runner",
+                    stdin=asyncio.subprocess.PIPE,
+                    stdout=asyncio.subprocess.PIPE,
+                    env=env,
+                )
+                self.child = child
+                assert child.stdin and child.stdout
+                config = self.settings.model_dump(
+                    mode="json",
+                    include={
+                        "sandbox_dependency_hosts",
+                        "sandbox_memory_mib",
+                        "public_dns_url",
+                        "max_active_sandboxes",
+                    },
+                )
+                config.update(
+                    data_dir=str(self.settings.data_dir.resolve()),
+                    sandbox_image_dir=str(
+                        (
+                            self.settings.sandbox_image_dir
+                            or self.settings.data_dir / "images/current"
+                        ).absolute()
+                    ),
+                    sandbox_socket=str(socket),
+                )
+                child.stdin.write(json.dumps(config).encode() + b"\n")
+                try:
+                    async with asyncio.timeout(20):
+                        if await child.stdout.readline() != b"ready\n":
+                            raise WorkspaceUnavailableError("Runner failed to start")
+                except BaseException:
+                    child.stdin.close()
+                    raise
+            assert self.temp
+            return Path(self.temp.name) / "runner.sock"
+
+    async def call(self, action: str, name: str, **args) -> dict:
+        async with asyncio.timeout(360):
+            reader, writer = await asyncio.open_unix_connection(
+                await self.address(), limit=64 * 1024**2
+            )
+            try:
+                writer.write(
+                    json.dumps(
+                        dict(action=action, name=name, **args), ensure_ascii=False
+                    ).encode()
+                    + b"\n"
+                )
+                await writer.drain()
+                response = json.loads(await reader.readline())
+            finally:
+                writer.close()
+                await writer.wait_closed()
+        match response.get("error"):
+            case "timeout":
+                raise WorkspaceTimeoutError("Sandbox command timed out")
+            case "storage":
+                raise PlatformToolError("SANDBOX_STORAGE", "请检查沙盒镜像和存储空间。")
+            case None:
+                return response
+            case _:
+                raise WorkspaceUnavailableError("Sandbox runner failed")
+
+    async def close(self):
+        if self.child and self.child.stdin:
+            self.child.stdin.close()
+            await self.child.wait()
+            self.child = None
+        if self.temp:
+            self.temp.cleanup()
+            self.temp = None
+
+
+@dataclass
+class RemoteWorkspace:
+    runner: Runner
+    name: str
+    process: dict
+
+    @property
+    def ref(self) -> WorkspaceRef:
+        return WorkspaceRef(provider="docker", id=self.process["id"])
+
+    async def working_dir(self) -> str:
+        return "/workspace"
+
+    async def run(
+        self,
+        command: WorkspaceCommand,
+        *,
+        shell: bool = False,
+        env: Mapping[str, str] | None = None,
+        timeout: float | None = None,
+    ) -> CommandResult:
+        result = await self.runner.call(
+            "run",
+            self.name,
+            process=self.process,
+            command=command,
+            shell=shell,
+            env=dict(env or {}),
+            timeout=timeout,
+        )
+        return CommandResult(**result)
+
+
+class Boxes:
+    def __init__(self, settings: Settings):
+        self.data = settings.data_dir.resolve()
+        self.runner = Runner(settings)
         self.handles: dict[str, Attached] = {}
 
-    def check_home(self) -> None:
-        if _default_home is not None and self.home != _default_home:
-            raise RuntimeError("Changing BoxLite home requires a new process")
-
-    def runtime(self):
-        global _default_home
-        if self._runtime is None:
-            self.check_home()
-            import boxlite
-
-            # Harness verifies supplied handles against Boxlite.default().
-            # Shutdown stops VMs but does not reset the SDK's process default.
-            if _default_home is None:
-                self.home.mkdir(parents=True, mode=0o700, exist_ok=True)
-                boxlite.Boxlite.init_default(boxlite.Options(home_dir=str(self.home)))
-                _default_home = self.home
-            self._runtime = boxlite.Boxlite.default()
-        return self._runtime
-
-    @staticmethod
-    def options(root: Path, config: dict):
-        import boxlite as b
-
-        # A virtio-fs device per mount exhausts x86 libkrun IRQs when the
-        # guest also gets a NIC. Only this dedicated read-only tree is shared.
-        if (
-            root.is_symlink()
-            or {path.name for path in root.iterdir()} != {"inputs", "skills", "seed"}
-            or any(path.is_symlink() or not path.is_dir() for path in root.iterdir())
-        ):
-            raise ValueError("Expected a dedicated grant directory")
-        hosts = config["hosts"]
-        return b.BoxOptions(
-            rootfs_path=config["image"],
-            working_dir="/workspace",
-            cpus=GUEST_CPUS,
-            memory_mib=config["memory"],
-            disk_size_gb=4,
-            network=b.NetworkSpec(
-                outbound=b.OutboundNetworkSpec(
-                    mode="enabled" if hosts else "disabled", allow_net=hosts
-                ),
-                inbound=b.InboundNetworkSpec(mode="disabled"),
-            ),
-            volumes=[(str(root), "/mnt/grants", True)],
-            user=f"{config['uid']}:{config['gid']}",
-            auto_delete=0,
-            detach=False,
-        )
-
-    @staticmethod
-    def verify(info, config):
-        hosts = config["hosts"]
-        network = info.network
-        if (
-            info.image != "rootfs:" + config["image"]
-            or info.cpus != GUEST_CPUS
-            or info.memory_mib != config["memory"]
-            or network.inbound.mode != "disabled"
-            or network.published_ports
-            or network.outbound.mode != ("enabled" if hosts else "disabled")
-            or sorted(network.outbound.allow_net or []) != hosts
-        ):
-            raise ValueError("Unexpected VM policy")
+    def check_home(self):
+        if self.data != self.runner.settings.data_dir.resolve():
+            raise RuntimeError("Sandbox data directory changed")
 
     async def acquire(
-        self, name: str, instance_id: str | None, root: Path, config: dict
+        self,
+        name: str,
+        instance_id: str | None,
+        root: Path,
+        config: dict,
+        process: dict | None = None,
     ) -> Attached:
-        from pydantic_ai_harness.boxlite_sandbox import BoxLiteSandboxBackend
-
-        runtime = self.runtime()
-        info = await runtime.get_info(name)
-        if info is None:
-            if instance_id is not None:
-                raise ValueError("Bound disk is missing")
-            box = await runtime.create(self.options(root, config), name=name)
-        else:
-            if instance_id and info.id != instance_id:
-                raise ValueError("Unexpected box identity")
-            self.verify(info, config)
-            current = self.handles.get(name)
-            if (
-                current
-                and current.id == info.id
-                and info.state.status == "running"
-                and info.state.pid == current.process["pid"]
-                and still_running(current.process)
-            ):
-                return current
-            box = await runtime.get(info.id)
-            if box is None:
-                raise ValueError("Bound disk is missing")
-        # Harness verifies this handle belongs to the default runtime and
-        # starts it on first acquisition. Reuse that handle for every command.
-        backend = BoxLiteSandboxBackend(sandbox=box)
-        await backend.get_sandbox()
-        info = await runtime.get_info(name)
-        if (
-            not info
-            or info.id != box.id
-            or info.state.status != "running"
-            or not info.state.pid
-        ):
-            raise ValueError("VM not ready")
-        self.verify(info, config)
-        attached = Attached(
-            info.id,
-            Workspace(backend),
-            process_identity(info.state.pid),
+        self.check_home()
+        if root != self.data / "grants" / name:
+            raise ValueError("Invalid grant location")
+        previous = process
+        process = await self.runner.call(
+            "open", name, instance=instance_id, config=config, process=previous
         )
-        # Dropping the last handle would stop a live task between tool calls.
+        if instance_id and (process["id"] != instance_id or process != previous):
+            raise ValueError("Sandbox identity changed")
+        attached = Attached(
+            process["id"],
+            Workspace(RemoteWorkspace(self.runner, name, process)),
+            process,
+        )
         self.handles[name] = attached
         return attached
 
@@ -192,73 +244,42 @@ class Boxes:
         evidence: dict,
         remember: Callable[[str, dict | None], Awaitable[None]] | None = None,
     ) -> dict | None:
-        runtime = self.runtime()
-        info = await runtime.get_info(name)
-        before = evidence.get("process")
-        bound = instance_id
-        if not info and instance_id:
-            # A retry after removal may find no name. A missing name alone
-            # is insufficient if the SDK can still resolve the bound ID.
-            if not before and not evidence.get("inactive"):
-                return None
-        if info:
-            if instance_id and info.id != instance_id:
-                raise ValueError("Refusing to stop unrelated box")
-            instance_id = info.id
-            if info.state.pid:
-                try:
-                    observed = process_identity(info.state.pid)
-                except (ProcessLookupError, FileNotFoundError):
-                    observed = None
-                if before and before != observed and still_running(before):
-                    return None
-                before = observed or before
-            if info.state.status == "running":
-                box = await runtime.get(info.id)
-                if box is not None:
-                    await box.stop()
-                info = await runtime.get_info(instance_id)
-            # BoxLite retains failed starts for diagnosis. The SDK only
-            # permits non-forced removal of an inactive instance with no PID.
-            if info and (
-                info.id != instance_id
-                or info.state.status not in {"stopped", "configured", "failed"}
-                or info.state.pid is not None
-            ):
-                return None
-        if before and still_running(before):
+        config = evidence.get("policy") or policy(self.runner.settings)
+        process = evidence.get("process")
+        if process and "engine" not in process:
+            raise ValueError("Drain legacy bindings before upgrading")
+        result = await self.runner.call(
+            "halt", name, instance=instance_id, process=process, config=config
+        )
+        if result:
+            instance_id = str(result["id"])
+            process = result["process"]
+            if remember and not evidence.get("inactive"):
+                await remember(instance_id, process)
+        elif instance_id and not evidence.get("inactive"):
             return None
         self.handles.pop(name, None)
-        if info and instance_id:
-            # A worker can die between create/start and recording its handle.
-            # Persist the identity before removal takes away the lookup by name.
-            if remember and (not bound or before != evidence.get("process")):
-                await remember(instance_id, before)
-            await runtime.remove(instance_id, force=False)
-        if await runtime.get_info(name) or (
-            instance_id and await runtime.get_info(instance_id)
-        ):
-            return None
+        await self.runner.call("remove", name, instance=instance_id, config=config)
         return {
             "instance_id": instance_id,
-            "process": before,
+            "process": process,
             "removed": True,
-            "exited": True if before else None,
+            "exited": True if process else None,
         }
 
     async def shutdown(self):
-        # The SDK default belongs to the process. Its shutdown() permanently
-        # disables creation. Stop guests in our dedicated home, retaining their
-        # disks and bindings for replay. Only task settlement may remove them.
-        if self._runtime is None:
-            return
         try:
-            async with AsyncExitStack() as stops:
-                for info in await self._runtime.list_info():
-                    if info.state.status == "running":
-                        box = await self._runtime.get(info.id)
-                        if box is not None:
-                            stops.push_async_callback(box.stop)
+            # A missing guest must not cancel unrelated pause requests.
+            results = await asyncio.gather(
+                *(
+                    self.runner.call("pause", name, process=handle.process)
+                    for name, handle in self.handles.items()
+                ),
+                return_exceptions=True,
+            )
+            errors = [r for r in results if isinstance(r, BaseException)]
+            if errors:
+                raise BaseExceptionGroup("Sandbox pause failed", errors)
         finally:
             self.handles.clear()
-            self._runtime = None
+            await self.runner.close()

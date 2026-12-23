@@ -156,11 +156,7 @@ def deliver_result(
 
 
 def matches(row: Artifact, grant: dict) -> bool:
-    return (row.id, row.name, row.digest) == (
-        grant["id"],
-        grant["name"],
-        grant["digest"],
-    )
+    return all(grant[key] == value for key, value in row.grant.items())
 
 
 def _validate_document(schema: object, data: bytes) -> str:
@@ -224,12 +220,7 @@ async def publish_selection(
         if selected.kind == "present":
             if row.task_id != task.id or row.conversation_id != task.conversation_id:
                 raise ValueError("Invalid published file")
-            item = {
-                "id": row.id,
-                "name": row.name,
-                "digest": row.digest,
-                "size": row.size,
-            }
+            item = {**row.grant, "size": row.size}
         elif selected.kind != "input" or not any(
             matches(row, g) for g in task.inputs.execution_spec["grants"]
         ):

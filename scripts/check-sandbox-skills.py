@@ -13,7 +13,7 @@ from pathlib import Path
 from orchmesh.config import Settings
 from orchmesh.platform.boxes import Boxes, image_path, policy
 from orchmesh.platform.builtin_skills import bundles
-from orchmesh.platform.skills import unpack
+from orchmesh.platform.sandboxes import stage
 
 PROBE = r"""
 import json, pathlib, subprocess, sys, zipfile
@@ -28,6 +28,11 @@ def run(*args):
     return result.stdout.strip()
 
 run('python', '-c', 'import sys; assert sys.version_info.major == 3')
+assert run('node', '-p', '6 * 7') == '42'
+pathlib.Path('/tmp/check.cc').write_text('int main() {return 0;}')
+for directory in ('/workspace', '/tmp'):
+    run('g++', '/tmp/check.cc', '-o', directory + '/check')
+    run(directory + '/check')
 run('python3', '-m', 'scripts.quick_validate', str(root))
 run('python3', '-m', 'scripts.package_skill', str(root), '/tmp/dist')
 package = pathlib.Path('/tmp/dist/skill-creator.skill')
@@ -55,50 +60,45 @@ async def main():
     parser.add_argument("--image", type=Path)
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="orchmesh-skill-check-") as temp:
-        root = Path(temp) / "grants"
-        root.mkdir(mode=0o700)
+        key = "orch-skill-" + uuid.uuid4().hex
+        root = Path(temp).resolve() / "grants" / key
+
         settings = Settings(
             _env_file=None,
             data_dir=Path(temp),
             sandbox_dependency_hosts=[],
             sandbox_image_dir=args.image or image_path(Settings()),
         )
-        for name in ("skills", "inputs", "seed"):
-            (root / name).mkdir()
-        unpack(bundles()["skill-creator"]["files"], root / "skills" / "skill-creator")
+        stage(
+            root, [("skill-creator", bundles()["skill-creator"]["files"])], [], None, 0
+        )
         config = policy(settings)
         boxes = Boxes(settings)
-        key = "orchmesh-skill-check-" + uuid.uuid4().hex
         try:
             box = await boxes.acquire(key, None, root, config)
             result = await box.workspace.run(["python3", "-I", "-c", PROBE], timeout=60)
             if result.exit_code:
                 raise RuntimeError(result.stderr)
             print(json.loads(result.stdout))
+        except BaseException:
+            await boxes.stop(key, None, {"policy": config})
+            raise
         finally:
             await boxes.shutdown()
-        other = Boxes(settings.model_copy(update={"data_dir": Path(temp) / "other"}))
-        try:
-            other.runtime()
-        except RuntimeError as exc:
-            assert "requires a new process" in str(exc)
-        else:
-            raise AssertionError("Changing home must not reuse the first VM directory")
-        # A later worker in this process can recover the stopped disk and
-        # still create another VM. An SDK runtime shutdown would break both.
         reopened = Boxes(settings)
         next_key = key + "-next"
         try:
-            info = await reopened.runtime().get_info(key)
-            assert info.state.status == "stopped" and info.state.pid is None
-            resumed = await reopened.acquire(key, box.id, root, config)
-            assert resumed.id == box.id
+            resumed = await reopened.acquire(key, box.id, root, config, box.process)
+            assert resumed.process == box.process
             check = await resumed.workspace.run(["cat", "/workspace/probe"], timeout=20)
             assert check.exit_code == 0 and check.stdout == "before shutdown"
             proof = await reopened.stop(key, resumed.id, {"process": resumed.process})
             assert proof and proof["removed"] and proof["exited"]
-            next_box = await reopened.acquire(next_key, None, root, config)
-            check = await next_box.workspace.run(
+            next_root = root.parent / next_key
+            for folder in ("skills", "inputs", "seed"):
+                (next_root / folder).mkdir(parents=True)
+            other = await reopened.acquire(next_key, None, next_root, config)
+            check = await other.workspace.run(
                 ["test", "!", "-e", "/workspace/probe"], timeout=20
             )
             assert check.exit_code == 0
@@ -106,7 +106,7 @@ async def main():
             assert proof and proof["removed"] and proof["exited"]
         finally:
             await reopened.shutdown()
-        print("PASS same BoxLite disk and a new VM after local shutdown")
+        print("PASS resumed gVisor instance and isolated fresh workspace")
 
 
 if __name__ == "__main__":

@@ -1,23 +1,56 @@
 """The local exit signal must never let cleanup race a still-running tool."""
 
 import asyncio
+from types import SimpleNamespace
 
 import pytest
 
 
-async def test_incompatible_vm_directory_is_rejected_before_bootstrap(
+async def test_changed_sandbox_directory_is_rejected_before_bootstrap(
     app, tmp_path, monkeypatch
 ):
-    from orchmesh.platform import boxes, worker
+    from orchmesh.platform import worker
 
     async def unexpected_bootstrap(session):
         pytest.fail("No work may start against the previous worker's VM directory")
 
-    monkeypatch.setattr(boxes, "_default_home", tmp_path / "previous")
+    monkeypatch.setattr(
+        app.state.manager.sandboxes.boxes, "data", tmp_path / "previous"
+    )
     monkeypatch.setattr(worker, "ensure_builtins", unexpected_bootstrap)
-    with pytest.raises(RuntimeError, match="Changing BoxLite home"):
+    with pytest.raises(RuntimeError, match="Sandbox data directory changed"):
         async with app.router.lifespan_context(app):
             pytest.fail("The worker must refuse the wrong VM directory")
+
+
+async def test_shutdown_waits_for_all_pauses_and_reports_failures(app, monkeypatch):
+    boxes = app.state.manager.sandboxes.boxes
+    for name in ("missing", "running", "changed"):
+        boxes.handles[name] = SimpleNamespace(process={"id": name})
+    finished = []
+
+    async def pause(action, name, *, process):
+        assert action == "pause" and process == {"id": name}
+        if name == "missing":
+            raise ValueError(name)
+        # The first failure reaches the supervisor while these RPCs are pending.
+        await asyncio.sleep(0)
+        finished.append(name)
+        if name == "changed":
+            raise RuntimeError(name)
+        return {}
+
+    async def close():
+        finished.append("closed")
+
+    monkeypatch.setattr(boxes.runner, "call", pause)
+    monkeypatch.setattr(boxes.runner, "close", close)
+    with pytest.raises(ExceptionGroup) as errors:
+        await boxes.shutdown()
+    assert sorted(finished[:-1]) == ["changed", "running"]
+    assert finished[-1] == "closed"
+    assert not boxes.handles
+    assert {str(e) for e in errors.value.exceptions} == {"missing", "changed"}
 
 
 async def test_stop_waits_for_cancelled_model_cleanup_and_frees_capacity(app):

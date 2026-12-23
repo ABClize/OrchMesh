@@ -1,4 +1,4 @@
-"""Transfer plain data across the VM boundary. Never extract a workspace on the host."""
+"""Transfer plain files across the sandbox. Never extract a workspace on the host."""
 
 import asyncio
 import base64
@@ -157,7 +157,7 @@ with open(path,'rb') as f:
 
 
 async def read_guest(ws: Workspace, path: str, limit: int) -> bytes:
-    # Stay below BoxLite's per-pipe buffer. Bound the result even if the guest
+    # Keep transfers below the command output cap. Bound the result even if the guest
     # lies about file size or replaces a file with an infinite stream.
     chunk = 384 * 1024
     data = bytearray()

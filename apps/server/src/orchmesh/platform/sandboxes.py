@@ -1,4 +1,4 @@
-"""Bind one active guest to a task. Keep VM work outside database transactions."""
+"""Bind one active guest to a task. Keep guest work outside database transactions."""
 
 import asyncio
 import base64
@@ -54,9 +54,10 @@ def stage(
     *,
     installed: set[str] | None = None,
 ) -> None:
-    if root.is_symlink():
+    if root.is_symlink() or root.parent.is_symlink():
         raise ValueError("Invalid grant directory")
-    root.mkdir(parents=True, exist_ok=True, mode=0o700)
+    root.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    root.mkdir(exist_ok=True, mode=0o700)
     for folder in ("inputs", "skills", "seed"):
         if (root / folder).is_symlink():
             raise ValueError("Invalid grant directory")
@@ -69,7 +70,7 @@ def stage(
             packages[root / "skills" / name / safe_path(relative)] = encoded
 
     # On boot or takeover, reconcile the complete mount before writing to it.
-    # A live VM only gains inputs, with the other two directories unchanged.
+    # A live guest only gains inputs, with the other two directories unchanged.
     expected = {root / "inputs" / g["id"] / g["name"] for g, _ in inputs}
     expected.update(packages)
     if seed:
@@ -109,6 +110,20 @@ def stage(
             raise ValueError("Checkpoint changed")
         workfiles.validate_archive(data, limit)
         workfiles.install_blob(root / "seed" / "workspace.zip", data)
+
+    # Some shared filesystems report host UIDs as root inside runsc. Only
+    # staged copies below the private grants parent are sandbox-readable.
+    if root.parent.name == "grants":
+        if root.parent.stat().st_mode & 0o077:
+            raise ValueError("Grant parent must be private")
+        for target in expected:
+            if target.is_symlink() or target.stat().st_nlink != 1:
+                raise ValueError("Invalid staged grant")
+            target.chmod(0o444)
+        for folder in directories:
+            if folder == root or root in folder.parents:
+                folder.chmod(0o755)
+        root.chmod(0o755)
 
 
 class Sandboxes:
@@ -154,7 +169,7 @@ class Sandboxes:
                     raise NoLongerActive
                 return last
             if last and not last.released_at:
-                raise ValueError("Previous writer still owns a VM")
+                raise ValueError("Previous writer still owns a guest")
             # Also serialize new admissions across PostgreSQL connections.
             # An unconfirmed shutdown, even after a crash, still consumes a slot.
             if session.get_bind().dialect.name == "postgresql":
@@ -206,8 +221,7 @@ class Sandboxes:
                     session, task.definition.get("skills", [])
                 )
                 skills = [(rev.definition["name"], rev.files) for rev in revisions]
-            grants = task.inputs.execution_spec["grants"]
-            fixed = {g["id"]: g for g in grants}
+            fixed = task.frozen_grants
             sources = await collected_outputs(
                 session, task.owner_id, task.conversation_id, [task.id]
             )
@@ -223,7 +237,7 @@ class Sandboxes:
             )
             available = set()
             for source in rows:
-                grant = {"id": source.id, "name": source.name, "digest": source.digest}
+                grant = source.grant
                 if fixed.pop(source.id, grant) != grant:
                     raise ValueError("Input changed")
                 available.add(source.id)
@@ -256,11 +270,13 @@ class Sandboxes:
         installed = await self.prepare(
             token, binding, root, reattach=name not in self.boxes.handles
         )
-        attached = await self.boxes.acquire(name, binding.instance_id, root, config)
+        attached = await self.boxes.acquire(
+            name, binding.instance_id, root, config, binding.evidence.get("process")
+        )
         if not binding.instance_id and binding.checkpoint_ref:
             await workfiles.restore(attached.workspace)
         async with self.db.sessions.begin() as session:
-            # Also remember a newly booted shim if stop raced with startup.
+            # Also remember a newly started sandbox if stop raced with startup.
             task = await locked_task(session, token.task_id, token.owner)
             row = await latest(session, task.id)
             if not row or row.creation_key != name or row.released_at:
@@ -292,14 +308,7 @@ class Sandboxes:
             except (PlatformToolError, SQLAlchemyError, NoLongerActive):
                 raise
             except Exception as exc:
-                from boxlite import ImageError, StorageError
-
                 failure("workspace.open", exc, task_id=token.task_id)
-                if isinstance(exc, (StorageError, ImageError)):
-                    raise PlatformToolError(
-                        "SANDBOX_STORAGE",
-                        "未执行请求。请检查沙盒镜像是否完整、存储空间和访问权限。",
-                    ) from None
                 raise PlatformToolError(
                     "WORKSPACE_UNAVAILABLE",
                     "沙盒不可用，未执行请求。请检查本机镜像、权限和资源。",
@@ -345,7 +354,7 @@ class Sandboxes:
                 pending = await outstanding(session, tid)
             name = binding.creation_key
             root = self.data / "grants" / name
-            # A crash after shutdown must not boot a fresh VM or overwrite the
+            # A crash after shutdown must not boot a fresh guest or overwrite the
             # candidate. Persist the decision before issuing any stop request.
             if not binding.evidence.get("closing"):
                 change = {}

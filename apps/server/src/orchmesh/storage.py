@@ -404,6 +404,13 @@ class Task(Base):
         return self.inputs.execution_spec.get("agent_id")
 
     @property
+    def frozen_grants(self) -> dict[str, dict]:
+        """Staging can consume this fresh index without mutating the frozen input."""
+        spec = self.inputs.execution_spec
+        grants = spec.get("grants", []) if self.legacy else spec["grants"]
+        return {grant["id"]: grant.copy() for grant in grants}
+
+    @property
     def delegable_input_ids(self) -> set[str]:
         """Only a root may forward its inputs. A child receives read access."""
         if self.parent_id or "collaboration" not in self.definition.get("tools", []):
@@ -544,6 +551,11 @@ class Artifact(Base):
     created_at: Mapped[str] = mapped_column(
         default=lambda: datetime.now(UTC).isoformat()
     )
+
+    @property
+    def grant(self) -> dict[str, str]:
+        """File identity frozen at admission, after ownership is checked."""
+        return {"id": self.id, "name": self.name, "digest": self.digest}
 
 
 class Memory(Base):

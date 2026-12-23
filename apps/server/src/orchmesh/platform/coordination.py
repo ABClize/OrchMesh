@@ -36,6 +36,20 @@ class NoLongerActive(Exception):
     """This decision has lost its write authority. It must not publish a failure."""
 
 
+class ResultUnavailable(PlatformToolError):
+    """Unknown, private, revoked and unverifiable deliveries look identical."""
+
+    def __init__(self):
+        super().__init__(
+            "TASK_UNAVAILABLE",
+            "请用 list_agent_tasks 核对编号。仅可领取已委派或已复用且仍获授权的结果。",
+        )
+        self.args = ()  # DBOS replays this no-argument constructor.
+
+    def as_result(self) -> dict[str, str]:
+        return {"error": self.code, "message": self.public_message}
+
+
 @dataclass(frozen=True)
 class Claim:
     task_id: str
@@ -116,7 +130,6 @@ async def authorized(
 
 async def require_resources(session: AsyncSession, task: Task) -> None:
     """Recheck mandatory resources before sending context or publishing a result."""
-    spec = task.inputs.execution_spec
     await require_mcp_access(session, task)
     await require_skills(session, task)
     if "collaboration" in task.definition.get("tools", []):
@@ -136,14 +149,15 @@ async def require_resources(session: AsyncSession, task: Task) -> None:
         )
         if borrowed and borrowed != set(await current_shares(session, borrowed)):
             raise PlatformToolError("SHARE_REVOKED", "已领取的共享结果授权已失效。")
-    if not task.parent_id and spec.get("grants"):
-        ids = {g["id"] for g in spec["grants"]}
-        if await revoked_root_files(session, task.owner_id, ids):
+    expected = task.frozen_grants
+    if not expected:
+        return
+    if not task.parent_id:
+        if await revoked_root_files(session, task.owner_id, set(expected)):
             raise PlatformToolError("INPUT_REVOKED", "已借用的文件授权已失效。")
-    elif task.parent_id and spec.get("grants"):
+    else:
         # A borrowed delivery can be withdrawn after it was delegated.
         parent = await session.scalar(same_tree(task).where(Task.id == task.parent_id))
-        expected = {g["id"]: g for g in spec["grants"]}
         if (
             not parent
             or await delegable_files(session, parent, set(expected)) != expected
@@ -487,10 +501,10 @@ async def collect_result(
         .limit(1)
     )
     if not task or not assignment:
-        raise HTTPException(404, "Task not found")
+        raise ResultUnavailable
     borrowed = task.parent_id != actor.id
     if borrowed and task.id not in await _shared(session, actor, [task]):
-        raise HTTPException(404, "Task not found")
+        raise ResultUnavailable
     # First collection grants access to the attached files. Already granted
     # reads and progress checks stay available during an unresolved write.
     if (
@@ -514,7 +528,7 @@ async def collect_result(
                 or source.get("format") != "json"
                 or source.get("schema_digest") != identity(schema)
             ):
-                raise HTTPException(404, "Verified delivery unavailable")
+                raise ResultUnavailable
         if source:
             try:
                 text = await original(
@@ -526,7 +540,7 @@ async def collect_result(
                     source,
                 )
             except ValueError:
-                raise HTTPException(404, "Original unavailable") from None
+                raise ResultUnavailable from None
             data["original"] = source
         data.update(
             result_page(

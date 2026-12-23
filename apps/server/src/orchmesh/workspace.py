@@ -1,12 +1,15 @@
-"""Authenticated, read-only access through pinned directory descriptors (Linux)."""
+"""Authenticated, read-only access through pinned directory descriptors."""
 
 import mimetypes
 import os
 import stat
 import uuid
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated
 
+import anyio
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
@@ -22,17 +25,25 @@ MAX_FILE = 20 * 1024 * 1024
 
 
 class OpenFileResponse(FileResponse):
-    """Release the pinned descriptor even if the client disconnects."""
+    """Stream the authorized descriptor, never a path that can be replaced."""
 
-    def __init__(self, fd: int, **kwargs):
-        self.fd = fd
-        super().__init__(f"/proc/self/fd/{fd}", **kwargs)
+    def __init__(self, fd: int, *, stat_result: os.stat_result, **kwargs):
+        self.file = os.fdopen(fd, "rb")
+        super().__init__("", stat_result=stat_result, **kwargs)
+
+    # Starlette 1.10 uses this hook for full, single- and multi-range reads.
+    @asynccontextmanager
+    async def _open_file(self) -> AsyncIterator[anyio.AsyncFile[bytes]]:
+        yield anyio.wrap_file(self.file)
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        try:
+        # Pathsend bypasses _open_file. Keep other extensions and the caller's
+        # scope intact, and close even when no body is read (HEAD, 416).
+        with self.file:
+            extensions = dict(scope.get("extensions", {}))
+            extensions.pop("http.response.pathsend", None)
+            scope = {**scope, "extensions": extensions}
             await super().__call__(scope, receive, send)
-        finally:
-            os.close(self.fd)
 
 
 class Entry(BaseModel):

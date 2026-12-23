@@ -139,3 +139,18 @@ async def test_forwarding_a_fork_grant_rejects_a_new_revision(app, tmp_path, fie
         with pytest.raises(HTTPException) as error:
             await file_grants(session, branch, parent, [row.id])
         assert error.value.status_code == 404
+
+
+def test_execution_grant_index_is_disposable_without_editing_frozen_inputs(tmp_path):
+    row = upload(tmp_path)
+    expected = {"id": row.id, "name": "价格.csv", "digest": row.digest}
+    task = task_row(row.owner_id, row.conversation_id, grants=[row.grant])
+    remaining = task.frozen_grants
+    grant = remaining.pop(row.id)
+    assert grant == expected
+    grant["name"] = "rewritten.csv"
+    assert not remaining
+    # Staging consumes its own index. A subsequent turn still verifies the
+    # original name and digest, even if the source has since changed.
+    row.name = "other.csv"
+    assert task.frozen_grants == {row.id: expected}

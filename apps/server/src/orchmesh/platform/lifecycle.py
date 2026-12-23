@@ -15,6 +15,7 @@ from .artifacts import publish
 from .coordination import (
     Claim,
     NoLongerActive,
+    ResultUnavailable,
     authorized,
     claim,
     collect_result,
@@ -171,7 +172,7 @@ async def _settle(
 
 
 async def confirm_stop(session: AsyncSession, dispatch: Dispatch, tid: str) -> None:
-    """The control workflow has revoked the worker and verified VM exit."""
+    """The control workflow has revoked the worker and verified guest exit."""
     task = await locked_task(session, tid)
     if task.outcome == "cancelled":
         return
@@ -368,11 +369,6 @@ async def advance(
             except ModelRetry as exc:
                 # Pydantic AI handles a deferred retry on the original call ID.
                 results[row.call_id] = ModelRetry(exc.message)
-            except HTTPException as exc:
-                if exc.status_code != 404:
-                    raise
-                results[row.call_id] = {
-                    "error": "TASK_UNAVAILABLE",
-                    "message": "交付或授权已不可用。",
-                }
+            except ResultUnavailable as exc:
+                results[row.call_id] = exc.as_result()
     return Resume(token=token, results=results)

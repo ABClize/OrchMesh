@@ -2,12 +2,10 @@
 
 import hashlib
 import io
-import os
 import stat
 import uuid
 import zipfile
 from contextlib import aclosing, asynccontextmanager
-from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -114,28 +112,15 @@ def test_input_staging_is_repeatable_and_verifies_id_path_and_digest(tmp_path):
         stage(root, [], [(grant, source)], None, 0)
 
 
-async def test_losing_the_box_name_does_not_release_a_registered_disk(tmp_path):
+async def test_disappearance_without_confirmed_exit_does_not_release(tmp_path):
     box = boxes.Boxes(Mock(data_dir=tmp_path))
-    runtime = AsyncMock()
-    box._runtime = runtime
-    runtime.get_info.side_effect = lambda key: (
-        SimpleNamespace(id="disk") if key == "disk" else None
-    )
-    old = {**boxes.process_identity(os.getpid()), "boot": "old boot"}
-    assert await box.stop("name", "disk", {"process": old}) is None
-    runtime.remove.assert_not_called()
-
-
-async def test_removal_must_hide_both_the_name_and_the_original_disk_id(tmp_path):
-    box = boxes.Boxes(Mock(data_dir=tmp_path))
-    runtime = AsyncMock()
-    box._runtime = runtime
-    disk = SimpleNamespace(id="disk", state=SimpleNamespace(status="stopped", pid=None))
-    runtime.get_info.side_effect = lambda key: (
-        disk if key == "disk" or not runtime.remove.await_count else None
-    )
-    assert await box.stop("name", "disk", {}) is None
-    runtime.remove.assert_awaited_once_with("disk", force=False)
+    box.runner.call = AsyncMock(return_value={})
+    evidence = {"policy": {"engine": "one"}, "process": {"engine": "one", "id": "disk"}}
+    assert await box.stop("orch-name", "disk", evidence) is None
+    assert box.runner.call.await_count == 1
+    evidence["inactive"] = True
+    proof = await box.stop("orch-name", "disk", evidence)
+    assert proof and proof["removed"] and proof["exited"]
 
 
 async def test_stop_recovers_disk_created_before_the_worker_could_bind_it(
@@ -146,25 +131,31 @@ async def test_stop_recovers_disk_created_before_the_worker_could_bind_it(
     async with aclosing(await authenticated(app)) as client:
         _, _, tid = await admit(manager, client)
         token = await start(manager, tid)
-        monkeypatch.setattr(boxes, "policy", lambda _: {})
+        monkeypatch.setattr(boxes, "policy", lambda _: {"engine": "one"})
         await sandbox.reserve(token)
-        disk = SimpleNamespace(
-            id="disk", state=SimpleNamespace(status="failed", pid=None)
+        calls = AsyncMock(
+            side_effect=[
+                {"id": "disk", "process": None},
+                RuntimeError("lost remove response"),
+                {},
+                {},
+            ]
         )
-        runtime = AsyncMock()
-        sandbox.boxes._runtime = runtime
-        runtime.get_info.side_effect = lambda key: (
-            disk if key == "disk" or not runtime.remove.await_count else None
-        )
-        assert await sandbox.release(tid, token) is None
+        monkeypatch.setattr(sandbox.boxes.runner, "call", calls)
+        with pytest.raises(RuntimeError, match="lost remove"):
+            await sandbox.release(tid, token)
         async with manager.db.sessions() as session:
             row = await session.get(SandboxBinding, (tid, token.epoch))
             assert not row.released_at and row.instance_id == "disk"
-        assert await sandbox.release(tid, token) is None
-        runtime.get_info.side_effect = None
-        runtime.get_info.return_value = None
+            assert row.evidence["inactive"] and row.evidence["closing"]
         assert await sandbox.release(tid, token) == {}
-        runtime.remove.assert_awaited_once_with("disk", force=False)
+        assert [call.args[0] for call in calls.await_args_list] == [
+            "halt",
+            "remove",
+            "halt",
+            "remove",
+        ]
+        assert calls.await_args_list[-1].kwargs["instance"] == "disk"
 
 
 @pytest.mark.parametrize(

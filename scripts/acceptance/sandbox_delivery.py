@@ -1,4 +1,4 @@
-"""Verify explicit collection into a live VM, later tasks and historical forks."""
+"""Verify explicit collection into a live sandbox, later tasks and historical forks."""
 
 import json
 import re
@@ -251,7 +251,7 @@ def check(app, db, model):
         delegable_file_ids=[model.scenario.allowed],
     )["id"]
     assert app.wait(cid, tid, seconds=90)["result"] == "scope confirmed"
-    print("PASS only the selected upload reached the child model and VM")
+    print("PASS only the selected upload reached the child model and sandbox")
 
 
 def one_slot(app, db, scenario):
@@ -346,7 +346,7 @@ def revoke_live_skill(app, db):
     _, resumed = app.start("CHECK_BASE", "after-emergency", cid)
     assert app.wait(cid, resumed)["result"] == "restored"
     assert guest(db, resumed)["instance_id"] != guest(db, running)["instance_id"]
-    print("PASS emergency Skill revocation interrupts VM, retains only prior workspace")
+    print("PASS Skill revocation interrupts sandbox, retains only prior workspace")
 
 
 if __name__ == "__main__":

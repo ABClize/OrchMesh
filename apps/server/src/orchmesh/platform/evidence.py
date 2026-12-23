@@ -110,7 +110,7 @@ async def _commands(session, task, roots):
     if not candidates:
         return set()
     skills = await available_skills(session, task, historical=True)
-    fixed = {g["id"]: g for g in task.inputs.execution_spec["grants"]}
+    fixed = task.frozen_grants
     for key in await revoked_root_files(session, task.owner_id, fixed.keys()):
         del fixed[key]
     live = {}
@@ -194,7 +194,7 @@ async def _receipts(session, task, roots):
 async def _reports(session, task, roots, directory):
     if "collaboration" not in task.definition.get("tools", []):
         return
-    grants = {g["id"]: g for g in task.inputs.execution_spec.get("grants", [])}
+    grants = task.frozen_grants
     callers = [tid for tid, row in roots.items() if "collaboration" in row.tools]
     if not callers:
         return

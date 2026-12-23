@@ -58,9 +58,8 @@ async def test_result_requires_explicit_owned_terminal_read(app):
         assert not ({"prompt", "messages", "model", "inputs"} & after.keys())
         new_cid = (await client.post("/api/conversations")).json()["id"]
         foreign = await service.admit(root.owner, new_cid, "Separate", "other")
-        with pytest.raises(HTTPException) as err:
+        with pytest.raises(PlatformToolError, match="TASK_UNAVAILABLE"):
             await task_result(service, root, foreign)
-        assert err.value.status_code == 404
         async with service.db.sessions.begin() as session:
             p = await pause(
                 session,
@@ -304,7 +303,7 @@ async def test_only_callers_can_collect_or_forward_a_delivery(app):
 
         # Waiting on the same root, knowing the id and having collaboration rights
         # do not confer access. Even the author must first collect the result.
-        with pytest.raises(HTTPException):
+        with pytest.raises(PlatformToolError, match="TASK_UNAVAILABLE"):
             await task_result(service, right, left.task_id)
         with pytest.raises(HTTPException):
             await forward(right)
@@ -329,7 +328,7 @@ async def test_only_callers_can_collect_or_forward_a_delivery(app):
         assert (await forward(right))["task_id"] == saved["task_id"]
         async with service.db.sessions.begin() as session:
             (await session.get(Artifact, "delivery")).digest = "changed"
-        with pytest.raises(HTTPException):
+        with pytest.raises(PlatformToolError, match="TASK_UNAVAILABLE"):
             await task_result(service, right, saved["task_id"])
         assert "清单复核" not in str(await task_statuses(service, right))
 

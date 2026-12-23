@@ -1,0 +1,144 @@
+name: orchmesh-production
+
+x-service: &service
+  runtime: runc
+  restart: unless-stopped
+  user: "${ORCHMESH_UID:?Set the data owner UID}:${ORCHMESH_GID:?Set the data owner GID}"
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  init: true
+  tmpfs:
+    - /tmp:rw,nosuid,nodev,mode=1777
+
+# Pass exactly the shared policy to the runner, never the app's env_file.
+x-policy: &policy
+  ORCHMESH_DATA_DIR: ${ORCHMESH_DATA_DIR:?Set an absolute host data directory}
+  ORCHMESH_SANDBOX_SOCKET: /run/orchmesh/runner.sock
+  ORCHMESH_SANDBOX_IMAGE_DIR: ${ORCHMESH_DATA_DIR}/images/current
+  ORCHMESH_SANDBOX_DEPENDENCY_HOSTS: ${ORCHMESH_SANDBOX_DEPENDENCY_HOSTS:-[]}
+  ORCHMESH_SANDBOX_MEMORY_MIB: ${ORCHMESH_SANDBOX_MEMORY_MIB:-1024}
+  ORCHMESH_MAX_ACTIVE_SANDBOXES: ${ORCHMESH_MAX_ACTIVE_SANDBOXES:-4}
+  ORCHMESH_PUBLIC_DNS_URL: ${ORCHMESH_PUBLIC_DNS_URL:-}
+
+services:
+  db:
+    image: postgres:16.10
+    runtime: runc
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: orchmesh
+      POSTGRES_PASSWORD: ${ORCHMESH_DB_PASSWORD:?Set a URL-safe database password}
+    configs:
+      - source: initial_roles
+        target: /docker-entrypoint-initdb.d/01-roles.sql
+    volumes:
+      - postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "orchmesh", "-d", "orchmesh"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  runner:
+    <<: *service
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+      target: runner
+    networks: [runner]
+    group_add:
+      - "${ORCHMESH_DOCKER_GID:?Set the Docker socket GID}"
+    environment: *policy
+    volumes:
+      - type: bind
+        source: ${ORCHMESH_DOCKER_SOCKET:-/var/run/docker.sock}
+        target: /var/run/docker.sock
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${ORCHMESH_DATA_DIR}/grants
+        target: ${ORCHMESH_DATA_DIR}/grants
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${ORCHMESH_DATA_DIR}/images
+        target: ${ORCHMESH_DATA_DIR}/images
+        read_only: true
+        bind: {create_host_path: false}
+      - type: volume
+        source: ipc
+        target: /run/orchmesh
+        volume: {nocopy: true}
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          test -s "$${ORCHMESH_SANDBOX_IMAGE_DIR}/runtime.json" &&
+          docker info --format '{{if .Runtimes.runsc}}ok{{end}}' | grep -qx ok &&
+          python -c 'import os,socket; socket.socket(socket.AF_UNIX).connect(os.environ["ORCHMESH_SANDBOX_SOCKET"])'
+      interval: 10s
+      timeout: 5s
+      retries: 6
+
+  app:
+    <<: *service
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+      target: app
+    depends_on:
+      db: {condition: service_healthy}
+      runner: {condition: service_healthy}
+    env_file: ${ORCHMESH_ENV_FILE:?Set the absolute path to the app env file}
+    environment:
+      <<: *policy
+      ORCHMESH_DATABASE_URL: postgresql+psycopg://orchmesh:${ORCHMESH_DB_PASSWORD}@db:5432/orchmesh
+      ORCHMESH_HOST: 0.0.0.0
+      ORCHMESH_PORT: 8000
+    ports:
+      - "127.0.0.1:${ORCHMESH_PORT:-8000}:8000"
+    volumes:
+      - type: bind
+        source: ${ORCHMESH_DATA_DIR}
+        target: ${ORCHMESH_DATA_DIR}
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${ORCHMESH_DATA_DIR}/images
+        target: ${ORCHMESH_DATA_DIR}/images
+        read_only: true
+        bind: {create_host_path: false}
+      - type: volume
+        source: ipc
+        target: /run/orchmesh
+        read_only: true
+        volume: {nocopy: true}
+    stop_grace_period: 60s
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=3).read()"
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+configs:
+  # Only on the first start of a fresh PG volume. Administration stays local.
+  initial_roles:
+    content: |
+      \getenv password POSTGRES_PASSWORD
+      CREATE ROLE orchmesh LOGIN PASSWORD :'password';
+      ALTER DATABASE orchmesh OWNER TO orchmesh;
+      ALTER ROLE postgres PASSWORD NULL;
+
+networks:
+  runner:
+
+volumes:
+  postgres:
+  ipc:
+    driver: local
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: "size=1m,nosuid,nodev,noexec,mode=0700,uid=${ORCHMESH_UID},gid=${ORCHMESH_GID}"

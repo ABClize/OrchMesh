@@ -190,25 +190,15 @@ async def get_task_result(
         "file_offset": file_offset,
         "file_limit": file_limit,
     }
-    try:
-        result = await task_result(
-            ctx.deps.app, ctx.deps.turn.token, task_id, **selectors
-        )
-        if result.get("status") in ACTIVE:
-            raise CallDeferred(
-                metadata={
-                    "wait": {
-                        "task_ids": [task_id],
-                        "mode": "all",
-                        "collect": selectors,
-                    }
+    result = await task_result(ctx.deps.app, ctx.deps.turn.token, task_id, **selectors)
+    if result.get("status") in ACTIVE:
+        raise CallDeferred(
+            metadata={
+                "wait": {
+                    "task_ids": [task_id],
+                    "mode": "all",
+                    "collect": selectors,
                 }
-            )
-        return result
-    except HTTPException as exc:
-        if exc.status_code != 404:
-            raise
-        raise PlatformToolError(
-            "TASK_UNAVAILABLE",
-            "请用 list_agent_tasks 核对编号。仅可领取自己委派或已复用任务的结果。",
-        ) from None
+            }
+        )
+    return result

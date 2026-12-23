@@ -1,4 +1,4 @@
-"""Paid opt-in end-to-end check with synthetic data, a real model and local KVM."""
+"""Paid opt-in end-to-end check with synthetic data, a real model and local gVisor."""
 
 import secrets
 import sys

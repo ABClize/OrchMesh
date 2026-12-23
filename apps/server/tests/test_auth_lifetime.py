@@ -27,9 +27,9 @@ async def test_streams_release_login_transaction_before_waiting(app, monkeypatch
         async def expire_on_next_check(token):
             session = resolve.await_args.args[1]
             transactions.append(session.in_transaction())
-            return False
+            return None
 
-        monkeypatch.setattr(auth, "valid_token", expire_on_next_check)
+        monkeypatch.setattr(auth, "stream_identity", expire_on_next_check)
         for path in (
             f"conversations/{cid}",
             f"conversations/{cid}/graph",

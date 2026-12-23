@@ -187,7 +187,7 @@ async def test_builtin_runtime_notes_are_only_sent_when_reading_the_bound_skill(
         )
         assert "scripts.package_skill" not in page
         assert page.startswith("2\t")
-        assert not (manager.settings.data_dir / "boxlite").exists()
+        assert not (manager.settings.data_dir / "grants").exists()
 
 
 async def test_custom_agent_reads_builtin_skill_without_author_notes(
@@ -224,4 +224,4 @@ async def test_custom_agent_reads_builtin_skill_without_author_notes(
             {"path": "/skills/skill-creator/SKILL.md", "limit": 1},
         )
         assert excerpt == "1\t---"
-        assert not (manager.settings.data_dir / "boxlite").exists()
+        assert not (manager.settings.data_dir / "grants").exists()

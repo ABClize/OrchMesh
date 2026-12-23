@@ -191,11 +191,8 @@ async def delegable_files(session, parent: Task, ids: set[str]) -> dict[str, dic
         return {}
     selected = parent.delegable_input_ids & ids
     selected -= await revoked_root_files(session, parent.owner_id, selected)
-    fixed = {
-        x["id"]: x
-        for x in parent.inputs.execution_spec["grants"]
-        if x["id"] in selected
-    }
+    frozen = parent.frozen_grants
+    fixed = {key: frozen[key] for key in selected if key in frozen}
     delivered = await collected_outputs(
         session, parent.owner_id, parent.conversation_id, [parent.id]
     )
@@ -214,7 +211,7 @@ async def delegable_files(session, parent: Task, ids: set[str]) -> dict[str, dic
     )
     available = {}
     for row in rows:
-        grant = {"id": row.id, "name": row.name, "digest": row.digest}
+        grant = row.grant
         if grant == fixed.get(row.id, grant):
             available[row.id] = grant
     return available
@@ -229,7 +226,7 @@ async def file_grants(session, conversation, parent, ids):
     rows = await conversation_files(session, conversation)
     if not set(ids).issubset(row.id for row in rows):
         raise HTTPException(404, "选中的协作文件不可用，请重新选择。")
-    return [{"id": row.id, "name": row.name, "digest": row.digest} for row in rows]
+    return [row.grant for row in rows]
 
 
 async def conversation_files(session: AsyncSession, conversation: Conversation):

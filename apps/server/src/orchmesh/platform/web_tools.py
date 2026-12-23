@@ -1,4 +1,4 @@
-"""Platform-controlled public retrieval. Never install search credentials in a VM."""
+"""Platform-controlled public retrieval. Never install search credentials in a guest."""
 
 import asyncio
 from collections.abc import Awaitable, Callable

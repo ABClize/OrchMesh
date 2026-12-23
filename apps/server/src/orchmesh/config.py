@@ -115,6 +115,7 @@ class Settings(BaseSettings):
     )
     db_password: SecretStr = SecretStr("")
     db_port: int = 5433
+    sandbox_socket: Path | None = None
     sandbox_image_dir: Path | None = None
     sandbox_dependency_hosts: list[str] = Field(default_factory=list)
     sandbox_memory_mib: int = Field(default=1024, ge=512, le=16384)

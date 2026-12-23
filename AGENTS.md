@@ -4,7 +4,7 @@
 
 OrchMesh creates, publishes, and runs reusable agents. Read `docs/architecture/agent-platform-v2.md` and `docs/development/task-runtime-v2.md` before changing execution ownership. The acceptance report distinguishes implemented behavior from remaining release gates.
 
-FastAPI owns authentication, versions, task ownership, delegation, answers, and file grants. DBOS owns durable scheduling, waiting and replay. Pydantic AI owns the agent loop and tool execution. Harness provides the PostgreSQL conversation store and BoxLite workspace adapter. Never introduce a second agent loop or recovery queue.
+FastAPI owns authentication, versions, task ownership, delegation, answers, and file grants. DBOS owns durable scheduling, waiting and replay. Pydantic AI owns the agent loop and tool execution. Harness provides the PostgreSQL conversation store and Docker workspace adapter. Never introduce a second agent loop or recovery queue.
 
 ## Project Structure
 
@@ -12,14 +12,14 @@ FastAPI owns authentication, versions, task ownership, delegation, answers, and 
 - `apps/server/migrations/platform_versions/` owns the PostgreSQL business schema. Use `apps/server/tests/` for deterministic tests and `scripts/acceptance/` for service-level acceptance.
 - `tools/skill-import/` contains the administrator-only importer. `tools/legacy-import/` is only for offline historical imports.
 - `apps/web/src/`: React UI, assistant-ui chat runtime, and generated API types.
-- `deploy/sandbox.Dockerfile` builds a local OCI filesystem for BoxLite. `compose.yaml` starts PostgreSQL.
+- `deploy/sandbox.Dockerfile` builds the gVisor task image. `compose.yaml` starts local PostgreSQL. See `deploy/README.md` for the isolated runner deployment.
 - `.agents/skills/`: upstream project skills managed through `npx skills`.
 
 ## Build & Development
 
 Run `make setup` to install locked dependencies and prepare PostgreSQL and the sandbox image. Configure `.env`, then use `make dev` for hot reload or `make run` for a built single-service application. Ctrl+C stops the application; PostgreSQL remains running. `docker compose stop db` stops it without deleting data.
 
-Run `make check` for lint, types, formatting, and API drift. Run `make test` for builds, pytest, and Vitest. Use `make test-platform-recovery` with disposable PostgreSQL and `make test-sandbox` with local Linux/KVM. Live model targets incur provider charges. Regenerate contracts with `./scripts/generate-api.sh` after API changes.
+Run `make check` for lint, types, formatting, and API drift. Run `make test` for builds, pytest, and Vitest. Use `make test-platform-recovery` with disposable PostgreSQL and `make test-sandbox` with a local Docker engine configured for runsc. Live model targets incur provider charges. Regenerate contracts with `./scripts/generate-api.sh` after API changes.
 
 ## Coding & Testing
 
@@ -29,6 +29,6 @@ Name tests `test_*.py` or `*.test.ts(x)`. Test ownership, immutable versions, du
 
 ## Data & Contributions
 
-Never commit `.env`, credentials, logs, databases, or `.data/`. Existing history is read-only; continuing forks its history and file binding. Each Task can own at most one active local VM. No per-user container, Agent Docker execution, or host shell fallback. Database foreign keys are intentionally omitted. Enforce ownership explicitly.
+Never commit `.env`, credentials, logs, databases, or `.data/`. Existing history is read-only; continuing forks its history and file binding. Each Task can own at most one active gVisor sandbox. Only the sandbox runner controls Docker during task execution. Keep the Docker socket out of the application container. Never fall back to ordinary containers or the host shell. Database foreign keys are intentionally omitted. Enforce ownership explicitly.
 
 Use Conventional Commits. PRs describe behavior, validation, limitations, and relevant design decisions; include screenshots for UI changes. Do not push without authorization.

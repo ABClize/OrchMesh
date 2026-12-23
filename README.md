@@ -45,13 +45,13 @@
 
 ## 🚀 快速开始
 
-本分支使用 Pydantic AI、DBOS 和 PostgreSQL。代码在自托管的 BoxLite 虚拟机里运行。Docker 用于准备镜像和启动本地数据库。执行任务时无需 Docker 套接字、SSH 或托管沙盒账号。
+本分支使用 Pydantic AI、DBOS 和 PostgreSQL。需要执行代码时，独立执行进程通过 Docker 为每项任务启动 gVisor 沙盒。部署见[单机 Compose](deploy/README.md)。业务容器不接触 Docker 套接字。
 
 **已有数据请先看[升级和回退步骤](docs/development/task-runtime-v2.md)**。启动服务会自动迁移数据库。V1 对话会变为只读，创建分支可以接着使用获授权的文件，新模型从空上下文开始。
 
 **从备份还原时**，请在服务关闭期间执行 [`orchmesh finalize-restore`](docs/development/task-runtime-v2.md#离线还原后重置-mcp-授权)，避免恢复备份后已经撤销的 MCP 权限。普通重启和原库故障接管保留授权，无需执行。
 
-准备 Linux、Python 3.12、uv、Node.js 24.x（见 [`.node-version`](.node-version)）、npm、Docker Compose、支持 OCI 导出的 Buildx 和模型服务密钥。运行文件工具与命令需要非 root 服务账号、可读写的 `/dev/kvm` 和可用的用户命名空间。只有聊天或查阅绑定的 Skill 时不会创建虚拟机。
+准备 Python 3.12、uv、Node.js 24.x（见 [`.node-version`](.node-version)）、npm、Docker Compose、Buildx 和模型服务密钥。先按[安装指南](docs/development/gvisor-install.md)在 Linux Docker 或 Mac 的 OrbStack 引擎注册 `runsc`，使用非 root 账号运行。systrap 无需 KVM。纯聊天或查阅绑定的 Skill 不启动沙盒。
 
 **1. 安装**
 
@@ -129,7 +129,7 @@ Streamable HTTP 和 SSE 连接都默认加载全部工具。工具较多时，�
 
 在对话的「添加附件」中，勾选**本次可转交给协作者的文件**。例如只选报价单，主助手就不能把底价表的文件编号交给协作者。每次发送成功后清空选择。主助手仍可读取对话文件，平台无法阻止它复述已经读到的内容。不要把主助手也不该看的材料上传到这个对话。
 
-同一对话的新任务可以继续使用最近成功保存的 `/workspace` 文件。子任务各有工作区，无法把收到的文件编号再传给下一层。只有明确领取的成果能带回来。本次工作中新领取且允许转交的成果可供下一步协作使用。正式交付的下载文件独立保存。长时间等待会释放虚拟机，临时进程不会随文件恢复。
+同一对话的新任务可以继续使用最近成功保存的 `/workspace` 文件。子任务各有工作区，无法把收到的文件编号再传给下一层。只有明确领取的成果能带回来。本次工作中新领取且允许转交的成果可供下一步协作使用。正式交付的下载文件独立保存。持久等待会释放沙盒，临时进程不会随文件恢复。
 
 撤销智能体的 MCP 授权、删除个人 MCP 连接或管理员停用公共技能时，可勾选「紧急撤权，同时停止相关任务」。勾选后会停止受影响的整组任务。页面显示请求数量，实际退出情况可在运行诊断中查看。详见[回收与离线盘点](docs/development/task-runtime-v2.md#紧急撤权与沙盒回收)。
 
@@ -155,7 +155,7 @@ Streamable HTTP 和 SSE 连接都默认加载全部工具。工具较多时，�
 uv run --directory apps/server orchmesh create-user friend@example.com
 ```
 
-OrchMesh 面向个人或小型可信团队，按单机单服务进程部署。虚拟机默认断网。管理员可按域名放行依赖源。网页和 MCP 由平台独立请求。发布智能体不会把作者的 MCP 账号分享给使用者。请按最小权限配置各自的连接。
+OrchMesh 面向个人或小型可信团队，按单机、单业务进程部署。沙盒默认断网。管理员可按域名放行 HTTPS 依赖源。网页和 MCP 由平台独立请求。发布智能体不会把作者的 MCP 账号分享给使用者。请按最小权限配置各自的连接。
 
 ## 🛠️ 开发
 
@@ -166,8 +166,8 @@ make dev      # 启动前后端开发服务
 make check    # 检查代码风格、类型和 API 定义
 make test     # 构建并运行测试
 make test-platform-recovery  # 临时数据库、事务、协作与故障恢复
-make test-sandbox             # 本机 KVM、退出证明与跨任务文件
-make test-restore             # 离线还原、MCP 重新授权与新虚拟机续用文件
+make test-sandbox             # gVisor 沙盒、退出证明与跨任务文件
+make test-restore             # 离线还原、MCP 重新授权与新沙盒续用文件
 make test-live-access         # 双账号授权与委派隔离，产生真实模型用量
 make benchmark-reuse          # 自主复用与共享边界对照，产生真实模型用量
 make benchmark-history        # 52 轮模拟对话的 DBOS 存储量

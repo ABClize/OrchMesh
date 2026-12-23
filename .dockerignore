@@ -1,3 +1,4 @@
 **
 !deploy/
 !deploy/sandbox.Dockerfile
+!deploy/egress.py

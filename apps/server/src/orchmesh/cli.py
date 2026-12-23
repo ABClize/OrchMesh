@@ -58,9 +58,8 @@ def setup():
 
 
 def build_image(settings: Settings):
-    """Build an OCI layout once. Runtime workers never need a Docker socket."""
-    import hashlib
-    import tarfile
+    """Pin both engine and image identity. No tag lookup on the request path."""
+    import json
     import tempfile
     from pathlib import Path
 
@@ -70,32 +69,40 @@ def build_image(settings: Settings):
     images.mkdir(parents=True, exist_ok=True, mode=0o700)
     with tempfile.TemporaryDirectory(dir=images) as folder:
         stage = Path(folder)
-        archive = stage / "base.tar"
-        with (ROOT / "deploy/sandbox.Dockerfile").open("rb") as dockerfile:
-            subprocess.run(
-                [
-                    "docker",
-                    "buildx",
-                    "build",
-                    "--provenance=false",
-                    "--output",
-                    f"type=oci,dest={archive}",
-                    "-",
-                ],
-                stdin=dockerfile,
-                cwd=stage,
-                check=True,
-            )
-        root = stage / "oci"
-        with tarfile.open(archive) as tar:
-            tar.extractall(root, filter="data")
-        digest = hashlib.sha256((root / "index.json").read_bytes()).hexdigest()
-        target = images / digest
+        tag = "orchmesh-sandbox:local"
+        subprocess.run(
+            [
+                "docker",
+                "buildx",
+                "build",
+                "--load",
+                "--provenance=false",
+                "--tag",
+                tag,
+                "--file",
+                "deploy/sandbox.Dockerfile",
+                ".",
+            ],
+            cwd=ROOT,
+            check=True,
+        )
+        image = subprocess.check_output(
+            ["docker", "image", "inspect", tag, "--format", "{{.Id}}"], text=True
+        ).strip()
+        engine = subprocess.check_output(
+            ["docker", "info", "--format", "{{.ID}}"], text=True
+        ).strip()
+        target = images / ("runsc-" + image.removeprefix("sha256:") + "-" + engine)
         if not target.exists():
-            root.rename(target)
-        (stage / "current").symlink_to(digest)
+            manifest = stage / "manifest"
+            manifest.mkdir()
+            (manifest / "runtime.json").write_text(
+                json.dumps({"image": image, "engine": engine})
+            )
+            manifest.rename(target)
+        (stage / "current").symlink_to(target.name)
         (stage / "current").replace(images / "current")
-        print(f"Installed BoxLite image {digest} at {target}")
+        print(f"Installed gVisor sandbox {image} at {target}")
 
 
 async def finalize_restore(settings: Settings, database: str) -> None:
@@ -205,6 +212,7 @@ def main():
     sub.add_parser("run")
     sub.add_parser("dev")
     sub.add_parser("build-image")
+    sub.add_parser("sandbox-runner")
     create = sub.add_parser("create-user")
     create.add_argument("email")
     sub.add_parser("setup")
@@ -226,6 +234,10 @@ def main():
         from .serve import serve
 
         serve(dev=args.command == "dev")
+    elif args.command == "sandbox-runner":
+        from .platform.runner import serve
+
+        asyncio.run(serve(Settings()))
     elif args.command == "build-image":
         build_image(Settings())
     elif args.command == "create-user":

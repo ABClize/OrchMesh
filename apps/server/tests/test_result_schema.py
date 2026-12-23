@@ -243,8 +243,7 @@ async def test_changed_receipt_or_schema_digest_never_grants_access(family):
         item = task.resolution["delivery"]
         assert item["schema_digest"] == identity(SCHEMA)
         task.resolution = {"delivery": {**item, "schema_digest": "wrong"}}
-    with pytest.raises(HTTPException) as failure:
+    with pytest.raises(PlatformToolError, match="TASK_UNAVAILABLE"):
         await task_result(service, root, child.task_id, json_path=[0, "sku"])
-    assert failure.value.status_code == 404
     async with service.db.sessions() as session:
         assert not await session.scalar(select(Delegation.collected_at))

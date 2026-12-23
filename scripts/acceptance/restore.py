@@ -1,4 +1,4 @@
-"""Restore a drained service into a fresh PostgreSQL instance without its VM disks."""
+"""Restore a drained service into a fresh PostgreSQL instance without live sandboxes."""
 
 import asyncio
 import secrets
@@ -161,7 +161,7 @@ def scenario(root, url, effects, receipt):
             shutil.copytree(
                 data,
                 root / "files",
-                ignore=shutil.ignore_patterns("boxlite", "grants", "logs"),
+                ignore=shutil.ignore_patterns("grants", "logs"),
             )
             # Ordinary restart preserves the user's decisions. Revoke only AFTER
             # the offline database and matching file backup have been taken.
@@ -179,9 +179,12 @@ def scenario(root, url, effects, receipt):
                 assert not user.get(access)["granted"]
 
         # Restore files to their original absolute path, as recorded by Artifact.
-        data.rename(root / "old")
+        # OrbStack can retain the old directory after rename. As on a fresh
+        # host, recreate this disposable test directory from the offline copy.
+        (data / "grants").rmdir()
+        shutil.rmtree(data)
         (root / "files").rename(data)
-        assert not (data / "boxlite").exists()
+        assert not (data / "grants").exists()
         with database() as fresh:
             dsn, db = connect(*fresh)
             with backup.open("rb") as source:
@@ -205,7 +208,7 @@ def scenario(root, url, effects, receipt):
                 )
             restored = service_env(data, model, admin, dsn)
             finalize(restored, "wrong-target", refused="not the restore target")
-            # Even with no live Task or VM, a queued workflow could perform
+            # Even with no live Task or sandbox, a queued workflow could perform
             # external I/O after startup. Exercise the real DBOS client while offline.
             client = DBOSClient(system_database_url=restored["ORCHMESH_DATABASE_URL"])
             try:
@@ -246,7 +249,7 @@ def scenario(root, url, effects, receipt):
                 ]
                 print(
                     "PASS offline restore: account, encrypted MCP, history, download,"
-                    " idempotency, new VM and checkpoint"
+                    " idempotency, new sandbox and checkpoint"
                 )
                 with reader(app, password) as user:
                     runs = f"conversations/{chat}/runs"

@@ -7,7 +7,6 @@ from pathlib import Path
 
 import pytest
 from conftest import authenticated
-from fastapi import HTTPException
 from pydantic_ai import ModelRetry, RunContext
 from pydantic_ai.messages import ModelMessage, ModelRequest, ToolReturnPart
 from pydantic_ai.models.test import TestModel as StubModel
@@ -26,6 +25,7 @@ from orchmesh.platform.mcp_grants import connection_grant
 from orchmesh.platform.operations import UNKNOWN_RECEIPT, identity, local_receipt
 from orchmesh.platform.outputs import project_outputs
 from orchmesh.platform.result_pages import result_page
+from orchmesh.platform.tool_errors import PlatformToolError
 from orchmesh.storage import Artifact, Delegation, McpServer, Task
 
 MCP = "mcp__ledger__check"
@@ -152,7 +152,7 @@ async def test_structured_receipt_is_published_once_and_path_preserves_types(
     async with service.db.sessions.begin() as session:
         assert not await session.get(Artifact, identifier)
         assert await settle(session, service, child, "mcp", KEY) is None
-    with pytest.raises(HTTPException):
+    with pytest.raises(PlatformToolError, match="TASK_UNAVAILABLE"):
         await task_result(service, peer, child.task_id, json_path=path)
     async with service.db.sessions.begin() as session:
         item = await session.get(Artifact, identifier)
@@ -180,7 +180,7 @@ async def test_structured_receipt_is_published_once_and_path_preserves_types(
         await task_result(service, root, child.task_id, json_path=path + ["other"])
     )["found"]
     Path(item.path).write_bytes(b"tamper")
-    with pytest.raises(HTTPException):
+    with pytest.raises(PlatformToolError, match="TASK_UNAVAILABLE"):
         await task_result(service, root, child.task_id)
 
 

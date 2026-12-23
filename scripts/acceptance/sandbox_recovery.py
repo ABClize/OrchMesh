@@ -1,8 +1,9 @@
-"""Exercise the actual Linux/KVM boundary through HTTP with a scripted model."""
+"""Exercise the actual Docker/gVisor boundary through HTTP with a scripted model."""
 
 import hashlib
+import json
 import secrets
-import shutil
+import subprocess
 import tempfile
 import threading
 import time
@@ -13,7 +14,7 @@ from harness import api, call, model_server
 from postgres import connect, database, until
 
 from orchmesh.config import Settings
-from orchmesh.platform.boxes import image_path, still_running
+from orchmesh.platform.boxes import image_path
 
 SOURCE = b"input=42\n"
 VALUE = b"answer=42\n"
@@ -179,7 +180,7 @@ class Scenario:
             "node -e \"console.log('node-ok')\"\n"
             "python3 -c 'import os,socket;s=socket.socket();s.settimeout(2);"
             'v=os.statvfs("/workspace");assert 0<v.f_blocks*v.f_frsize<=4*1024**3;'
-            "assert len(os.sched_getaffinity(0))==1;"
+            'assert os.uname().release.endswith("gvisor");'
             'assert s.connect_ex(("1.1.1.1",443))!=0;'
             'open("test.bin","wb").write(bytes(range(256))*4000);'
             'print("offline-ok")\'\n'
@@ -249,6 +250,21 @@ class Scenario:
         return {"content": "delivered"}
 
 
+def assert_removed(process):
+    assert (
+        subprocess.check_output(
+            ["docker", "info", "--format", "{{.ID}}"], text=True
+        ).strip()
+        == process["engine"]
+    )
+    result = subprocess.run(
+        ["docker", "container", "inspect", process["id"]],
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode and "No such container: " + process["id"] in result.stderr
+
+
 def guest(db, tid, *, count=1):
     rows = db.execute(
         "SELECT * FROM sandbox_binding WHERE task_id=%s ORDER BY generation", (tid,)
@@ -258,7 +274,7 @@ def guest(db, tid, *, count=1):
         proof = row["evidence"]["stop"]
         assert row["released_at"] and proof["removed"] and proof["exited"]
         assert row["instance_id"] == proof["instance_id"]
-        assert not still_running(proof["process"])
+        assert_removed(proof["process"])
     return rows[-1]
 
 
@@ -266,12 +282,13 @@ def main(data, pg, image):
     dsn, db = connect(*pg)
     scenario = Scenario()
     admin = secrets.token_urlsafe(20)
-    # Simulate an incomplete OCI export. Restore the good image only once
+    # Simulate a missing local image. Restore the good image only once
     # the failed reservation has been retired, without restarting the service.
     incomplete = data / "incomplete"
     incomplete.mkdir()
-    for part in ("index.json", "oci-layout"):
-        shutil.copyfile(image / part, incomplete / part)
+    manifest = json.loads((image / "runtime.json").read_text())
+    manifest["image"] = "sha256:" + "0" * 64
+    (incomplete / "runtime.json").write_text(json.dumps(manifest))
     current = data / "current"
     current.symlink_to(incomplete, target_is_directory=True)
     env = {
@@ -284,8 +301,8 @@ def main(data, pg, image):
             tid = app.start("just-skill", "lookup")
             assert app.wait(*tid)["result"] == "no guest"
             assert not db.execute("SELECT * FROM sandbox_binding").fetchall()
-            assert not (data / "boxlite").exists()
-            print("PASS bound Skill read without KVM", flush=True)
+            assert not (data / "grants").exists()
+            print("PASS bound Skill read without sandbox", flush=True)
             cid, tid = app.start("broken-image", "bad-storage")
             assert app.wait(cid, tid, seconds=30)["result"] == "image unavailable"
             binding = db.execute(
@@ -325,7 +342,7 @@ def main(data, pg, image):
             assert "不要自动重跑" in failure["receipt"]["result"]["message"]
             print("PASS stale file guard and one observed change despite exit code 7")
             print(
-                "PASS one VM, six tools, read-only inputs + Skills, offline, downloads",
+                "PASS six tools in one sandbox, read-only grants, offline, downloads",
                 flush=True,
             )
             _, second = app.start("follow", "two", cid)
@@ -358,7 +375,7 @@ def main(data, pg, image):
             assert app.wait(cid, tid)["result"] == "resumed"
             guest(db, tid, count=2)
             print(
-                "PASS no VM held during question, workspace resumes after answer",
+                "PASS no sandbox held during question, workspace resumes after answer",
                 flush=True,
             )
             cid, tid = app.start("skill-save", "new-skill")
@@ -393,8 +410,8 @@ def main(data, pg, image):
             ).fetchall()
             assert operation["receipt"] is None and operation["acknowledged_at"]
             assert app.diagnostic(tid)["operation"] == "acknowledged"
-            print("PASS command timeout, VM removed, longer timeout cannot retry")
-            # Keep this task paused across takeover. Its next turn uses no VM.
+            print("PASS command timeout, sandbox removed, longer timeout cannot retry")
+            # Keep this task paused across takeover. Its next turn uses no sandbox.
             chat, paused = app.start("answer text-only", "text-only")
             (question,) = app.wait(chat, paused, "waiting")["actions"]
             saved = guest(db, paused)
@@ -406,6 +423,14 @@ def main(data, pg, image):
             ).fetchone()
             assert prev is not None
             assert prev["instance_id"] and prev["released_at"] is None
+            (info,) = json.loads(
+                subprocess.check_output(
+                    ["docker", "container", "inspect", prev["instance_id"]]
+                )
+            )
+            host = info["HostConfig"]
+            assert host["NanoCpus"] == 1_000_000_000 and host["PidsLimit"] == 128
+            assert host["Runtime"] == "runsc" and host["Memory"] == 1024**3
             running = app.diagnostic(tid)
             assert running["sandbox"] == "bound" and running["model_active"]
         scenario.release.set()
@@ -439,7 +464,7 @@ def main(data, pg, image):
                 ).fetchall()
                 assert sealed["released_at"] is None and sealed["evidence"]["closing"]
                 assert sealed["instance_id"] == prev["instance_id"]
-                assert not still_running(sealed["evidence"]["process"])
+                assert_removed(sealed["evidence"]["process"])
                 assert not (data / "grants" / sealed["creation_key"]).exists()
                 digest = sealed["evidence"]["candidate"]
                 with zipfile.ZipFile(data / "checkpoints" / (digest + ".zip")) as seed:
@@ -457,7 +482,7 @@ def main(data, pg, image):
             print(
                 "PASS same box ID, exactly one append after worker takeover", flush=True
             )
-            print("PASS release rollback after VM removal reuses the sealed checkpoint")
+            print("PASS rollback after removal reuses the sealed checkpoint")
             assert app.wait(chat, paused, "waiting")["actions"] == [question]
             app(
                 f"tasks/{paused}/answers",
@@ -478,7 +503,9 @@ def main(data, pg, image):
             _, readback = app.start("read-back", "read-back", chat)
             assert app.wait(chat, readback)["result"] == "resumed"
             assert guest(db, readback)["instance_id"] != saved["instance_id"]
-            print("PASS text-only answer keeps checkpoint for next task without a VM")
+            print(
+                "PASS text-only answer keeps checkpoint for next task without a sandbox"
+            )
             for text in ("cancel-vm", "uncertain"):
                 cid, tid = app.start(text, text)
                 until(

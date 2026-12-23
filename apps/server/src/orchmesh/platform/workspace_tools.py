@@ -257,7 +257,7 @@ async def grep(
 
 
 async def _prior(ctx: RunContext[RunDeps], key: str, name: str, args: dict):
-    """Verify authority and reuse a receipt before opening a VM."""
+    """Verify authority and reuse a receipt before opening a guest."""
     app, token = ctx.deps.app, ctx.deps.turn.token
     async with app.db.sessions.begin() as session:
         task = await authorized(session, token)

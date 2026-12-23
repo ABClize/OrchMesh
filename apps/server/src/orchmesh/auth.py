@@ -97,6 +97,10 @@ class Auth:
         async with self.db.sessions() as session:
             return await self.current_user(token, session)
 
-    async def valid_token(self, token: str) -> bool:
+    async def stream_identity(self, token: str) -> User | None:
+        # An account may stay active while losing its administrator rights.
         async with self.db.sessions() as session:
-            return await self.resolve(token, session) is not None
+            return await self.resolve(token, session)
+
+    async def valid_token(self, token: str) -> bool:
+        return await self.stream_identity(token) is not None

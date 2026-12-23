@@ -12,6 +12,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from fastapi.sse import EventSourceResponse, ServerSentEvent
 from pydantic import BaseModel, Field
 from sqlalchemy import select, true
+from sqlalchemy.orm import joinedload
 
 from ..auth import bearer
 from ..storage import (
@@ -331,22 +332,56 @@ def public_event(task_id: str, event: dict) -> ObservedEvent | None:
     )
 
 
+def event_page(task: Task, messages: list[dict], after: int, limit: int) -> EventPage:
+    full = transcript.events(task, messages)
+    raw = full[after + 1 : after + 1 + limit]
+    return EventPage(
+        events=[e for item in raw if (e := public_event(task.id, item))],
+        next_after=raw[-1]["seq"] if raw else after,
+        has_more=after + 1 + limit < len(full),
+        log_available=True,
+    )
+
+
+async def conversation_owner(session, conversation_id: str, user: User):
+    owner_id = await session.scalar(
+        select(Conversation.user_id).where(
+            Conversation.id == conversation_id,
+            true() if user.is_superuser else Conversation.user_id == user.id,
+        )
+    )
+    if owner_id is None and user.is_superuser:
+        # Conversation deletion retains task logs for administrator diagnosis.
+        owner_id = await session.scalar(
+            select(Task.owner_id)
+            .where(Task.conversation_id == conversation_id)
+            .limit(1)
+        )
+    if owner_id is None:
+        raise HTTPException(404, "Conversation not found")
+    return owner_id
+
+
+# Both relationships are scalar. Fetching them here saves two additional
+# round trips for each poll without multiplying rows.
+TASKS = select(Task).options(joinedload(Task.inputs), joinedload(Task.version))
+
+
+async def owned_task(session, task_id: str, user: User) -> Task:
+    task = await session.scalar(
+        TASKS.where(
+            Task.id == task_id,
+            true() if user.is_superuser else Task.owner_id == user.id,
+        )
+    )
+    if task is None:
+        raise HTTPException(404, "Task not found")
+    return task
+
+
 class Observation:
     def __init__(self, manager):
         self.manager = manager
-        self.read_slots = asyncio.Semaphore(4)
-
-    async def owned_task(self, task_id: str, user: User) -> Task:
-        async with self.manager.db.sessions() as session:
-            task = await session.scalar(
-                select(Task).where(
-                    Task.id == task_id,
-                    true() if user.is_superuser else Task.owner_id == user.id,
-                )
-            )
-            if task is None:
-                raise HTTPException(404, "Task not found")
-            return task
 
     def node(self, task: Task, actions, boxes, reused, active) -> TaskNode:
         attached = task.id in self.manager.active_runs and not task.outcome
@@ -383,23 +418,8 @@ class Observation:
 
     async def graph(self, conversation_id: str, user: User, root_id: str | None):
         async with self.manager.db.sessions() as session:
-            owned = await session.scalar(
-                select(Conversation).where(
-                    Conversation.id == conversation_id,
-                    true() if user.is_superuser else Conversation.user_id == user.id,
-                )
-            )
-            owner_id = owned.user_id if owned else None
-            if owner_id is None and user.is_superuser:
-                # Conversation deletion retains task logs for administrator diagnosis.
-                owner_id = await session.scalar(
-                    select(Task.owner_id)
-                    .where(Task.conversation_id == conversation_id)
-                    .limit(1)
-                )
-            if owner_id is None:
-                raise HTTPException(404, "Conversation not found")
-            query = select(Task).where(
+            owner_id = await conversation_owner(session, conversation_id, user)
+            query = TASKS.where(
                 Task.conversation_id == conversation_id, Task.owner_id == owner_id
             )
             if root_id:
@@ -407,6 +427,8 @@ class Observation:
             tasks = list(
                 (await session.scalars(query.order_by(Task.created_at, Task.id))).all()
             )
+            if not tasks:
+                return aggregate_graph([], [])
             nodes, _ = await self.nodes(session, tasks)
             graph = aggregate_graph(tasks, nodes)
             for task in tasks:
@@ -442,12 +464,19 @@ class Observation:
             self.node(t, pending[t.id], boxes, shared[t.id], active) for t in tasks
         ], pending
 
-    async def detail(self, task_id: str, user: User) -> TaskDetail:
-        task = await self.owned_task(task_id, user)
+    async def detail(
+        self, task_id: str, user: User, after: int | None = None
+    ) -> tuple[TaskDetail, EventPage | None]:
         async with self.manager.db.sessions() as session:
+            if session.get_bind().dialect.name == "postgresql":
+                # Snapshot and durable cursor must describe the same commit.
+                await session.connection(
+                    execution_options={"isolation_level": "REPEATABLE READ"}
+                )
+            task = await owned_task(session, task_id, user)
             tree = list(
                 await session.scalars(
-                    select(Task).where(
+                    TASKS.where(
                         Task.owner_id == task.owner_id,
                         Task.root_id == task.root_id,
                         Task.conversation_id == task.conversation_id,
@@ -455,7 +484,6 @@ class Observation:
                 )
             )
             nodes, pending = await self.nodes(session, tree)
-            task = next(t for t in tree if t.id == task_id)
             node = next(n for n in nodes if n.id == task_id)
             files = await session.scalars(
                 select(Artifact).where(
@@ -464,9 +492,19 @@ class Observation:
                     Artifact.conversation_id == task.conversation_id,
                 )
             )
-            return TaskDetail(
+            # Read the saved transcript only once when no replaceable preview
+            # is on screen. A preview must never advance Last-Event-ID.
+            preview = (
+                self.manager.live.get(task_id) if task.status == "running" else None
+            )
+            messages = await transcript.display(session, task, self.manager.live)
+            page = None
+            if after is not None:
+                saved = await transcript.display(session, task) if preview else messages
+                page = event_page(task, saved, after, 100)
+            detail = TaskDetail(
                 **node.model_dump(),
-                messages=await transcript.display(session, task, self.manager.live),
+                messages=messages,
                 actions=human_actions(pending[task_id]),
                 notices=await operation_notices(
                     session, task.owner_id, task.conversation_id, task.id
@@ -474,26 +512,13 @@ class Observation:
                 artifacts=[file_summary(f) for f in files],
                 result=(task.resolution or {}).get("summary"),
             )
-
-    async def page(self, task_id: str, after: int, limit: int) -> EventPage:
-        async with self.manager.db.sessions() as session:
-            task = await session.get(Task, task_id)
-            if task is None:
-                raise HTTPException(404, "Task not found")
-            full = transcript.events(task, await transcript.display(session, task))
-            raw = full[after + 1 : after + 1 + limit]
-            return EventPage(
-                events=[e for item in raw if (e := public_event(task.id, item))],
-                next_after=raw[-1]["seq"] if raw else after,
-                has_more=after + 1 + limit < len(full),
-                log_available=True,
-            )
+            return detail, page
 
     async def session_trace(
         self, task_id: str, user: User, after: int, limit: int
     ) -> SessionTrace:
-        anchor = await self.owned_task(task_id, user)
         async with self.manager.db.sessions() as session:
+            anchor = await owned_task(session, task_id, user)
             group = (
                 anchor.session_id
                 if anchor.legacy or anchor.parent_id
@@ -580,27 +605,33 @@ def router(auth, manager) -> APIRouter:
 
     async def graph_owner(
         conversation_id: str, user: Annotated[User, Depends(auth.stream_user)]
-    ) -> User:
-        await observation.graph(conversation_id, user, None)
-        return user
+    ) -> None:
+        async with manager.db.sessions() as session:
+            await conversation_owner(session, conversation_id, user)
 
     @api.get(
         "/conversations/{conversation_id}/graph/events",
         response_class=EventSourceResponse,
+        dependencies=[Depends(graph_owner)],
     )
     async def graph_events(
         conversation_id: str,
         request: Request,
-        user: Annotated[User, Depends(graph_owner)],
         token: Annotated[str, Depends(bearer)],
         root_id: str | None = None,
     ) -> AsyncIterable[ServerSentEvent]:
         previous = None
         while not await request.is_disconnected():
-            if not await auth.valid_token(token):
+            viewer = await auth.stream_identity(token)
+            if viewer is None:
                 yield ServerSentEvent(event="unauthorized", data={})
                 return
-            state = await observation.graph(conversation_id, user, root_id)
+            try:
+                state = await observation.graph(conversation_id, viewer, root_id)
+            except HTTPException:
+                # The conversation can disappear between heartbeats.
+                yield ServerSentEvent(event="unavailable", data={"retryable": True})
+                return
             serialized = state.model_dump_json()
             if serialized != previous:
                 yield ServerSentEvent(event="graph", data=state.model_dump())
@@ -612,14 +643,15 @@ def router(auth, manager) -> APIRouter:
     async def detail(
         task_id: str, user: Annotated[User, Depends(auth.current_user)]
     ) -> TaskDetail:
-        return await observation.detail(task_id, user)
+        state, _ = await observation.detail(task_id, user)
+        return state
 
     @api.get("/tasks/{task_id}/effective-prompt")
     async def effective_prompt(
         task_id: str, user: Annotated[User, Depends(auth.current_user)]
     ) -> dict:
-        task = await observation.owned_task(task_id, user)
         async with manager.db.sessions() as session:
+            task = await owned_task(session, task_id, user)
             if task.agent_id and not user.is_superuser:
                 author = await session.scalar(
                     select(AgentDefinition.owner_id).where(
@@ -638,8 +670,11 @@ def router(auth, manager) -> APIRouter:
         after: Annotated[int, Query(ge=-1)] = -1,
         limit: Annotated[int, Query(ge=1, le=500)] = 100,
     ) -> EventPage:
-        await observation.owned_task(task_id, user)
-        return await observation.page(task_id, after, limit)
+        async with manager.db.sessions() as session:
+            task = await owned_task(session, task_id, user)
+            return event_page(
+                task, await transcript.display(session, task), after, limit
+            )
 
     @api.get("/tasks/{task_id}/session-history")
     async def session_history(
@@ -655,19 +690,19 @@ def router(auth, manager) -> APIRouter:
         user: Annotated[User, Depends(auth.stream_user)],
         after: Annotated[int, Query(ge=-1)] = -1,
         last_event_id: Annotated[str | None, Header()] = None,
-    ) -> User:
+    ) -> None:
         parse_cursor(task_id, after, last_event_id)
-        await observation.owned_task(task_id, user)
-        return user
+        async with manager.db.sessions() as session:
+            await owned_task(session, task_id, user)
 
     @api.get(
         "/tasks/{task_id}/events",
         response_class=EventSourceResponse,
+        dependencies=[Depends(stream_owner)],
     )
     async def events(
         task_id: str,
         request: Request,
-        user: Annotated[User, Depends(stream_owner)],
         token: Annotated[str, Depends(bearer)],
         after: Annotated[int, Query(ge=-1)] = -1,
         last_event_id: Annotated[str | None, Header()] = None,
@@ -676,12 +711,13 @@ def router(auth, manager) -> APIRouter:
         position = parse_cursor(task_id, after, last_event_id)
         previous = None
         while not await request.is_disconnected():
-            if not await auth.valid_token(token):
+            viewer = await auth.stream_identity(token)
+            if viewer is None:
                 yield ServerSentEvent(event="unauthorized", data={})
                 return
             try:
-                state = await observation.detail(task_id, user)
-                page = await observation.page(task_id, position, 100)
+                state, page = await observation.detail(task_id, viewer, position)
+                assert page is not None
             except HTTPException:
                 yield ServerSentEvent(event="unavailable", data={"retryable": True})
                 return
