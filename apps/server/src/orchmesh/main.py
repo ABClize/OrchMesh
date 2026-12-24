@@ -4,6 +4,7 @@ import uuid
 from collections.abc import AsyncIterable
 from contextlib import asynccontextmanager
 from datetime import datetime
+from importlib.metadata import version
 from typing import Annotated
 
 from fastapi import Depends, FastAPI, HTTPException, Request
@@ -128,7 +129,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         async with worker(manager):
             yield
 
-    app = FastAPI(title="OrchMesh", lifespan=lifespan, openapi_url="/api/openapi.json")
+    app = FastAPI(
+        title="OrchMesh",
+        version=version("orchmesh-server"),
+        lifespan=lifespan,
+        openapi_url="/api/openapi.json",
+    )
     from fastapi.exceptions import RequestValidationError
     from fastapi.responses import JSONResponse
 
