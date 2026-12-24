@@ -749,3 +749,34 @@ async def test_failed_task_keeps_only_a_scoped_committed_draft_hint(app, change)
             assert not (await session.get(Task, other)).inputs.execution_spec.get(
                 "interrupted_draft"
             )
+
+
+@pytest.mark.parametrize("custom", [None, "产线复核例会"])
+async def test_new_draft_titles_the_creation_chat_unless_renamed(app, custom):
+    manager = configure(app)
+    async with aclosing(await authenticated(app)) as client:
+        owner = uuid.UUID((await client.get("/api/me")).json()["id"])
+        cid = (await client.post("/api/conversations")).json()["id"]
+        prompt = (
+            "/agent-creator 请创建并保存一个用于汽车零部件厂"
+            "当月采购核算与质量复核的智能体，名字叫注塑质检员。"
+        )
+        tid = await manager.admit(owner, cid, prompt, "author-title")
+        if custom:
+            changed = await client.patch(
+                f"/api/conversations/{cid}", json={"title": custom}
+            )
+            assert changed.status_code == 200
+        async with manager.db.sessions() as session:
+            task = await session.get(Task, tid)
+        await execute_tool(
+            manager,
+            task,
+            "save_agent_draft",
+            {"name": "注塑质检员", "instructions": "复核一次合格率"},
+            "save",
+        )
+        chats = (await client.get("/api/conversations")).json()
+        assert next(row["title"] for row in chats if row["id"] == cid) == (
+            custom or "创建 · 注塑质检员"
+        )

@@ -8,26 +8,33 @@ import {
 } from "react";
 import { useAuiState } from "@assistant-ui/react";
 import { createStore, useStore } from "zustand";
+import { EntityIcon } from "@/components/entity-icon";
 import { MessageTiming } from "@/components/assistant-ui/elements/message-timing.aui";
 import { durationLabel } from "@/components/trace-waterfall/TraceWaterfall";
 import { useConversationGraph } from "@/features/observation/ConversationGraph";
 import { collaborationSpans } from "@/features/observation/fullTraceModel";
-import { isActive } from "@/features/observation/model";
+import { isActive, type Call } from "@/features/observation/model";
 
-const timingStore = () =>
-  createStore<{ durations: ReadonlyMap<string, number> }>(() => ({
+const requestStore = () =>
+  createStore<{
+    collaborators: ReadonlyMap<string, Call>;
+    authors: ReadonlyMap<string, string>;
+    durations: ReadonlyMap<string, number>;
+  }>(() => ({
+    collaborators: new Map(),
+    authors: new Map(),
     durations: new Map(),
   }));
-const RequestTimingContext = createContext<ReturnType<
-  typeof timingStore
-> | null>(null);
+const RequestContext = createContext<ReturnType<typeof requestStore> | null>(
+  null,
+);
 const noExpansions = new Set<string>();
-/** Index shared trace timing once; completed messages subscribe only to their label. */
+/** Index each request once. Only its first and last replies need the labels. */
 export function RequestTimingProvider({
   conversationId,
   children,
 }: PropsWithChildren<{ conversationId: string }>) {
-  const [store] = useState(timingStore);
+  const [store] = useState(requestStore);
   const graph = useConversationGraph(conversationId, !!conversationId);
   // Streaming text changes neither request identity nor the last reply for a request.
   const replyKeys = useAuiState((state) =>
@@ -40,43 +47,62 @@ export function RequestTimingProvider({
       }),
     ),
   );
-  const durations = useMemo(() => {
+  const labels = useMemo(() => {
     const identities: [string, string][] = JSON.parse(replyKeys);
     const lastReplies = new Map(identities);
-    const next = new Map<string, number>();
+    const firstReplies = new Map(identities.reverse());
+    const authors = new Map<string, string>();
+    const durations = new Map<string, number>();
+    const collaborators = new Map<string, Call>();
     for (const call of graph.data.calls) {
-      const messageId = lastReplies.get(call.id);
-      if (
-        !messageId ||
-        call.conversation_id !== conversationId ||
-        call.parent_id !== null ||
-        isActive(call.status)
-      )
+      if (call.conversation_id !== conversationId) continue;
+      if (call.parent_id !== null) {
+        collaborators.set(call.id, call);
         continue;
+      }
+      const messageId = lastReplies.get(call.id);
+      if (!messageId) continue;
+      const first = firstReplies.get(call.id);
+      if (first && call.name) authors.set(first, call.name);
+      if (isActive(call.status)) continue;
       const span = collaborationSpans([call], {}, noExpansions)[0];
       if (span?.start == null || span.end == null || span.end < span.start)
         continue;
-      next.set(messageId, span.end - span.start);
+      durations.set(messageId, span.end - span.start);
     }
-    return next;
+    return { authors, durations, collaborators };
   }, [graph.data.calls, conversationId, replyKeys]);
   useLayoutEffect(() => {
-    store.setState({ durations });
-  }, [store, durations]);
+    store.setState(labels);
+  }, [store, labels]);
   return (
-    <RequestTimingContext.Provider value={store}>
-      {children}
-    </RequestTimingContext.Provider>
+    <RequestContext.Provider value={store}>{children}</RequestContext.Provider>
   );
 }
 
-const emptyStore = timingStore();
+const emptyStore = requestStore();
+export function useCollaborators() {
+  const store = useContext(RequestContext) ?? emptyStore;
+  return useStore(store, (state) => state.collaborators);
+}
+export function RequestAuthor() {
+  const store = useContext(RequestContext) ?? emptyStore;
+  const messageId = useAuiState((state) => state.message.id);
+  const author = useStore(store, (state) => state.authors.get(messageId));
+  return author ? (
+    <div className="mb-2.5 flex items-center gap-1.5 text-sm font-semibold">
+      <EntityIcon kind="agent" />
+      <span className="min-w-0 wrap-anywhere">{author}</span>
+    </div>
+  ) : null;
+}
+
 const formatRequestDuration = (ms: number) =>
   `用时 ${durationLabel(ms, "human")}`;
 
 /** One completion badge for all replies; native reasoning and tools keep their own UI. */
 export function RequestTiming() {
-  const store = useContext(RequestTimingContext) ?? emptyStore;
+  const store = useContext(RequestContext) ?? emptyStore;
   const messageId = useAuiState((state) => state.message.id);
   const duration = useStore(store, (state) => state.durations.get(messageId));
   return duration === undefined ? null : (

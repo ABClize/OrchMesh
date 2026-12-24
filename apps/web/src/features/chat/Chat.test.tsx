@@ -470,6 +470,50 @@ test("a file grant survives a rejected send and resets on task admission", async
   );
 });
 
+test("the picker waits for fresh results and identifies same-name files by source and time", async () => {
+  snapshot = { ...snapshot, status: "succeeded" };
+  const original = {
+    name: "采购.csv",
+    size: 20,
+    id: "original",
+    source: "upload",
+    created_at: new Date(2026, 11, 23, 9).toISOString(),
+    path: "@artifacts/original/采购.csv",
+  };
+  const revised = {
+    ...original,
+    id: "revised",
+    source: "delivery",
+    created_at: new Date(2026, 11, 24, 9).toISOString(),
+    path: "@artifacts/revised/采购.csv",
+  };
+  let finish!: () => void;
+  const refresh = new Promise((resolve) => {
+    finish = () => resolve([revised, original]);
+  });
+  let requests = 0;
+  vi.mocked(platformRequest).mockImplementation(async (path) => {
+    if (!path.includes("/inputs")) return { skills: [] };
+    return ++requests === 1 ? [original] : refresh;
+  });
+  page();
+  await screen.findByText("历史回复");
+  const open = () =>
+    fireEvent.click(screen.getByRole("button", { name: "添加附件" }));
+  open();
+  fireEvent.keyDown(await screen.findByRole("checkbox"), { key: "Escape" });
+  open();
+  expect(screen.queryByRole("checkbox")).toBeNull();
+  finish();
+  const files = await screen.findAllByRole("checkbox");
+  expect(files[0]).toHaveAccessibleName(/采购.csv.*助手交付.*12\/24/);
+  expect(files[1]).toHaveAccessibleName(/采购.csv.*上传.*12\/23/);
+  for (const file of files) expect(file).not.toBeChecked();
+  expect(
+    screen.getByRole("button", { name: /下载核对 采购.csv.*助手交付/ }),
+  ).toBeVisible();
+});
+
 test("upload refreshes the list without granting access and selections stay in this chat only", async () => {
   snapshot = { ...snapshot, status: "succeeded" };
   const uploaded = {

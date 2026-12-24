@@ -39,21 +39,22 @@ export function DeliveryFiles({
         {isError ? "文件交付失败" : running ? "正在准备文件…" : title}
       </p>
       {files.map((file) => (
-        <div key={file.path} className="flex flex-wrap items-center gap-2 py-2">
-          <span className="min-w-0 max-w-full truncate" title={file.name}>
-            {file.name}
-          </span>
-          {file.size !== undefined && (
-            <span className="text-xs text-muted-foreground">
-              {Math.ceil(file.size / 1024)} KB
-            </span>
-          )}
-          {file.description && (
-            <span className="text-xs text-muted-foreground">
-              {file.description}
-            </span>
-          )}
+        <div key={file.path} className="flex items-center gap-3 py-2">
+          <div className="min-w-0 flex-1 [overflow-wrap:anywhere]">
+            <bdi>{file.name}</bdi>
+            {file.size !== undefined && (
+              <span className="ml-2 whitespace-nowrap text-xs text-muted-foreground">
+                {Math.ceil(file.size / 1024)} KB
+              </span>
+            )}
+            {file.description && (
+              <p className="text-xs text-muted-foreground">
+                {file.description}
+              </p>
+            )}
+          </div>
           <Button
+            aria-label={`下载 ${file.name}`}
             variant="secondary"
             size="sm"
             disabled={busy}
@@ -73,11 +74,6 @@ export function DeliveryFiles({
           </Button>
         </div>
       ))}
-      {!!files.length && (
-        <p className="text-xs text-muted-foreground">
-          已交付的文件可下载到本地。
-        </p>
-      )}
       {(error || (isError && !files.length)) && (
         <p role="alert">
           {error || "文件未交付，请让助手检查路径与文件大小。"}

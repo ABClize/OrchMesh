@@ -7,12 +7,13 @@ import {
 } from "@/components/assistant-ui/elements/tool-group.aui";
 import type { ThreadGroupPart } from "@/components/assistant-ui/elements/thread.aui";
 
-/** Reveal errors and required actions until the user chooses a display state. */
+/** Reveal ongoing work, errors and required actions until the user chooses a display state. */
 export function ChatToolGroup({
   group,
   children,
 }: PropsWithChildren<{ group: ThreadGroupPart }>) {
   const [open, setOpen] = useState<boolean>();
+  const running = group.status.type === "running";
   const failed = useAuiState((state) =>
     group.indices.some((index) => {
       const part = state.message.content[index];
@@ -22,13 +23,10 @@ export function ChatToolGroup({
   return (
     <ToolGroupRoot
       variant="ghost"
-      open={open ?? (group.counts.requiresAction > 0 || failed)}
+      open={open ?? (running || group.counts.requiresAction > 0 || failed)}
       onOpenChange={setOpen}
     >
-      <ToolGroupTrigger
-        count={group.indices.length}
-        active={group.status.type === "running"}
-      />
+      <ToolGroupTrigger count={group.indices.length} active={running} />
       <ToolGroupContent>{children}</ToolGroupContent>
     </ToolGroupRoot>
   );

@@ -417,6 +417,39 @@ async def test_unusable_input_names_cannot_poison_the_next_sandbox(app):
         ).content == b"ok"
 
 
+async def test_file_picker_distinguishes_same_name_deliveries_and_uploads(app):
+    from scenarios import task_row
+
+    from orchmesh.platform.artifacts import publish_item, store
+
+    async with aclosing(await authenticated(app)) as client:
+        owner = uuid.UUID((await client.get("/api/me")).json()["id"])
+        cid = (await client.post("/api/conversations")).json()["id"]
+        url = f"/api/conversations/{cid}/inputs"
+        name = "采购.csv"
+        await client.post(url, files={"file": (name, b"original")})
+        directory = app.state.manager.settings.data_dir
+        for content in (b"first", b"revision"):
+            task = task_row(owner, cid)
+            item = await store(directory, task.id, "result", 0, name, content)
+            async with app.state.db.sessions.begin() as session:
+                session.add(task)
+                publish_item(session, directory, task, item)
+
+        files = (await client.get(url + "?delegable=true")).json()
+        assert [f["source"] for f in files] == ["delivery", "delivery", "upload"]
+        assert files[0]["created_at"] > files[1]["created_at"] > files[2]["created_at"]
+        for file, expected in zip(
+            files, (b"revision", b"first", b"original"), strict=True
+        ):
+            assert file["name"] == name
+            download = await client.get(
+                "/api/workspace/file", params={"path": file["path"]}
+            )
+            assert download.content == expected
+        assert (await client.get(url)).json() == files[2:]
+
+
 async def test_inputs_preserve_owner_and_readonly_boundary(app):
     one, two = await authenticated(app), await authenticated(app, "two@example.com")
     async with aclosing(one), aclosing(two):

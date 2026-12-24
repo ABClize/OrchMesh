@@ -58,15 +58,27 @@ export function layoutRelations(topology: string): RelationLayout {
     return { width: 0, height: 0, nodes: new Map(), edges: new Map() };
   const size = (id: string) =>
     sizes?.[id] ?? { width: NODE_WIDTH, height: NODE_HEIGHT };
-  const order = chainOrder(input);
+  const fork =
+    nodes.length === 3 &&
+    edges.length === 2 &&
+    edges[0].source === edges[1].source &&
+    new Set([edges[0].source, edges[0].target, edges[1].target]).size === 3;
+  const order = fork
+    ? [edges[0].source, edges[0].target, edges[1].target]
+    : chainOrder(input);
   if (order) {
-    const coordinates =
-      order.length === 1
+    const coordinates = fork
+      ? [
+          { x: 82, y: 144 },
+          { x: 258, y: 64 },
+          { x: 258, y: 224 },
+        ]
+      : order.length === 1
         ? [{ x: 120, y: 72 }]
         : order.length === 2
           ? [
-              { x: 110, y: 160 },
-              { x: 340, y: 90 },
+              { x: 82, y: 160 },
+              { x: 258, y: 90 },
             ]
           : [
               { x: 110, y: 170 },
@@ -77,7 +89,7 @@ export function layoutRelations(topology: string): RelationLayout {
       order.map((id, index) => [id, { ...coordinates[index], ...size(id) }]),
     );
     return {
-      width: order.length === 1 ? 240 : order.length === 2 ? 450 : 580,
+      width: order.length === 1 ? 240 : order.length === 2 || fork ? 340 : 580,
       height: order.length === 1 ? 220 : order.length === 2 ? 300 : 340,
       nodes: positioned,
       edges: new Map(

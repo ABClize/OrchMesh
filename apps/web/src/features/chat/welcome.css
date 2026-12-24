@@ -1,0 +1,77 @@
+.chat-start {
+  container-type: inline-size;
+  margin-bottom: 24px;
+}
+.chat-start-intro {
+  position: relative;
+  display: grid;
+  align-content: center;
+  grid-template-columns: minmax(0, 63%);
+  overflow-wrap: anywhere;
+  gap: 10px;
+  min-height: 140px;
+
+  text-wrap: pretty;
+}
+.chat-start-intro::after {
+  content: "";
+  position: absolute;
+  right: -10px;
+  width: 37%;
+  height: 100%;
+  background: url("./mesh-blueprint.svg") center / contain no-repeat;
+  pointer-events: none;
+}
+.dark .chat-start-intro::after {
+  filter: brightness(0.9) saturate(0.85);
+}
+.chat-start-intro h1 {
+  font-size: clamp(24px, 4.4cqw, 32px);
+  font-weight: 600;
+  line-height: 1.4;
+  letter-spacing: -0.025em;
+}
+/* Agent names can be longer than a single unbroken reveal group. */
+.chat-start-intro h1 .ui-trv__w {
+  display: inline;
+  white-space: normal;
+}
+.chat-start-intro p {
+  font-size: 15px;
+  line-height: 1.65;
+  color: var(--muted-foreground);
+}
+.chat-start-caption {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--muted-foreground);
+}
+.chat-start-caption span {
+  padding: 3px 8px;
+  border-radius: 6px;
+  color: var(--selection-foreground);
+  background: var(--selection);
+  font-size: 12px;
+  font-weight: 600;
+}
+@container (width < 580px) {
+  .chat-start-intro::after {
+    display: none;
+  }
+  .chat-start-intro {
+    grid-template-columns: minmax(0, 1fr);
+    min-height: 0;
+    gap: 6px;
+  }
+  .chat-start-intro p {
+    font-size: 14px;
+  }
+}
+@media (max-height: 570px) {
+  .chat-start-intro {
+    min-height: 0;
+    gap: 4px;
+  }
+}

@@ -140,7 +140,7 @@ test("the owner edits the sample and answers the separate trial, then confirms t
     if (path === "/conversations/trial/tasks")
       return [
         answered
-          ? root
+          ? { ...root, result: "**差额 10**" }
           : {
               ...root,
               status: "waiting",
@@ -208,7 +208,13 @@ test("the owner edits the sample and answers the separate trial, then confirms t
   });
   fireEvent.change(answer, { target: { value: "90" } });
   fireEvent.click(screen.getByRole("button", { name: "提交回答" }));
-  await screen.findByText("差额 10", {}, { timeout: 3000 });
+  expect(
+    await screen.findByText(
+      "差额 10",
+      { selector: "strong" },
+      { timeout: 3000 },
+    ),
+  ).toBeVisible();
   expect(screen.getByLabelText("试运行样例")).toHaveValue("总额 100");
   expect(request).toHaveBeenCalledWith("/tasks/run-1/answers", "POST", {
     pause_id: "pause",

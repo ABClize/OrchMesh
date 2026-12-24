@@ -87,38 +87,38 @@
 }
 
 :root {
-  --background: #fcfcfc;
-  --foreground: #0d0d0d;
+  --background: #ffffff;
+  --foreground: #1e2636;
   --card: #ffffff;
   --card-foreground: var(--foreground);
   --popover: #ffffff;
   --popover-foreground: var(--foreground);
-  --primary: #1d4ed8;
+  --primary: #305de0;
   --primary-foreground: #ffffff;
-  --secondary: #f3f3f3;
+  --secondary: #f2f3f5;
   --secondary-foreground: var(--foreground);
-  --muted: #f3f3f3;
-  --muted-foreground: #676767;
-  --accent: #ebebeb;
+  --muted: #f2f3f5;
+  --muted-foreground: #62708a;
+  --accent: #eef1f6;
   --accent-foreground: var(--foreground);
   --destructive: #b63636;
   --info: var(--primary);
-  --success: #377436;
+  --success: #137658;
   --warning: #886500;
-  --selection: #eaf2ff;
-  --selection-foreground: var(--primary);
+  --selection: #e9efff;
+  --selection-foreground: #2351cd;
   /* Quiet dividers, distinct input surfaces, and readable checkbox outlines. */
-  --border: rgb(0 0 0 / 10%);
-  --input: #d1d1d1;
+  --border: #e3e8f1;
+  --input: #dadee7;
   --input-surface: #ffffff;
   --control-border: #737373;
   --ring: var(--info);
   /* Object roles are independent of operation state and graph identities. */
-  --entity-agent: #087f69;
-  --entity-model: #7040bc;
-  --entity-tool: #2363be;
-  --entity-mcp: var(--entity-tool);
-  --entity-skill: #a65120;
+  --entity-agent: #008671;
+  --entity-model: #7550c6;
+  --entity-tool: #3365da;
+  --entity-mcp: #7451dd;
+  --entity-skill: #b65215;
   --entity-knowledge: #047d91;
   --entity-memory: #ad3b71;
   --entity-neutral: #626b79;
@@ -146,7 +146,7 @@
   --agent-identity-7: #527f9d;
   --agent-identity-8: #7665a0;
   --radius: 0.625rem;
-  --sidebar: #fcfcfc;
+  --sidebar: #f7f9fc;
   --sidebar-foreground: var(--foreground);
   --sidebar-primary: var(--primary);
   --sidebar-primary-foreground: var(--primary-foreground);
@@ -185,6 +185,7 @@
   --entity-agent: #65d8bd;
   --entity-model: #bca5ff;
   --entity-tool: #80b7ff;
+  --entity-mcp: #bca5ff;
   --entity-skill: #efb38f;
   --entity-knowledge: #75d5e4;
   --entity-memory: #f1a0c5;
@@ -234,7 +235,6 @@
 .workspace-layout {
   display: flex;
   height: 100dvh;
-  padding: 8px 8px 8px 0;
   background: var(--sidebar);
 }
 .workspace-sidebar {
@@ -244,26 +244,51 @@
   min-width: 0;
   flex-shrink: 0;
   flex-direction: column;
-  gap: 16px;
-  padding: 12px;
+  gap: 12px;
+  padding: 0 14px 10px;
+  background: var(--sidebar);
   overflow-y: auto;
 }
 .sidebar-brand {
   display: flex;
   align-items: center;
+  flex-shrink: 0;
   gap: 9px;
-  padding: 0 8px;
-  height: 32px;
-  font-size: 14px;
+  padding: 12px 6px 0;
+  height: 58px;
+  font-size: 20px;
   font-weight: 600;
+  letter-spacing: -0.03em;
 }
 .brand-mark {
-  width: 32px;
-  height: 32px;
+  width: 36px;
+  height: 36px;
 }
-.sidebar-new {
+.ui-buttonc.sidebar-new[data-size="lg"] {
+  --ui-btnc-icon: var(--foreground);
+  border: 1px solid var(--input);
+  box-shadow: 0 1px 3px #19325608;
   width: 100%;
+  height: 42px;
+  padding-inline: 12px;
+  border-radius: 8px;
   justify-content: flex-start;
+  gap: 10px;
+  font-size: 14px;
+  font-weight: 500;
+  flex-shrink: 0;
+}
+.workspace-sidebar nav[aria-label="工作空间导航"] {
+  padding: 4px 0 12px;
+  border-bottom: 1px solid var(--border);
+}
+.workspace-sidebar nav[aria-label="工作空间导航"] button {
+  height: 40px;
+  padding-inline: 12px;
+  border-radius: 8px;
+  font-size: 14px;
+  font-weight: 400;
+  gap: 12px;
 }
 .sidebar-section-label {
   padding: 8px 10px 0;
@@ -276,18 +301,21 @@
   flex: 1;
   flex-direction: column;
   overflow: hidden;
-  border: 1px solid var(--border);
-  border-radius: 16px;
   background: var(--background);
 }
 .chat-header {
   display: flex;
   align-items: center;
   gap: 12px;
-  height: 52px;
+  height: 58px;
   flex-shrink: 0;
-  padding: 0 24px;
-  font-size: 13px;
+  padding: 0 20px;
+  border-bottom: 1px solid var(--border);
+  font-size: 15px;
+  font-weight: 500;
+}
+.chat-header > button {
+  flex-shrink: 0;
   color: var(--muted-foreground);
 }
 .chat-header-note {
@@ -302,12 +330,6 @@
   gap: 12px;
   padding: 0 12px 28px;
   text-align: center;
-}
-.chat-welcome h1 {
-  font-size: clamp(24px, 2vw, 28px);
-  line-height: 1.4;
-  font-weight: 400;
-  letter-spacing: -0.025em;
 }
 .chat-welcome p {
   color: var(--muted-foreground);
@@ -348,13 +370,15 @@
 [data-slot="aui_composer-shell"] {
   background: var(--input-surface);
   border-radius: var(--composer-radius);
-  box-shadow: 0 2px 12px rgb(0 0 0 / 6%);
+  box-shadow:
+    0 2px 5px #243b6305,
+    0 6px 22px #243b630d;
   transition:
     box-shadow 200ms,
     border-color 200ms;
 }
 [data-slot="aui_composer-shell"]:focus-within {
-  box-shadow: 0 2px 12px rgb(0 0 0 / 8%);
+  border-color: color-mix(in srgb, var(--primary) 38%, var(--input));
 }
 .ui-tcc.ui-tcc {
   font-family: var(--font-sans);
@@ -394,23 +418,6 @@
   .agent-editor-tabs .entity-icon {
     display: none;
   }
-  .workspace-layout {
-    padding: 0;
-  }
-  .workspace-sidebar {
-    display: none;
-  }
-  .workspace-layout[data-sidebar-open="true"] .workspace-sidebar {
-    display: flex;
-    width: 100%;
-  }
-  .workspace-layout[data-sidebar-open="true"] .workspace-main {
-    display: none;
-  }
-  .workspace-main {
-    border: 0;
-    border-radius: 0;
-  }
   .chat-header {
     padding: 0 12px;
   }
@@ -432,63 +439,14 @@
   }
 }
 
-.aui-thread-welcome-suggestion {
-  background: var(--muted);
-  border-radius: 999px;
-  padding: 10px 14px;
-  font-size: 13px;
-}
-.aui-thread-welcome-suggestion > span[aria-hidden] {
-  display: none;
-}
-.aui-thread-welcome-suggestion:hover {
-  background: var(--accent);
-}
-
-.chat-header > button {
-  flex-shrink: 0;
-}
-
 /* Keep the conversation mounted while opening or resizing the workspace. */
 .workbench {
   height: 100%;
   overflow: hidden;
-  border: 1px solid var(--border);
-  border-radius: 16px;
   background: var(--background);
 }
 .workbench .workspace-main {
   height: 100%;
-  border: 0;
-  border-radius: 0;
-}
-.workbench-nav-toggle {
-  display: none;
-}
-@media (min-width: 768px) and (max-width: 1279px) {
-  .workspace-layout[data-details-open="true"] .workspace-sidebar {
-    display: none;
-  }
-  .workspace-layout[data-details-open="true"] .workbench-nav-toggle {
-    display: inline-flex;
-  }
-  .workspace-layout[data-details-open="true"][data-sidebar-open="true"]
-    .workspace-sidebar {
-    display: flex;
-    width: 100%;
-  }
-}
-@media (max-width: 767px) {
-  .workbench {
-    border: 0;
-    border-radius: 0;
-  }
-  .workbench-nav-toggle {
-    display: inline-flex;
-  }
-  .workspace-layout[data-sidebar-open="true"] .workbench {
-    display: none;
-  }
 }
 
 /* Observation shares the application tokens; the graph is read-only. */
@@ -552,41 +510,8 @@
   display: flex;
 }
 
-/* Desktop workbench: one continuous shell with quiet, shared panel boundaries. */
-@media (min-width: 1024px) {
-  .workspace-layout {
-    padding: 0;
-  }
-  .workspace-sidebar {
-    gap: 12px;
-    padding: 18px 12px 12px;
-  }
-  .workbench {
-    border-radius: 0;
-    border-top: 0;
-    border-bottom: 0;
-    border-right: 0;
-  }
-  .chat-header {
-    height: 52px;
-    padding: 0 20px;
-    border-bottom: 1px solid var(--border);
-  }
-  .aui-thread-root {
-    --thread-max-width: 48rem !important;
-  }
-  .aui-composer-input {
-    font-size: 16px;
-    min-height: 84px;
-  }
-  .aui-composer-action-wrapper {
-    gap: 8px;
-    padding: 2px 4px;
-  }
-}
 .conversation-search {
   position: relative;
-  margin: 0 4px;
 }
 .conversation-search > svg {
   position: absolute;
@@ -599,7 +524,8 @@
 }
 .conversation-search > input {
   padding-left: 32px;
-  background: var(--background);
+  border-radius: 8px;
+  background: var(--input-surface);
 }
 .conversation-row {
   border-radius: 8px;
@@ -682,7 +608,7 @@
   color: var(--foreground);
 }
 .composer-add-trigger {
-  color: var(--muted-foreground);
+  color: var(--primary);
   flex-shrink: 0;
 }
 .composer-picker {
@@ -726,32 +652,17 @@
   height: 16px;
   color: var(--muted-foreground);
 }
+.chat-header [data-details-trigger][aria-expanded="true"] {
+  background: var(--selection);
+  color: var(--selection-foreground);
+}
+.aui-user-message-content {
+  background: color-mix(in srgb, var(--primary) 4%, var(--muted));
+}
+.aui-tool-group-trigger[aria-expanded="true"] {
+  color: var(--primary);
+}
 @media (min-width: 1024px) {
-  .workspace-sidebar {
-    gap: 12px;
-    background: color-mix(in srgb, var(--sidebar) 92%, var(--background));
-  }
-  .sidebar-brand {
-    height: 38px;
-    margin-bottom: 6px;
-  }
-  .workspace-sidebar nav[aria-label="工作空间导航"] {
-    padding: 4px 0 12px;
-    border-bottom: 1px solid var(--border);
-  }
-  .workspace-sidebar nav[aria-label="工作空间导航"] button {
-    height: 36px;
-    font-size: 13px;
-    font-weight: 400;
-    gap: 10px;
-  }
-  .workspace-sidebar nav[aria-label="工作空间导航"] svg {
-    color: var(--muted-foreground);
-  }
-  .sidebar-section-label {
-    font-size: 11px;
-    padding-top: 12px;
-  }
   .conversation-row {
     min-height: 36px;
     position: relative;
@@ -774,24 +685,15 @@
     padding-top: 12px;
     border-radius: 0;
   }
-  .chat-header {
-    color: var(--foreground);
-    font-weight: 500;
-    background: color-mix(in srgb, var(--background) 96%, var(--muted));
-  }
   [data-slot="aui_composer-shell"] {
-    padding: 14px 14px 10px;
-    gap: 8px;
-    transition:
-      border-color 180ms,
-      box-shadow 180ms;
+    padding: 14px 14px 12px;
   }
   .aui-composer-input {
-    min-height: 40px;
-    padding-top: 2px;
+    padding-inline: 4px;
+    font-size: 15px;
   }
   .aui-composer-input .aui-lexical-input {
-    min-height: 40px;
+    min-height: 42px;
   }
   .aui-composer-action-wrapper {
     padding: 0;
@@ -876,16 +778,25 @@
 }
 .agent-library-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 280px), 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 360px), 1fr));
   gap: 16px;
   align-items: stretch;
 }
-.agent-library-card {
+.agent-library-card,
+.skill-catalog-card {
   min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  box-shadow: 0 1px 3px #13264406;
   transition: border-color 160ms ease;
 }
-.agent-library-card:hover {
-  border-color: var(--muted-foreground);
+.agent-library-card:hover,
+.skill-catalog-card:hover {
+  border-color: color-mix(in srgb, var(--primary) 45%, var(--card));
+}
+.agent-library-card [data-slot="card-header"],
+.skill-catalog-card [data-slot="card-header"] {
+  gap: 12px;
 }
 .agent-library-icon {
   display: grid;
@@ -907,14 +818,13 @@
 }
 .skill-catalog-card {
   --card-spacing: 20px;
-  min-width: 0;
-}
-.skill-catalog-card [data-slot="card-header"] {
-  gap: 8px;
 }
 .skill-catalog-card [data-slot="card-title"] > .entity-icon {
-  flex-shrink: 0;
-  margin-top: 2px;
+  width: 34px;
+  height: 34px;
+  padding: 8px;
+  border-radius: 10px;
+  background: color-mix(in srgb, currentColor 10%, var(--card));
 }
 .skill-catalog-card [data-slot="badge"] {
   flex-shrink: 0;
@@ -941,7 +851,6 @@
   display: -webkit-box;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 3;
-  min-height: 60px;
   overflow: hidden;
   overflow-wrap: anywhere;
   line-height: 20px;
@@ -951,13 +860,17 @@
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 12px;
-  border: 0;
+  border-top: 1px solid var(--border);
   background: transparent;
-  padding: 0 20px 20px;
+  margin-inline: 20px;
+  padding: 10px 0;
 }
 @media (min-width: 1024px) {
+  .workspace-main:has(> .chat-header[data-resource-page="true"]) {
+    background: color-mix(in srgb, var(--sidebar) 60%, var(--background));
+  }
   .platform-page {
-    padding: 24px 32px 32px;
+    padding: 20px 32px 32px;
   }
   .platform-page-inner {
     width: 100%;
@@ -975,9 +888,6 @@
   }
   .platform-page [data-slot="button"] {
     border-radius: 8px;
-  }
-  .aui-thread-root {
-    --composer-radius: 20px !important;
   }
 }
 @media (prefers-reduced-motion: reduce) {

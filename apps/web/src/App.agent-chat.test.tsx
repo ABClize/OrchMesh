@@ -32,6 +32,12 @@ vi.mock("@/features/auth/useAuth", () => ({
   resetAuthCache: vi.fn(),
 }));
 vi.mock("@/features/workspace/SidebarLayout", () => ({
+  useSidebar: () => ({
+    size: "wide",
+    visible: true,
+    toggle: vi.fn(),
+    setOpened: vi.fn(),
+  }),
   SidebarLayout: ({
     children,
     sidebar,

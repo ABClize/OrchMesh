@@ -10,7 +10,7 @@ from pydantic import MISSING, Field, StrictBool
 from pydantic_ai import RunContext, ToolReturn
 from pydantic_ai.toolsets import FunctionToolset
 from pydantic_core import to_jsonable_python
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..storage import AgentDefinition, Conversation, Task
@@ -410,6 +410,18 @@ async def _save_agent(session: AsyncSession, task: Task, args: dict) -> dict:
             "INVALID_BINDING",
             f"Check Skill, MCP and Knowledge bindings. {error.detail}",
         ) from None
+    # Replace only the automatic title of this creation request. A concurrent
+    # rename or another draft in the same conversation must win.
+    if not identifier and task.prompt.split(maxsplit=1)[:1] == ["/agent-creator"]:
+        await session.execute(
+            update(Conversation)
+            .where(
+                Conversation.id == task.conversation_id,
+                Conversation.user_id == task.owner_id,
+                Conversation.title == Conversation.suggested_title(task.prompt),
+            )
+            .values(title=Conversation.suggested_title(f"创建 · {agent.name}"))
+        )
     return await _card(
         session,
         agent,

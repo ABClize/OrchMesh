@@ -19,7 +19,7 @@ import {
   useWorkspacePage,
   type Destination,
 } from "@/features/workspace/useWorkspacePage";
-import { SidebarLayout } from "@/features/workspace/SidebarLayout";
+import { SidebarLayout, useSidebar } from "@/features/workspace/SidebarLayout";
 import { Workbench } from "@/features/workspace/Workbench";
 import { AccountMenu } from "@/features/workspace/AccountMenu";
 import { useFiles } from "@/features/workspace/files";
@@ -71,11 +71,17 @@ initializeTheme();
 function Workspace() {
   const query = useQueryClient();
   const { me, signIn } = useAuth();
-  const [showConversations, setShowConversations] = useState(false);
+  const detailsOpen = useDetails((s) => s.open);
+  const {
+    size,
+    visible,
+    toggle,
+    setOpened: setShowConversations,
+  } = useSidebar(detailsOpen);
   const closePanels = useCallback(() => {
     setShowConversations(false);
     useDetails.getState().close();
-  }, []);
+  }, [setShowConversations]);
   const { page, destination, activatePage, backPage } = useWorkspacePage(
     me.data?.is_superuser,
     closePanels,
@@ -96,7 +102,6 @@ function Workspace() {
   const [creatorInvocation, setCreatorInvocation] = useState(0);
   const [projectId, setProjectId] = useState<string | null>(null);
   const [error, setError] = useState("");
-  const detailsOpen = useDetails((s) => s.open);
   const [starting, setStarting] = useState(false);
   const running = useChat(chatBusy);
   const historyReadOnly = useChat((s) => !!s.read_only);
@@ -303,19 +308,17 @@ function Workspace() {
       </main>
     );
   return (
-    <div
-      className="workspace-layout"
-      data-sidebar-open={showConversations}
-      data-details-open={detailsOpen}
-    >
+    <div className="workspace-layout">
       <SidebarLayout
-        showConversations={showConversations}
-        hideSidebar={page === "admin"}
+        size={size}
+        visible={page !== "admin" && visible}
         sidebar={
           <aside id="conversations" className="workspace-sidebar">
             <div className="sidebar-brand">
               <BrandMark className="brand-mark" />
-              <span>OrchMesh</span>
+              <span>
+                Orch<span className="text-primary">Mesh</span>
+              </span>
 
               <Button
                 variant="ghost"
@@ -337,10 +340,7 @@ function Workspace() {
             >
               新对话
             </AffectButton>
-            <nav
-              aria-label="工作空间导航"
-              className="flex flex-col gap-1 px-2 pb-3"
-            >
+            <nav aria-label="工作空间导航" className="flex flex-col gap-0.5">
               <Button
                 variant={page === "agents" ? "selected" : "ghost"}
                 aria-current={page === "agents" ? "page" : undefined}
@@ -437,17 +437,18 @@ function Workspace() {
                   返回归档列表
                 </BackButton>
               ) : null}
-              <Button
-                variant="ghost"
-                size="icon"
-                className="workbench-nav-toggle"
-                aria-label="切换对话列表"
-                aria-expanded={showConversations}
-                aria-controls="conversations"
-                onClick={() => setShowConversations(!showConversations)}
-              >
-                <PanelLeft />
-              </Button>
+              {page !== "admin" && (
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  aria-label="切换对话列表"
+                  aria-expanded={visible}
+                  aria-controls="conversations"
+                  onClick={toggle}
+                >
+                  <PanelLeft />
+                </Button>
+              )}
               <span className="workspace-page-title min-w-0 flex-1 truncate">
                 {page === "admin"
                   ? "管理后台"
@@ -465,7 +466,7 @@ function Workspace() {
               )}
               {page === "chat" && (
                 <Button
-                  variant="outline"
+                  variant="ghost"
                   size="sm"
                   aria-expanded={detailsOpen}
                   aria-controls="conversation-details"

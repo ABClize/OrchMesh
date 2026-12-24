@@ -7,7 +7,11 @@ import {
 import { addSkill } from "./CapabilityPicker";
 import { useChatModels } from "./useChatModels";
 import { ReasoningSettings } from "./ReasoningSettings";
-import { RequestTiming, RequestTimingProvider } from "./RequestTiming";
+import {
+  RequestAuthor,
+  RequestTiming,
+  RequestTimingProvider,
+} from "./RequestTiming";
 import { useComposerDraft } from "./useComposerDraft";
 import { TaskInputs } from "../platform/TaskInputs";
 import { useTaskUploads } from "../platform/TaskUploads";
@@ -19,7 +23,7 @@ import {
   useExternalStoreRuntime,
 } from "@assistant-ui/react";
 import { useIsMutating, useQueryClient } from "@tanstack/react-query";
-import { Welcome, suggestions } from "./Welcome";
+import { Welcome } from "./Welcome";
 import { ChatTool, ChatToolUIs } from "./AffectTool";
 import { ChatToolGroup } from "./ChatToolGroup";
 import { messageQuote } from "./quotes";
@@ -38,6 +42,7 @@ const components = {
   ToolFallback: ChatTool,
   ToolGroup: ChatToolGroup,
   AssistantMessageIndicator: ChatRunIndicator,
+  AssistantMessageHeader: RequestAuthor,
   AssistantMessageFooter: RequestTiming,
 };
 
@@ -110,7 +115,6 @@ export function Chat({
   const runtime = useExternalStoreRuntime({
     messages: state.messages,
     convertMessage,
-    suggestions: state.messages.length === 0 && !trial ? suggestions : [],
     isRunning: busy,
     activeRunId: isActive(state.status)
       ? (state.task_id ?? undefined)

@@ -16,6 +16,9 @@ import {
   formatUnknownValue,
 } from "@/components/assistant-ui/elements/tool-fallback.aui";
 import { toolLabel } from "@/lib/toolLabels";
+import { useCapabilities } from "./capabilities";
+import { useTrialConversations } from "@/features/platform/catalog";
+import { CollaborationWait } from "./CollaborationWait";
 import { ChatQuestionTool } from "./ChatQuestions";
 import { toolResult } from "./toolResult";
 
@@ -28,6 +31,23 @@ export const ChatTool: ToolCallMessagePartComponent = (props) => {
   const taskId = useAuiState(
     (state) => state.optional.message?.metadata.custom.orchmeshTaskId,
   );
+  if (
+    typeof taskId === "string" &&
+    taskId &&
+    props.toolName === "list_agent_drafts" &&
+    props.status.type === "complete" &&
+    !props.isError
+  ) {
+    const saved = savedAgent(props.result);
+    if (saved?.action === "trial")
+      return (
+        <TrialCard
+          key={saved.card_id}
+          saved={saved}
+          toolCallId={props.toolCallId}
+        />
+      );
+  }
   return (
     <ToolRenderer
       {...props}
@@ -36,6 +56,44 @@ export const ChatTool: ToolCallMessagePartComponent = (props) => {
     />
   );
 };
+
+// An early publish request can return a second trial form for the same save.
+// Never move a trial to another receipt or hide an independently run sample.
+function TrialCard({
+  saved,
+  toolCallId,
+}: {
+  saved: NonNullable<ReturnType<typeof savedAgent>>;
+  toolCallId: string;
+}) {
+  const ownerId = useCapabilities()?.authorId;
+  const duplicate = useAuiState((state) => {
+    for (const part of state.message.content) {
+      if (part.type !== "tool-call") continue;
+      if (part.toolCallId === toolCallId) break;
+      if (part.toolName !== "save_agent_draft" || part.isError) continue;
+      const prior = savedAgent(part.result);
+      if (
+        prior?.id === saved.id &&
+        prior.revision === saved.revision &&
+        prior.candidate === saved.candidate &&
+        (!saved.example || prior.example === saved.example)
+      )
+        return true;
+    }
+    return false;
+  });
+  const trials = useTrialConversations(ownerId ?? "", duplicate && !!ownerId);
+  if (
+    duplicate &&
+    !trials.error &&
+    !trials.data?.some(
+      (t) => t.agent_id === saved.id && t.trial_card_id === saved.card_id,
+    )
+  )
+    return null;
+  return <AgentDraftCard saved={saved} />;
+}
 
 // Register result cards as standalone UIs in the native grouping system.
 // Tool definitions and execution remain owned by the server.
@@ -77,6 +135,25 @@ function ToolRenderer(
           </summary>
           <ToolFallback.Result result={result} />
         </details>
+      );
+    if (
+      Fallback &&
+      toolName === "list_agent_drafts" &&
+      typeof result === "string" &&
+      result.startsWith("INVALID_DRAFT_ACTION:")
+    )
+      return (
+        <div className="min-w-0 text-sm">
+          <p>
+            助手当时未能打开操作卡。可在「智能体库」的「我的智能体」中查看已保存的草稿。
+          </p>
+          <details className="mt-1 text-muted-foreground">
+            <summary className="cursor-pointer">查看错误详情</summary>
+            <pre className="mt-1 wrap-anywhere whitespace-pre-wrap text-xs">
+              {result}
+            </pre>
+          </details>
+        </div>
       );
   }
   const draft =
@@ -145,6 +222,15 @@ const NativeTool: ToolCallMessagePartComponent = (props) => {
     setPreviousError(!!props.isError);
     if (props.isError) setOpen(true);
   }
+  if (
+    (props.toolName === "wait_for_tasks" ||
+      props.toolName === "get_task_result") &&
+    !props.approval &&
+    !props.interrupt &&
+    !props.isError &&
+    (props.status.type === "running" || props.status.type === "requires-action")
+  )
+    return <CollaborationWait args={props.args} />;
   if (
     props.approval ||
     props.status.type === "requires-action" ||

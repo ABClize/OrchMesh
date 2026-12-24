@@ -1,4 +1,13 @@
-import { Maximize2, Minimize2, X } from "lucide-react";
+import {
+  Activity,
+  List,
+  FileText,
+  ChartGantt,
+  Network,
+  Maximize2,
+  Minimize2,
+  X,
+} from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -42,7 +51,10 @@ export function ConversationDetails({
       aria-label="详情"
     >
       <header className="conversation-details-header">
-        <h2>详情</h2>
+        <h2>
+          <Activity size={18} className="text-primary" aria-hidden />
+          详情
+        </h2>
         <div className="flex items-center gap-1">
           <Button
             variant="ghost"
@@ -144,10 +156,22 @@ export function ConversationDetails({
               className="conversation-details-tabs"
             >
               <TabsList variant="line" aria-label="详情视图">
-                <TabsTrigger value="process">执行过程</TabsTrigger>
-                <TabsTrigger value="prompt">提示词</TabsTrigger>
-                <TabsTrigger value="waterfall">甘特图</TabsTrigger>
-                <TabsTrigger value="relations">协作关系</TabsTrigger>
+                <TabsTrigger value="process">
+                  <List size={15} aria-hidden />
+                  执行过程
+                </TabsTrigger>
+                <TabsTrigger value="prompt">
+                  <FileText size={15} aria-hidden />
+                  提示词
+                </TabsTrigger>
+                <TabsTrigger value="waterfall">
+                  <ChartGantt size={15} aria-hidden />
+                  甘特图
+                </TabsTrigger>
+                <TabsTrigger value="relations">
+                  <Network size={15} aria-hidden />
+                  协作关系
+                </TabsTrigger>
               </TabsList>
               <div
                 role="region"

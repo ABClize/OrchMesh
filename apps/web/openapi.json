@@ -3138,8 +3138,7 @@
                 "schema": {
                   "type": "array",
                   "items": {
-                    "type": "object",
-                    "additionalProperties": true
+                    "$ref": "#/components/schemas/ConversationFile"
                   },
                   "title": "Response Listing Api Conversations  Conversation Id  Inputs Get"
                 }
@@ -6167,6 +6166,48 @@
         "additionalProperties": false,
         "type": "object",
         "title": "ConversationCreate"
+      },
+      "ConversationFile": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "size": {
+            "type": "integer",
+            "title": "Size"
+          },
+          "path": {
+            "type": "string",
+            "title": "Path"
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "upload",
+              "delivery"
+            ],
+            "title": "Source"
+          },
+          "created_at": {
+            "type": "string",
+            "title": "Created At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "size",
+          "path",
+          "source",
+          "created_at"
+        ],
+        "title": "ConversationFile"
       },
       "ConversationFork": {
         "properties": {

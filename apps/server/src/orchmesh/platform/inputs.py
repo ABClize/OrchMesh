@@ -4,9 +4,10 @@ import asyncio
 import hashlib
 import uuid
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, UploadFile
+from pydantic import BaseModel
 from sqlalchemy import select
 
 from ..storage import Artifact, Conversation, Task, User
@@ -14,6 +15,15 @@ from ..workspace import MAX_FILE
 from .sharing import conversation_files
 from .views import file_summary
 from .workfiles import install_blob, workspace_path
+
+
+class ConversationFile(BaseModel):
+    id: str
+    name: str
+    size: int
+    path: str
+    source: Literal["upload", "delivery"]
+    created_at: str
 
 
 def router(auth, db, settings):
@@ -34,26 +44,34 @@ def router(auth, db, settings):
         conversation_id: str,
         user: Annotated[User, Depends(auth.current_user)],
         delegable: bool = False,
-    ) -> list[dict]:
+    ) -> list[ConversationFile]:
         async with db.sessions() as session:
             conversation = await owned(session, conversation_id, user)
             if delegable:
                 if conversation.legacy or conversation.archived:
                     return []
-                return [
-                    file_summary(row)
-                    for row in await conversation_files(session, conversation)
-                ]
-            rows = (
-                await session.scalars(
-                    select(Artifact).where(
-                        Artifact.owner_id == user.id,
-                        Artifact.conversation_id == conversation_id,
-                        Artifact.task_id == "input",
+                rows = await conversation_files(session, conversation)
+            else:
+                rows = (
+                    await session.scalars(
+                        select(Artifact).where(
+                            Artifact.owner_id == user.id,
+                            Artifact.conversation_id == conversation_id,
+                            Artifact.task_id == "input",
+                        )
                     )
-                )
-            ).all()
-        return [file_summary(row) for row in rows]
+                ).all()
+        # Display order is independent of the stable grant order used at admission.
+        return [
+            ConversationFile(
+                **file_summary(row),
+                source="upload" if row.task_id == "input" else "delivery",
+                created_at=row.created_at,
+            )
+            for row in sorted(
+                rows, key=lambda row: (row.created_at, row.id), reverse=True
+            )
+        ]
 
     @api.post("/{conversation_id}/inputs", status_code=201)
     async def upload(

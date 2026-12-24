@@ -218,3 +218,35 @@ test("a short relationship map follows edges rather than identifier order", () =
     );
   }
 });
+
+test("one or two direct collaborators fit beside chat with room for full captions", () => {
+  for (const children of [["a"], ["a", "b"]]) {
+    const layout = layoutRelations(
+      JSON.stringify({
+        nodes: [...children, "main"],
+        edges: children.map((id) => ({ id, source: "main", target: id })),
+        sizes: { main: { width: ROOT_NODE_SIZE, height: ROOT_NODE_SIZE } },
+      }),
+    );
+    // A 375px sheet leaves 340px for the diagram.
+    expect(layout.width).toBeLessThanOrEqual(340);
+    for (const node of layout.nodes.values()) {
+      expect(node.x).toBeGreaterThanOrEqual(80);
+      expect(node.x + 80).toBeLessThanOrEqual(layout.width);
+      expect(node.y + node.height / 2 + CAPTION_HEIGHT).toBeLessThanOrEqual(
+        layout.height,
+      );
+    }
+    for (const id of children) {
+      const target = layout.nodes.get(id)!;
+      expect(target.x - layout.nodes.get("main")!.x).toBeGreaterThanOrEqual(
+        160,
+      );
+      expect(layout.edges.get(id)!.points.at(-1)!.y).toBe(target.y);
+    }
+    if (children.length === 2)
+      expect(
+        Math.abs(layout.nodes.get("a")!.y - layout.nodes.get("b")!.y),
+      ).toBeGreaterThanOrEqual(NODE_HEIGHT + CAPTION_HEIGHT);
+  }
+});

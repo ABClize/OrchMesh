@@ -433,7 +433,7 @@ function SkillCatalogCard({
   return (
     <Card className="skill-catalog-card">
       <CardHeader>
-        <CardTitle className="flex min-w-0 items-start gap-2">
+        <CardTitle className="flex min-w-0 items-center gap-3 text-base">
           <EntityIcon kind="skill" />
           <button
             type="button"

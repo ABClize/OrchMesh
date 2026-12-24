@@ -23,7 +23,11 @@ import { useDetails } from "@/features/observation/detailsStore";
 import { ChatTool, ChatToolUIs } from "./AffectTool";
 import { ChatRunIndicator } from "./ChatQuestions";
 import { ChatToolGroup } from "./ChatToolGroup";
-import { RequestTiming, RequestTimingProvider } from "./RequestTiming";
+import {
+  RequestAuthor,
+  RequestTiming,
+  RequestTimingProvider,
+} from "./RequestTiming";
 import type { Call } from "@/features/observation/model";
 import { useSessionTrace } from "@/features/observation/useSessionTrace";
 import { useAgentGraph } from "@/features/observation/hooks";
@@ -58,6 +62,7 @@ vi.mock("@/features/observation/RequestProcess", () => ({
 const components = {
   ToolFallback: ChatTool,
   ToolGroup: ChatToolGroup,
+  AssistantMessageHeader: RequestAuthor,
   AssistantMessageFooter: RequestTiming,
   AssistantMessageIndicator: ChatRunIndicator,
 };
@@ -139,15 +144,98 @@ test("starting a reply uses the upstream pulse without an extra processing label
   ).toHaveTextContent("●");
 });
 
+test("a growing reply follows the bottom until the reader scrolls up less than one composer height", async () => {
+  // Supply only the layout metrics missing in jsdom. The real thread handles
+  // the message updates, scroll events, and the return-to-bottom button.
+  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(
+    function (this: HTMLElement) {
+      return this.classList.contains("aui-thread-viewport-footer") ? 158 : 0;
+    },
+  );
+  const reply = (text: string) => (
+    <Harness
+      messages={[
+        {
+          ...message("stream", "task", true),
+          content: [{ type: "text", text }],
+        },
+      ]}
+    />
+  );
+  const view = render(reply("正在复核"));
+  const viewport = view.container.querySelector<HTMLElement>(
+    '[data-slot="aui_thread-viewport"]',
+  )!;
+  let height = 900;
+  Object.defineProperties(viewport, {
+    scrollHeight: { get: () => height },
+    clientHeight: { value: 600 },
+  });
+  viewport.scrollTo = () => {
+    viewport.scrollTop = height - 600;
+  };
+  await waitFor(() => expect(viewport.scrollTop).toBe(300));
+  fireEvent.scroll(viewport);
+  height += 120;
+  view.rerender(reply("已核对金额"));
+  await waitFor(() => expect(viewport.scrollTop).toBe(420));
+  viewport.scrollTop -= 88;
+  fireEvent.scroll(viewport);
+  const back = screen.getByRole("button", { name: "回到底部" });
+  expect(back).toBeEnabled();
+  height += 120;
+  view.rerender(reply("已核对金额和订单"));
+  await screen.findByText("已核对金额和订单");
+  expect(viewport.scrollTop).toBe(332);
+  fireEvent.click(back);
+  expect(viewport.scrollTop).toBe(540);
+});
+
+test("a delivery identifies each download by its filename", () => {
+  const base = groupedMessage(["present"]);
+  if (base.role !== "assistant") throw new Error("Expected assistant fixture");
+  const names = ["明细_修订版.csv", "简报.html"];
+  const result = JSON.stringify({
+    kind: "orchmesh.files.v1",
+    files: names.map((name) => ({ name, path: name, size: 50 })),
+  });
+  const content = base.content.map((part) =>
+    part.type === "tool-call" ? { ...part, result } : part,
+  );
+  render(<Harness messages={[{ ...base, content }]} />);
+  for (const name of names)
+    expect(screen.getByRole("button", { name: `下载 ${name}` })).toBeVisible();
+});
+
 test("ordinary consecutive operations use the existing expandable tool group", () => {
   render(<Harness messages={[groupedMessage(["bash", "web_fetch"])]} />);
   const group = screen.getByRole("button", {
-    name: "2 项操作",
+    name: "执行过程 · 2 项操作",
   });
   expect(group).toHaveAttribute("aria-expanded", "false");
   fireEvent.click(group);
   expect(group).toHaveAttribute("aria-expanded", "true");
   expect(screen.getAllByRole("button", { name: /执行结束/ })).toHaveLength(2);
+});
+
+test("ongoing operations expand and fold back when finished", () => {
+  const base = groupedMessage(["bash"]);
+  if (base.role !== "assistant") throw new Error("Expected assistant fixture");
+  const running: ThreadMessage = {
+    ...base,
+    status: { type: "running" },
+    content: base.content.map((part) =>
+      part.type === "tool-call" ? { ...part, result: undefined } : part,
+    ),
+  };
+  const view = render(<Harness messages={[running]} />);
+  expect(
+    screen.getByRole("button", { name: "正在执行 · 1 项操作" }),
+  ).toHaveAttribute("aria-expanded", "true");
+  view.rerender(<Harness messages={[base]} />);
+  expect(
+    screen.getByRole("button", { name: "执行过程 · 1 项操作" }),
+  ).toHaveAttribute("aria-expanded", "false");
 });
 
 test("collapsed tool details do no result serialization until opened", () => {
@@ -162,7 +250,7 @@ test("collapsed tool details do no result serialization until opened", () => {
   };
   render(<Harness messages={[withResult]} />);
   expect(toJSON).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole("button", { name: "1 项操作" }));
+  fireEvent.click(screen.getByRole("button", { name: "执行过程 · 1 项操作" }));
   expect(toJSON).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole("button", { name: /运行命令/ }));
   expect(toJSON).toHaveBeenCalled();
@@ -181,18 +269,16 @@ test("draft results and errors remain visible instead of being hidden in a tool 
       ]}
     />,
   );
-  expect(screen.getByRole("button", { name: "3 项操作" })).toHaveAttribute(
-    "aria-expanded",
-    "false",
-  );
+  expect(
+    screen.getByRole("button", { name: "执行过程 · 3 项操作" }),
+  ).toHaveAttribute("aria-expanded", "false");
   expect(screen.getAllByRole("button", { name: /执行结束/ })).toHaveLength(1);
   view.rerender(
     <Harness messages={[groupedMessage(["bash", "web_fetch"], true)]} />,
   );
-  expect(screen.getByRole("button", { name: "2 项操作" })).toHaveAttribute(
-    "aria-expanded",
-    "true",
-  );
+  expect(
+    screen.getByRole("button", { name: "执行过程 · 2 项操作" }),
+  ).toHaveAttribute("aria-expanded", "true");
   expect(screen.getByText("执行失败")).toBeVisible();
 });
 
@@ -200,7 +286,7 @@ test("failed tool groups can be collapsed and reopened after completion", () => 
   const view = render(
     <Harness messages={[groupedMessage(["bash", "web_fetch"], true)]} />,
   );
-  const group = screen.getByRole("button", { name: "2 项操作" });
+  const group = screen.getByRole("button", { name: "执行过程 · 2 项操作" });
   expect(group).toHaveAttribute("aria-expanded", "true");
 
   fireEvent.click(group);
@@ -221,7 +307,7 @@ test("a new tool error still opens a group before any manual toggle", () => {
   const view = render(
     <Harness messages={[groupedMessage(["bash", "web_fetch"])]} />,
   );
-  const group = screen.getByRole("button", { name: "2 项操作" });
+  const group = screen.getByRole("button", { name: "执行过程 · 2 项操作" });
   expect(group).toHaveAttribute("aria-expanded", "false");
 
   view.rerender(
@@ -248,7 +334,7 @@ test("tools requiring action open automatically but can still be collapsed", () 
     ),
   };
   render(<Harness messages={[pending]} />);
-  const group = screen.getByRole("button", { name: "1 项操作" });
+  const group = screen.getByRole("button", { name: "执行过程 · 1 项操作" });
   expect(group).toHaveAttribute("aria-expanded", "true");
 
   fireEvent.click(group);
@@ -432,7 +518,9 @@ test("timing stays independent of the native tool group without another history 
   );
   const timing = screen.getByText("用时 5分钟41秒");
   expect(timing).not.toHaveAttribute("aria-expanded");
-  const earlier = screen.getAllByRole("button", { name: "1 项操作" })[0];
+  const earlier = screen.getAllByRole("button", {
+    name: "执行过程 · 1 项操作",
+  })[0];
   fireEvent.click(earlier);
   expect(earlier).toHaveAttribute("aria-expanded", "true");
   expect(
@@ -459,6 +547,29 @@ test("missing, invalid, unfinished and foreign trace times are never replaced wi
     <Harness messages={trace.calls.map((call) => message(call.id, call.id))} />,
   );
   expect(screen.queryByText(/^用时/)).toBeNull();
+  expect(useSessionTrace).not.toHaveBeenCalled();
+});
+
+test("the first reply identifies the root agent even while running, without guessing for other messages", () => {
+  trace.calls = [
+    timedCall("main", 2, { name: "采购助手", status: "running" }),
+    timedCall("child", 2, { name: "子任务", parent_id: "main" }),
+    timedCall("foreign", 2, { name: "其他对话", conversation_id: "other" }),
+  ];
+  render(
+    <Harness
+      messages={[
+        message("legacy"),
+        message("first", "main"),
+        message("last", "main"),
+        message("sub", "child"),
+        message("other", "foreign"),
+      ]}
+    />,
+  );
+  expect(screen.getAllByText("采购助手")).toHaveLength(1);
+  expect(screen.queryByText("其他对话")).toBeNull();
+  expect(screen.queryByText("子任务")).toBeNull();
   expect(useSessionTrace).not.toHaveBeenCalled();
 });
 
@@ -579,7 +690,9 @@ test("admitting a new request hides prior detail actions before its first reply 
   view.rerender(<Harness messages={messages} latestTaskId="task-new" />);
   expect(screen.queryByRole("button", { name: "查看本次详情" })).toBeNull();
   expect(screen.queryByRole("button", { name: "查看详情" })).toBeNull();
-  expect(screen.getByRole("button", { name: "1 项操作" })).toBeTruthy();
+  expect(
+    screen.getByRole("button", { name: "执行过程 · 1 项操作" }),
+  ).toBeTruthy();
 });
 
 test("legacy tools retain expansion and copying without offering a guessed Task jump", async () => {
@@ -593,7 +706,9 @@ test("legacy tools retain expansion and copying without offering a guessed Task 
     render(<Harness messages={[message("legacy-task-looking-id")]} />);
     expect(screen.queryByRole("button", { name: "查看本次详情" })).toBeNull();
     expect(screen.queryByRole("button", { name: "查看详情" })).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "1 项操作" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "执行过程 · 1 项操作" }),
+    );
     const header = screen.getByRole("button", { name: /执行结束.*运行命令/ });
     expect(header).toHaveAttribute("aria-expanded", "false");
     fireEvent.click(header);
@@ -605,4 +720,146 @@ test("legacy tools retain expansion and copying without offering a guessed Task 
     if (clipboard) Object.defineProperty(navigator, "clipboard", clipboard);
     else Reflect.deleteProperty(navigator, "clipboard");
   }
+});
+
+test.each(["running", "waiting"] as const)(
+  "a %s collaboration shows who is still working, without internal task IDs",
+  (phase) => {
+    trace.calls = [
+      timedCall("root", 2, { status: phase }),
+      timedCall("private-id", 2, {
+        parent_id: "root",
+        root_id: "root",
+        name: "交期核算员",
+        status: "running",
+      }),
+      timedCall("done", 1, {
+        parent_id: "root",
+        root_id: "root",
+        name: "质检员",
+      }),
+    ];
+    const base = message("pending", "root", true);
+    if (base.role !== "assistant")
+      throw new Error("Expected assistant fixture");
+    const args = { mode: "all", task_ids: ["done", "private-id"] };
+    render(
+      <Harness
+        messages={[
+          {
+            ...base,
+            status:
+              phase === "running"
+                ? base.status
+                : { type: "requires-action", reason: "tool-calls" },
+            content: [
+              {
+                type: "tool-call",
+                toolName: "wait_for_tasks",
+                toolCallId: "wait",
+                args,
+                argsText: JSON.stringify(args),
+              },
+            ],
+          },
+        ]}
+      />,
+    );
+    expect(screen.getByRole("status", { name: "协作进度" })).toHaveTextContent(
+      "正在等待交期核算员",
+    );
+    expect(screen.getByRole("status", { name: "协作进度" })).toHaveTextContent(
+      "1 / 2",
+    );
+    expect(screen.queryByText(/private-id/)).toBeNull();
+  },
+);
+
+test("invalid draft actions keep the original error behind recovery guidance", () => {
+  const base = groupedMessage(["list_agent_drafts"], true);
+  if (base.role !== "assistant") throw new Error("Expected assistant fixture");
+  const result = "INVALID_DRAFT_ACTION: Supply id for an action.";
+  const content = base.content.map((part) =>
+    part.type === "tool-call" ? { ...part, result } : part,
+  );
+  render(<Harness messages={[{ ...base, content }]} />);
+  expect(screen.getByText(/我的智能体/)).toBeVisible();
+  expect(screen.getByText(result)).not.toBeVisible();
+  fireEvent.click(screen.getByText("查看错误详情"));
+  expect(screen.getByText(result)).toBeVisible();
+});
+
+test("a saved draft keeps one editable example when the same reply requests publication too early", async () => {
+  const query = new QueryClient();
+  const draft = {
+    name: "质检员",
+    description: "质检",
+    instructions: "核算合格率",
+  };
+  const base = message("create", "create");
+  if (base.role !== "assistant") throw new Error("Expected assistant fixture");
+  const receipt = {
+    kind: "orchmesh.agent-draft",
+    status: "draft",
+    draft_id: "agent",
+    revision: 1,
+    definition: draft,
+    changed_fields: [],
+  };
+  const call = (toolName: string, card_id: string, data: object) => ({
+    type: "tool-call" as const,
+    toolName,
+    toolCallId: card_id,
+    args: {},
+    argsText: "{}",
+    result: JSON.stringify({ ...receipt, card_id, ...data }),
+  });
+  vi.mocked(platformRequest).mockImplementation(async (path) =>
+    path === "/conversations"
+      ? []
+      : {
+          id: "agent",
+          owner_id: "owner",
+          revision: 1,
+          draft,
+          mcp_names: [],
+          successful_trials: [],
+        },
+  );
+  const show = (example?: string) => (
+    <QueryClientProvider client={query}>
+      <CapabilityContext.Provider
+        value={{
+          authorId: "owner",
+          loading: false,
+          failed: false,
+          selectSkill: vi.fn(),
+        }}
+      >
+        <Harness
+          messages={[
+            {
+              ...base,
+              content: [
+                call("save_agent_draft", "save", { example: "合格96件" }),
+                { type: "text", text: "请试运行" },
+                call("list_agent_drafts", "trial", {
+                  action: "trial",
+                  example,
+                }),
+              ],
+            },
+          ]}
+        />
+      </CapabilityContext.Provider>
+    </QueryClientProvider>
+  );
+  const view = render(show());
+  const sample = await screen.findByDisplayValue("合格96件");
+  expect(screen.getAllByRole("button", { name: "查看配置" })).toHaveLength(1);
+  fireEvent.change(sample, { target: { value: "合格98件" } });
+  view.rerender(show("合格88件"));
+  expect(await screen.findByDisplayValue("合格88件")).toBeVisible();
+  expect(sample).toHaveValue("合格98件");
+  query.clear();
 });

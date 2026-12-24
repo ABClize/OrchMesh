@@ -21,6 +21,10 @@ export function QuestionCard({
     request.questions.map(({ id }) => ({ id, selected: [] })),
   );
   const [share, setShare] = useState(false);
+  const multiple = answers.length > 1;
+  const missing = answers.flatMap((answer, index) =>
+    answer.selected?.length || answer.custom?.trim() ? [] : [index],
+  );
   function update(answer: Answer) {
     setAnswers((prev) =>
       prev.map((item) => (item.id === answer.id ? answer : item)),
@@ -32,6 +36,7 @@ export function QuestionCard({
       aria-label="等待你的回答"
       onSubmit={(e) => {
         e.preventDefault();
+        if (disabled || missing.length) return;
         void act({
           kind: "question",
           answers,
@@ -48,10 +53,22 @@ export function QuestionCard({
             disabled={disabled}
             className="flex min-w-0 flex-col gap-2"
           >
-            <legend className="font-medium">{q.question}</legend>
+            <legend
+              tabIndex={-1}
+              className="mb-2 scroll-mt-4 rounded-sm font-medium focus-visible:outline-2 focus-visible:outline-ring"
+            >
+              {multiple && (
+                <span className="mr-2 text-primary">{index + 1}.</span>
+              )}
+              {q.question}
+            </legend>
             {q.options.map((o) => (
-              <label key={o.label} className="flex items-start gap-2">
+              <label
+                key={o.label}
+                className="flex cursor-pointer items-start gap-2 rounded-lg px-2 py-1 hover:bg-muted has-checked:bg-selection"
+              >
                 <input
+                  className="mt-1 shrink-0 accent-primary"
                   type={q.multi_select ? "checkbox" : "radio"}
                   name={JSON.stringify([request.id, q.id])}
                   checked={selected.includes(o.label)}
@@ -105,15 +122,43 @@ export function QuestionCard({
           </p>
         </div>
       )}
-      <Button
-        size="sm"
-        disabled={
-          disabled ||
-          answers.some((a) => !a.selected?.length && !a.custom?.trim())
-        }
-      >
-        提交回答
-      </Button>
+      <div className="flex flex-wrap items-center gap-2">
+        {multiple && (
+          <>
+            <span
+              className="mr-auto text-xs text-muted-foreground"
+              aria-live="polite"
+            >
+              已答 {answers.length - missing.length} / {answers.length}
+            </span>
+            {missing.length > 0 && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="text-primary"
+                disabled={disabled}
+                onClick={(e) =>
+                  e.currentTarget.form
+                    ?.querySelectorAll("legend")
+                    .item(missing[0])
+                    ?.focus()
+                }
+              >
+                前往第 {missing[0] + 1} 题
+              </Button>
+            )}
+          </>
+        )}
+        <Button
+          type="submit"
+          size="sm"
+          className={multiple ? "" : "w-full"}
+          disabled={disabled || missing.length > 0}
+        >
+          提交回答
+        </Button>
+      </div>
     </form>
   );
 }

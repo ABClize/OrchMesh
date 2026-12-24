@@ -1,3 +1,4 @@
+import { EntityIcon } from "@/components/entity-icon";
 import { useState } from "react";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import {
@@ -71,6 +72,7 @@ export function AgentViewControl({
               title={agent.name}
               aria-label={agent.name}
             >
+              <EntityIcon kind="agent" size={15} />
               <span className="max-w-48 truncate">{agent.name}</span>
             </ToggleGroupItem>
           ))}

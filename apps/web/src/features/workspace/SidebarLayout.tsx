@@ -1,10 +1,9 @@
-import { useSyncExternalStore, type ReactNode } from "react";
+import { useState, useSyncExternalStore, type ReactNode } from "react";
 import {
   ResizablePanelGroup,
   ResizablePanel,
   ResizableHandle,
 } from "@/components/ui/resizable";
-import { useDetails } from "@/features/observation/detailsStore";
 
 function subscribe(listener: () => void) {
   const queries = [
@@ -15,30 +14,42 @@ function subscribe(listener: () => void) {
   return () =>
     queries.forEach((query) => query.removeEventListener("change", listener));
 }
-function getSize() {
+type SidebarSize = "wide" | "desktop" | "mobile";
+function getSize(): SidebarSize {
   return window.matchMedia("(min-width: 1280px)").matches
     ? "wide"
     : window.matchMedia("(min-width: 768px)").matches
       ? "desktop"
       : "mobile";
 }
+export function useSidebar(detailsOpen: boolean) {
+  const size = useSyncExternalStore<SidebarSize>(
+    subscribe,
+    getSize,
+    () => "wide",
+  );
+  const compact = size === "mobile" || (size === "desktop" && detailsOpen);
+  const [collapsed, setCollapsed] = useState(false);
+  const [opened, setOpened] = useState(false);
+  return {
+    size,
+    visible: compact ? opened : !collapsed,
+    toggle: () => (compact ? setOpened(!opened) : setCollapsed(!collapsed)),
+    setOpened,
+  };
+}
+
 export function SidebarLayout({
   sidebar,
   children,
-  showConversations,
-  hideSidebar = false,
+  size,
+  visible,
 }: {
   sidebar: ReactNode;
   children: ReactNode;
-  showConversations: boolean;
-  hideSidebar?: boolean;
+  size: SidebarSize;
+  visible: boolean;
 }) {
-  const size = useSyncExternalStore(subscribe, getSize, () => "wide");
-  const open = useDetails((state) => state.open);
-  const visible =
-    !hideSidebar &&
-    (size === "wide" ||
-      (size === "desktop" ? !open || showConversations : showConversations));
   return (
     <div className="flex h-full min-w-0 flex-1">
       {size === "mobile" && visible && sidebar}
@@ -57,13 +68,16 @@ export function SidebarLayout({
             >
               {sidebar}
             </ResizablePanel>
-            {<ResizableHandle withHandle aria-label="调整会话列表宽度" />}
+            <ResizableHandle
+              className="hover:bg-primary/50"
+              aria-label="调整会话列表宽度"
+            />
           </>
         )}
         <ResizablePanel
           id="workbench"
           minSize="50%"
-          className={size === "mobile" && showConversations ? "hidden" : ""}
+          className={size === "mobile" && visible ? "hidden" : ""}
         >
           {children}
         </ResizablePanel>

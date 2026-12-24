@@ -1618,6 +1618,24 @@ export interface components {
       /** Project Id */
       project_id?: string | null;
     };
+    /** ConversationFile */
+    ConversationFile: {
+      /** Id */
+      id: string;
+      /** Name */
+      name: string;
+      /** Size */
+      size: number;
+      /** Path */
+      path: string;
+      /**
+       * Source
+       * @enum {string}
+       */
+      source: "upload" | "delivery";
+      /** Created At */
+      created_at: string;
+    };
     /** ConversationFork */
     ConversationFork: {
       /** Source Task Id */
@@ -4564,9 +4582,7 @@ export interface operations {
           [name: string]: unknown;
         };
         content: {
-          "application/json": {
-            [key: string]: unknown;
-          }[];
+          "application/json": components["schemas"]["ConversationFile"][];
         };
       };
       /** @description Validation Error */

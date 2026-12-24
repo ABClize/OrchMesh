@@ -1,7 +1,7 @@
 /* Shared by live chat and historical Markdown. Keep Streamdown's controls,
    streaming boundaries and SVG viewport; change only their presentation. */
 .aui-md {
-  line-height: 1.75;
+  line-height: 1.85;
 }
 
 .aui-md :is(h1, h2, h3, h4, h5, h6) {
@@ -41,7 +41,7 @@
   font-style: normal;
 }
 
-/* Tables belong to the document, without a card or a second scroll frame. */
+/* Keep the toolbar outside the single rounded scroll frame. */
 .aui-md [data-streamdown="table-wrapper"] {
   margin-block: 1.25rem;
   gap: 0;
@@ -53,9 +53,9 @@
 /* Streamdown has no slots on its toolbar and scroll container. Anchor these
    direct children to the semantic table slot, rather than utility classes. */
 .aui-md [data-streamdown="table-wrapper"] > div:has(> table) {
-  border: 0;
-  border-radius: 0;
-  background: transparent;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--card);
 }
 .aui-md [data-streamdown="table-wrapper"] > div:not(:has(> table)) {
   min-height: 2rem;
@@ -69,11 +69,7 @@
 }
 :is(.aui-md, [data-streamdown="table-fullscreen"])
   [data-streamdown="table-header"] {
-  background: transparent;
-  border-block-end: 1px solid var(--border);
-}
-:is(.aui-md, [data-streamdown="table-fullscreen"])
-  [data-streamdown="table-body"] {
+  background: var(--sidebar);
   border-block-end: 1px solid var(--border);
 }
 :is(.aui-md, [data-streamdown="table-fullscreen"])
@@ -82,15 +78,24 @@
 }
 :is(.aui-md, [data-streamdown="table-fullscreen"])
   :is([data-streamdown="table-header-cell"], [data-streamdown="table-cell"]) {
-  padding: 0.75rem;
+  padding: 0.5rem 0.875rem;
   vertical-align: top;
-  font-size: 0.875rem;
+  font-size: 0.8125rem;
   line-height: 1.65;
 }
 :is(.aui-md, [data-streamdown="table-fullscreen"])
   [data-streamdown="table-header-cell"] {
   color: var(--muted-foreground);
   font-weight: 500;
+}
+@container (width < 580px) {
+  .aui-md [data-streamdown="table"] :is(th, td) {
+    min-width: 4.375rem;
+    padding-inline: 0.5rem;
+  }
+  .aui-md [data-streamdown="table"] :is(th, td):first-child {
+    min-width: 7rem;
+  }
 }
 
 /* Diagrams sit in the document without a code-card frame. Keep export and

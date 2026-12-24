@@ -20,7 +20,7 @@ import {
 import { Thread } from "@/components/assistant-ui/elements/thread.aui";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
-import { Welcome, suggestions } from "./Welcome";
+import { ChatIntro, Welcome, CreatorWelcome } from "./Welcome";
 import { McpAccess } from "@/features/platform/McpAccess";
 import { AddTaskFiles } from "@/features/platform/TaskInputs";
 import { useTaskUploads } from "@/features/platform/TaskUploads";
@@ -53,12 +53,14 @@ export function DraftChat({
     () => ({
       Welcome: agent
         ? () => (
-            <div className="chat-welcome">
-              <h1 className="text-2xl font-medium">{agent.name}</h1>
-              <p>{agent.description}</p>
-              <p>
-                当前版本 {agent.published_version.slice(0, 8)}
-                ，发送第一条消息后开始新对话。
+            <div className="chat-start">
+              <ChatIntro
+                name={agent.name}
+                caption={`当前版本 ${agent.published_version.slice(0, 8)}`}
+                description={agent.description}
+              />
+              <p className="text-sm text-muted-foreground">
+                发送第一条消息后开始新对话。
                 {agent.blank &&
                   "此对话不继承原有历史和文件，也不读写个人记忆。"}
               </p>
@@ -67,9 +69,11 @@ export function DraftChat({
               )}
             </div>
           )
-        : Welcome,
+        : creatorSkill
+          ? () => <CreatorWelcome agent={creatorSkill === "agent-creator"} />
+          : Welcome,
     }),
-    [agent],
+    [agent, creatorSkill],
   );
   const capabilities = useCapabilityChoices();
   const [skillSelection, setSkillSelection] = useSkillSelection(ownerId, scope);
@@ -120,7 +124,6 @@ export function DraftChat({
   const catalog = useChatModels(modelId);
   const runtime = useExternalStoreRuntime({
     messages,
-    suggestions: agent ? [] : suggestions,
     isDisabled: sending || !creatorReady,
     isSendDisabled: uploads.blocked || !catalog.selected,
     onNew: async (message) => {

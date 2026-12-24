@@ -63,18 +63,20 @@ export function AgentCard({
           <div className="agent-library-icon">
             <EntityIcon kind="agent" />
           </div>
+          <div className="min-w-0 flex-1">
+            <CardTitle className="break-words text-base leading-6">
+              {agent.name}
+            </CardTitle>
+            <p className="text-xs text-muted-foreground" title={agent.id}>
+              编号 {agent.id.slice(0, 8)}
+            </p>
+          </div>
           <Badge
             variant={changed ? "warning" : published ? "success" : "secondary"}
           >
             {changed ? "有未发布修改" : published ? "已发布" : "草稿"}
           </Badge>
         </div>
-        <CardTitle className="min-w-0 break-words text-base leading-6">
-          {agent.name}
-        </CardTitle>
-        <p className="text-xs text-muted-foreground" title={agent.id}>
-          编号 {agent.id.slice(0, 8)}
-        </p>
         <CardDescription
           className="line-clamp-2 min-h-10 break-words leading-5"
           title={agent.description}

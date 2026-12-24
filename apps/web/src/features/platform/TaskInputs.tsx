@@ -10,7 +10,20 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Download, Paperclip, Plus } from "lucide-react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { platformRequest } from "@/lib/platform";
+import type { components } from "@/lib/api-schema";
 import { downloadFile } from "../workspace/files";
+
+type ConversationFile = components["schemas"]["ConversationFile"];
+const sources = { delivery: "助手交付", upload: "我上传的" };
+
+function fileLabel(file: ConversationFile, fresh: boolean, duplicate: boolean) {
+  const source = fresh ? "刚上传" : sources[file.source];
+  const time =
+    file.created_at && new Date(file.created_at).toLocaleString("zh-CN");
+  return [source, time, duplicate && `#${file.id.slice(-8)}`]
+    .filter(Boolean)
+    .join(" · ");
+}
 
 export function AddTaskFiles({
   disabled,
@@ -82,17 +95,17 @@ export function TaskInputs({
     queryKey: onSelect ? ["inputs", id, "delegable"] : ["inputs", id],
     enabled: open,
     queryFn: ({ signal }) =>
-      platformRequest<
-        { id: string; name: string; size: number; path: string }[]
-      >(
+      platformRequest<ConversationFile[]>(
         `/conversations/${id}/inputs${onSelect ? "?delegable=true" : ""}`,
         "GET",
         undefined,
         signal,
       ),
   });
+  // A cached list can predate the latest delivery or a revoked grant.
+  const available = files.isSuccess && !files.isFetching ? files.data : [];
   const counts = new Map<string, number>();
-  for (const file of files.data ?? [])
+  for (const file of available)
     counts.set(file.name, (counts.get(file.name) ?? 0) + 1);
   return (
     <Popover open={open} onOpenChange={setOpen}>
@@ -121,21 +134,21 @@ export function TaskInputs({
       <PopoverContent
         side="top"
         align="start"
-        className="max-h-[var(--radix-popover-content-available-height)] w-80 max-w-[calc(100vw-2rem)] overflow-y-auto"
+        className="max-h-[var(--radix-popover-content-available-height)] w-96 max-w-[calc(100vw-2rem)] overflow-y-auto"
       >
         <section aria-label="任务附件" className="flex flex-col gap-2">
           <AddTaskFiles inMenu disabled={disabled} onSelect={onUpload} />
           {uploading && <p role="status">正在上传…</p>}
-          {files.isLoading && <p role="status">正在读取文件…</p>}
-          {!onSelect && !!files.data?.length && (
+          {files.isFetching && <p role="status">正在读取文件…</p>}
+          {!onSelect && !!available.length && (
             <p className="text-sm text-muted-foreground [overflow-wrap:anywhere]">
-              已上传的附件 {files.data.map((file) => file.name).join("、")}
+              已上传的附件 {available.map((file) => file.name).join("、")}
             </p>
           )}
-          {onSelect && !!(files.data?.length || selected.length) && (
+          {onSelect && !!(available.length || selected.length) && (
             <>
               <div className="flex items-center justify-between gap-2 border-t pt-2">
-                <h3 className="font-medium">本次可转交给协作者的文件</h3>
+                <h3 className="font-medium">对话文件</h3>
                 {selected.length > 0 && (
                   <Button
                     type="button"
@@ -149,11 +162,16 @@ export function TaskInputs({
                 )}
               </div>
               <p className="text-xs text-muted-foreground">
-                仅勾选的文件可由主助手直接转交。本设置不限制主助手读取文件或在委派说明中引用内容。
+                勾选后，主助手可在本次请求中把文件转交给协作者。未勾选的文件仍可由主助手读取和引用。
               </p>
               <ul className="max-h-56 overflow-y-auto">
-                {files.data?.map((file) => {
+                {available.map((file) => {
                   const checked = selected.includes(file.id);
+                  const label = fileLabel(
+                    file,
+                    uploadedIds.has(file.id),
+                    (counts.get(file.name) ?? 0) > 1,
+                  );
                   return (
                     <li
                       key={file.id}
@@ -173,28 +191,19 @@ export function TaskInputs({
                             )
                           }
                         />
-                        <bdi className="min-w-0 flex-1 [overflow-wrap:anywhere]">
-                          {file.name}
-                          {uploadedIds.has(file.id) && (
-                            <small className="block text-muted-foreground">
-                              刚上传
-                            </small>
-                          )}
-                          {(counts.get(file.name) ?? 0) > 1 && (
-                            <small className="block text-muted-foreground">
-                              #{file.id.slice(-8)}
-                            </small>
-                          )}
-                        </bdi>
-                        <span className="text-xs text-muted-foreground">
-                          {Math.ceil(file.size / 1024)} KB
+                        <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">
+                          <bdi>{file.name}</bdi>
+                          <small className="block text-xs text-muted-foreground">
+                            {label} · {Math.ceil(file.size / 1024)} KB
+                          </small>
                         </span>
                       </label>
                       <Button
                         type="button"
                         size="icon-sm"
                         variant="ghost"
-                        aria-label={`下载核对 ${file.name}`}
+                        aria-label={`下载核对 ${file.name} ${label}`}
+                        title="下载核对"
                         onClick={() =>
                           void downloadFile(file.path).catch((cause: Error) =>
                             setError(cause.message),

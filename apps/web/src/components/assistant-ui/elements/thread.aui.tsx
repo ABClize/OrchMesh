@@ -45,7 +45,6 @@ import {
   ErrorPrimitive,
   groupPartByType,
   MessagePrimitive,
-  SuggestionPrimitive,
   ThreadPrimitive,
   type FileMessagePartComponent,
   type ImageMessagePartComponent,
@@ -107,6 +106,7 @@ const reasoningDuration = (timing: ThreadGroupPart["timing"]) =>
 export type ThreadComponents = {
   AssistantMessage?: ComponentType | undefined;
   /** Renders inside each assistant message's scope, alongside its existing actions. */
+  AssistantMessageHeader?: ComponentType | undefined;
   AssistantMessageFooter?: ComponentType | undefined;
   AssistantMessageIndicator?: ComponentType | undefined;
   Welcome?: ComponentType | undefined;
@@ -233,27 +233,45 @@ const ThreadRoot: FC<{
   messagesFooter,
 }) => {
   const { Welcome = ThreadWelcome } = useContext(ThreadComponentsContext);
+  const viewportRef = useRef<HTMLDivElement>(null);
+  const footerRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const viewport = viewportRef.current;
+    const footer = footerRef.current;
+    if (isEmpty || !viewport || !footer) return;
+    // Reserve space for native focus scrolling, without changing which
+    // scroll position assistant-ui considers the end of the conversation.
+    const observer = new ResizeObserver(() => {
+      viewport.style.scrollPaddingBottom = `${footer.offsetHeight}px`;
+    });
+    observer.observe(footer);
+    return () => {
+      observer.disconnect();
+      viewport.style.removeProperty("scroll-padding-bottom");
+    };
+  }, [isEmpty]);
 
   return (
     <ThreadPrimitive.Root
       className="aui-root aui-thread-root bg-background @container flex min-h-0 flex-1 flex-col"
       style={{
-        ["--thread-max-width" as string]: "44rem",
+        ["--thread-max-width" as string]: isEmpty ? "48rem" : "52rem",
         ["--composer-bg" as string]: "var(--input-surface)",
-        ["--composer-radius" as string]: "1.75rem",
+        ["--composer-radius" as string]: "20px",
         ["--composer-padding" as string]: "8px",
       }}
     >
       {!readOnly && <SelectionToolbar />}
       <ThreadPrimitive.Viewport
-        turnAnchor="top"
+        ref={viewportRef}
+        turnAnchor="bottom"
         data-slot="aui_thread-viewport"
-        className="relative flex flex-1 flex-col overflow-x-auto overflow-y-scroll scroll-smooth"
+        className="relative flex flex-1 flex-col overflow-auto"
       >
         <div
           className={cn(
             "mx-auto flex w-full max-w-(--thread-max-width) flex-1 flex-col px-4 pt-4",
-            isEmpty && "justify-center",
+            isEmpty && "justify-center pb-[5dvh]",
           )}
         >
           <AuiIf condition={isNewChatView}>
@@ -267,7 +285,7 @@ const ThreadRoot: FC<{
 
           <div
             data-slot="aui_message-group"
-            className="mb-14 flex flex-col gap-y-6 empty:hidden"
+            className="mb-14 flex flex-col gap-y-7 text-[15px] empty:hidden"
           >
             <ThreadPrimitive.Messages>
               {() => <ThreadMessage />}
@@ -275,7 +293,8 @@ const ThreadRoot: FC<{
             {messagesFooter}
           </div>
 
-          <ThreadPrimitive.ViewportFooter
+          <div
+            ref={footerRef}
             className={cn(
               "aui-thread-viewport-footer bg-background flex flex-col gap-4 overflow-visible pb-4 md:pb-6",
               !isEmpty &&
@@ -293,17 +312,7 @@ const ThreadRoot: FC<{
                 />
               </>
             )}
-            <AuiIf
-              condition={(s) =>
-                !readOnly &&
-                isNewChatView(s) &&
-                s.composer.isEmpty &&
-                !s.composer.submission
-              }
-            >
-              <ThreadSuggestions />
-            </AuiIf>
-          </ThreadPrimitive.ViewportFooter>
+          </div>
         </div>
       </ThreadPrimitive.Viewport>
     </ThreadPrimitive.Root>
@@ -520,40 +529,6 @@ const ThreadWelcome: FC = () => {
   );
 };
 
-const ThreadSuggestions: FC = () => {
-  return (
-    <div className="aui-thread-welcome-suggestions flex w-full flex-wrap justify-center gap-2">
-      <ThreadPrimitive.Suggestions>
-        {() => <ThreadSuggestionItem />}
-      </ThreadPrimitive.Suggestions>
-    </div>
-  );
-};
-
-const ThreadSuggestionItem: FC = () => {
-  return (
-    <div className="aui-thread-welcome-suggestion-display fade-in slide-in-from-bottom-2 animate-in fill-mode-both duration-200">
-      <SuggestionPrimitive.Trigger asChild>
-        <button
-          type="button"
-          className="aui-thread-welcome-suggestion group hover:bg-foreground/[0.03] focus-visible:ring-ring/50 flex w-full items-baseline gap-2.5 rounded-md px-2 py-2 text-start text-sm transition-colors outline-none focus-visible:ring-1 motion-reduce:transition-none"
-        >
-          <span
-            aria-hidden
-            className="text-muted-foreground/60 group-hover:text-foreground font-mono text-xs transition-colors motion-reduce:transition-none"
-          >
-            {">"}
-          </span>
-          <span className="min-w-0 flex-1 truncate">
-            <SuggestionPrimitive.Title className="aui-thread-welcome-suggestion-text-1 text-foreground" />{" "}
-            <SuggestionPrimitive.Description className="aui-thread-welcome-suggestion-text-2 text-muted-foreground empty:hidden" />
-          </span>
-        </button>
-      </SuggestionPrimitive.Trigger>
-    </div>
-  );
-};
-
 const Composer: FC<{
   autoFocus: boolean;
   actions?: ReactNode;
@@ -566,13 +541,13 @@ const Composer: FC<{
         <ComposerPrimitive.AttachmentDropzone asChild>
           <div
             data-slot="aui_composer-shell"
-            className="border-foreground/10 focus-within:border-foreground/25 data-[dragging=true]:border-ring flex w-full cursor-text flex-col gap-2 rounded-(--composer-radius) border bg-(--composer-bg) p-(--composer-padding) transition-[border-color] data-[dragging=true]:border-dashed data-[dragging=true]:bg-[color-mix(in_oklab,var(--color-accent)_50%,var(--color-background))]"
+            className="border-input focus-within:border-primary/50 data-[dragging=true]:border-ring flex w-full cursor-text flex-col gap-2 rounded-(--composer-radius) border bg-(--composer-bg) p-(--composer-padding) transition-[border-color] data-[dragging=true]:border-dashed data-[dragging=true]:bg-[color-mix(in_oklab,var(--color-accent)_50%,var(--color-background))]"
           >
             {header}
             <ComposerQuotePreview />
             <ComposerAttachments />
             <SkillInput
-              placeholder="描述任务，让助手开始工作…"
+              placeholder="描述任务，或输入 / 选择技能…"
               className="aui-composer-input relative max-h-48 w-full bg-transparent px-2.5 py-1 text-base leading-6 [&_.aui-lexical-input]:min-h-16 [&_.aui-lexical-input]:caret-primary [&_.aui-lexical-input]:outline-none [&_.aui-lexical-placeholder]:pointer-events-none [&_.aui-lexical-placeholder]:absolute [&_.aui-lexical-placeholder]:top-1 [&_.aui-lexical-placeholder]:text-muted-foreground"
               autoFocus={autoFocus}
               aria-label="消息内容"
@@ -653,10 +628,10 @@ const ComposerAction: FC<{ actions?: ReactNode }> = ({ actions }) => {
               type="button"
               variant="default"
               size="icon"
-              className="aui-composer-send size-7 rounded-full"
+              className="aui-composer-send size-9 rounded-full"
               aria-label="发送消息"
             >
-              <ArrowUpIcon className="aui-composer-send-icon size-4" />
+              <ArrowUpIcon className="aui-composer-send-icon size-5" />
             </TooltipIconButton>
           </ComposerPrimitive.Send>
         </AuiIf>
@@ -687,7 +662,7 @@ const ComposerAction: FC<{ actions?: ReactNode }> = ({ actions }) => {
               type="button"
               variant="default"
               size="icon"
-              className="aui-composer-cancel size-7 rounded-full"
+              className="aui-composer-cancel size-9 rounded-full"
               aria-label={isSending ? "取消发送" : "停止生成"}
             >
               <SquareIcon className="aui-composer-cancel-icon size-3.5 fill-current" />
@@ -715,6 +690,7 @@ const AssistantMessage: FC = () => {
     ToolGroup,
     ReasoningGroup,
     TaskGroup: TaskGroupComponent,
+    AssistantMessageHeader,
     AssistantMessageFooter,
     AssistantMessageIndicator,
   } = useContext(ThreadComponentsContext);
@@ -732,8 +708,9 @@ const AssistantMessage: FC = () => {
     >
       <div
         data-slot="aui_assistant-message-content"
-        className="text-foreground px-2 leading-relaxed wrap-break-word"
+        className="text-foreground leading-relaxed wrap-break-word"
       >
+        {AssistantMessageHeader && <AssistantMessageHeader />}
         <MessagePrimitive.GroupedParts groupBy={groupBy}>
           {({ part, children }) => {
             switch (part.type) {
@@ -927,13 +904,13 @@ const UserMessage: FC = () => {
   return (
     <MessagePrimitive.Root
       data-slot="aui_user-message-root"
-      className="fade-in slide-in-from-bottom-1 animate-in grid auto-rows-auto grid-cols-[minmax(72px,1fr)_auto] content-start gap-y-2 px-2 duration-150 [contain-intrinsic-size:auto_200px] [content-visibility:auto] [&:where(>*)]:col-start-2"
+      className="fade-in slide-in-from-bottom-1 animate-in grid auto-rows-auto grid-cols-[minmax(min(18%,9rem),1fr)_auto] content-start gap-y-2 px-2 duration-150 [contain-intrinsic-size:auto_200px] [content-visibility:auto] [&:where(>*)]:col-start-2"
       data-role="user"
     >
       <UserMessageAttachments />
 
       <div className="aui-user-message-content-wrapper relative col-start-2 min-w-0">
-        <div className="aui-user-message-content peer bg-muted text-foreground rounded-(--composer-radius) px-4 py-2 wrap-break-word empty:hidden">
+        <div className="aui-user-message-content peer bg-muted text-foreground rounded-[18px] px-[17px] py-[11px] wrap-break-word empty:hidden">
           <MessagePrimitive.Parts
             components={{
               Text: UserSkillText,

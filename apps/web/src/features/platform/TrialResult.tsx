@@ -1,4 +1,5 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
+import { MarkdownContent } from "@/components/markdown-content";
 import { TaskActions } from "@/features/observation/TaskActions";
 import {
   activityLabel,
@@ -121,9 +122,9 @@ export function TrialResult({
         notices={tasks.notices}
       />
       {root.result && (
-        <p className="max-h-64 overflow-auto whitespace-pre-wrap">
-          {root.result}
-        </p>
+        <div className="max-h-64 overflow-auto">
+          <MarkdownContent text={root.result} />
+        </div>
       )}
       {!!root.artifacts.length && <DeliveryFiles files={root.artifacts} />}
       {(root.error || stop.error) && (

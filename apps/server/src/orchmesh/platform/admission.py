@@ -353,8 +353,7 @@ async def create_task(
         ),
     )
     if not previous and not parent and conversation.title == "新对话":
-        title = " ".join(request.prompt.split())
-        conversation.title = title if len(title) <= 40 else title[:39] + "…"
+        conversation.title = Conversation.suggested_title(request.prompt)
     session.add(task)
     await dispatch.enqueue(session, "execute_task", tid, tid)
     return task

@@ -50,6 +50,12 @@ class Project(Base):
 
 class Conversation(Base):
     __tablename__ = "conversation"
+
+    @staticmethod
+    def suggested_title(text: str) -> str:
+        title = " ".join(text.split())
+        return title if len(title) <= 40 else title[:39] + "…"
+
     title: Mapped[str] = mapped_column(default="新对话")
     pinned: Mapped[bool] = mapped_column(default=False)
     archived: Mapped[bool] = mapped_column(default=False)
