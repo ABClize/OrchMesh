@@ -173,4 +173,6 @@ OrchMesh 面向个人或小型可信团队，按单机、单业务进程部署�
 
 按 Ctrl+C 停止应用。本地数据库可用 `docker compose stop db` 停止，下次启动应用会自动拉起。已配置外部数据库时，应用只连接该库。若已有本地数据但丢失配置，请恢复原数据库密码。
 
-修改代码前参考[架构](docs/architecture/agent-platform-v2.md)和[术语表](GLOSSARY.md)。修改 API 后运行 `./scripts/generate-api.sh`。自动检查见[验收脚本](scripts/acceptance/README.md)，升级与故障处理见[运行手册](docs/development/task-runtime-v2.md)，重构进度见[交接记录](docs/development/runtime-refactor-handoff.md)。
+修改代码前参考[架构](docs/architecture/agent-platform-v2.md)和[术语表](GLOSSARY.md)。修改 API 后运行 `./scripts/generate-api.sh`。自动检查见[验收脚本](scripts/acceptance/README.md)，升级与故障处理见[运行手册](docs/development/task-runtime-v2.md)。
+
+开发进度见[运行时重构记录](docs/development/runtime-refactor-handoff.md)。下一阶段的优先级、可复用样例和验收步骤见[产品体验优化交接](docs/development/product-experience-handoff.md)。
