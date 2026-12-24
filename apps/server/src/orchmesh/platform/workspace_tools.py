@@ -3,7 +3,6 @@
 import asyncio
 import base64
 import fnmatch
-import json
 from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -17,12 +16,10 @@ from pydantic_ai.toolsets import FunctionToolset
 from pydantic_ai.workspaces import Workspace, WorkspaceError
 from pydantic_ai_harness.file_system import FileSystemToolset
 from pydantic_core import SchemaError, SchemaValidator, core_schema
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..logging import failure
-from ..storage import Conversation, Operation, Task
+from ..storage import Operation
 from . import artifacts, workfiles
-from .authoring import agent_author
 from .coordination import authorized
 from .dependencies import RunDeps, operation_key
 from .operations import (
@@ -33,7 +30,6 @@ from .operations import (
     record_evidence,
 )
 from .sandboxes import check_execution
-from .skill_runtime import skill_runtime_guidance
 from .skills import bound_packages, require_skills
 from .tool_errors import PlatformToolError
 
@@ -96,22 +92,6 @@ class _Read:
         return "\n".join(
             f"{i}\t{line[:2000]}" for i, line in enumerate(lines, self.offset)
         )[:32000]
-
-    async def skill(
-        self, session: AsyncSession, task: Task, files: dict[str, str], path: str
-    ) -> str:
-        if path not in files:
-            raise ValueError("Not found")
-        text = self.excerpt(base64.b64decode(files[path], validate=True))
-        if self.offset == 1 and path.endswith("/SKILL.md"):
-            conversation = await session.get(Conversation, task.conversation_id)
-            if not agent_author(task, conversation):
-                return text
-            bindings = task.definition.get("skills", [])
-            for note in await skill_runtime_guidance(session, bindings):
-                if path == note["resource_base"] + "/SKILL.md":
-                    return json.dumps(note, ensure_ascii=False) + "\n\n" + text
-        return text
 
     async def inputs(self, ws: Workspace, path: str):
         # Resolve only the image-owned /inputs alias. The reader rejects all
@@ -214,7 +194,9 @@ async def _inspect(ctx: RunContext[RunDeps], path: str, query: _Read | _Glob | _
                     prefix = "/skills/" + rev.definition["name"] + "/"
                     files.update({prefix + k: v for k, v in rev.files.items()})
                 if isinstance(query, _Read):
-                    return await query.skill(session, task, files, path)
+                    if path not in files:
+                        raise ValueError("Not found")
+                    return query.excerpt(base64.b64decode(files[path], validate=True))
                 hits = query.matches(
                     (name, value)
                     for name, value in sorted(files.items())
@@ -276,8 +258,7 @@ async def _mutate(
     if saved := await _prior(ctx, key, name, args):
         return saved["result"]
     async with app.sandboxes.workspace(token) as ws:
-        # Reserve only after opening the guest. After commit, a missing
-        # result requires review, including a failure during sync.
+        # After dispatch an incomplete save also requires review.
         async with app.db.sessions.begin() as session:
             task = await authorized(session, token)
             check_execution(task)
@@ -287,13 +268,15 @@ async def _mutate(
         try:
             async with asyncio.timeout(args.get("timeout", 60) + 15):
                 result = await apply(ws)
-                sync = await ws.run(["/usr/bin/sync"], timeout=8)
-                if sync.exit_code:
-                    raise WorkspaceError("Cannot sync task disk")
+            attach_draft = None
+            if not (isinstance(result, dict) and result.get("error") == "INVALID_EDIT"):
+                attach_draft = await app.sandboxes.stage_draft(token, ws)
         except Exception as exc:
             failure("workspace.unknown", exc, task_id=token.task_id)
             raise CallDeferred(metadata={"operation_id": key}) from None
-        return await record_evidence(app, token, key, name, args, result)
+        return await record_evidence(
+            app, token, key, name, args, result, apply_write=attach_draft
+        )
 
 
 async def _change_text(

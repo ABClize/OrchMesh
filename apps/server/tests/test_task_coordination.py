@@ -43,10 +43,10 @@ async def test_same_request_keeps_first_task_and_cannot_replace_its_input(app):
         manager.client.enqueue_in_transaction.assert_called_once()
 
 
-async def start(engine, owner, cid, key="main"):
+async def start(engine, owner, cid, key="main", *, prompt="报价"):
     from orchmesh.platform.coordination import claim
 
-    tid = await engine.admit(owner, cid, "报价", key)
+    tid = await engine.admit(owner, cid, prompt, key)
     async with engine.db.sessions.begin() as session:
         return await claim(session, tid)
 
@@ -124,7 +124,14 @@ async def test_two_branches_share_one_assignment_and_cannot_change_the_request(a
 
 
 async def series(
-    app, client, count=2, *, delivery="report", result_schema=None, share_as=None
+    app,
+    client,
+    count=2,
+    *,
+    delivery="report",
+    result_schema=None,
+    share_as=None,
+    prompt="报价",
 ):
     import uuid
 
@@ -133,7 +140,7 @@ async def series(
     service = configure(app)
     cid = (await client.post("/api/conversations")).json()["id"]
     owner = uuid.UUID((await client.get("/api/me")).json()["id"])
-    root = await start(service, owner, cid)
+    root = await start(service, owner, cid, prompt=prompt)
     agent = await published(
         service, owner, execution=delivery != "report", shareable=share_as is not None
     )

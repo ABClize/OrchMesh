@@ -145,6 +145,23 @@ async def test_settlement_rejects_invalid_structured_receipts(app, value):
             assert not (await session.get(Task, child.task_id)).outcome
 
 
+async def test_format_failure_preserves_the_contract_and_review_requirement(app):
+    async with aclosing(await authenticated(app)) as client:
+        service, root, child = await series(
+            app, client, 1, delivery="structured", result_schema=SAMPLE
+        )
+        error = "原件不符合委派要求的数据格式。"
+        async with service.db.sessions.begin() as session:
+            await finish(session, service, child, "failed", {"error": error})
+        page = await invoke(
+            service, root, "get_task_result", {"task_id": child.task_id}
+        )
+        assert page["error"] == error and page["result"] is None
+        hint = page["unavailable"]
+        assert "停止依赖这份数据" in hint and "独立复核" in hint
+        assert "仅需文字结论" in hint and "report" in hint and "不得降级" in hint
+
+
 async def test_only_selected_valid_json_is_published_even_without_extension(
     app, tmp_path
 ):

@@ -30,6 +30,7 @@ const surfaces = [
   [
     "archived conversations",
     <ArchivedConversations
+      ownerId="owner"
       conversations={[]}
       loading
       failed={false}

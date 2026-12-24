@@ -161,9 +161,7 @@ async def test_only_explicit_agents_keep_their_own_skill_configuration(
                 assert bool(skills) == (not body)
 
 
-async def test_builtin_runtime_notes_are_only_sent_when_reading_the_bound_skill(
-    app, default_skill
-):
+async def test_builtin_skill_reads_only_return_the_requested_lines(app, default_skill):
     manager = configure(app)
     async with aclosing(await authenticated(app)) as client:
         _, _, tid = await admit(manager, client)
@@ -180,13 +178,11 @@ async def test_builtin_runtime_notes_are_only_sent_when_reading_the_bound_skill(
         excerpt = await invoke(
             manager, token, "read", {"path": path, "limit": 2}, "read-skill"
         )
-        assert "scripts.package_skill" in excerpt
-        assert "1\t---" in excerpt
         page = await invoke(
             manager, token, "read", {"path": path, "offset": 2, "limit": 1}, "more"
         )
-        assert "scripts.package_skill" not in page
         assert page.startswith("2\t")
+        assert excerpt == f"1\t---\n{page}"
         assert not (manager.settings.data_dir / "grants").exists()
 
 

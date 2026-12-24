@@ -1,6 +1,78 @@
 # OrchMesh V2 运行时重构与验收
 
-更新于 2026-12-23，按[调研计划](../research/v2-stack-coupling-20261221.md#研究顺序与验收问题)编号。**第 1～7 项已在本地工作区完成。** 业务仍由一个进程调度，独立执行进程负责管理任务沙盒。保留单机范围，不扩展到多机调度。基线为 `research@80ca0ab`，本轮执行版本为 `orchmesh-v2.23`。
+更新于 2026-12-24，按[调研计划](../research/v2-stack-coupling-20261221.md#研究顺序与验收问题)编号。**第 1～7 项已在本地工作区完成。** 业务仍由一个进程调度，独立执行进程负责管理任务沙盒。保留单机范围，不扩展到多机调度。基线为 `research@80ca0ab`，当前工作区执行版本为 `orchmesh-v2.24`。
+
+## 真实对话与文件交付 · 2026-12-24
+
+在 Mac mini 开发服务、OrbStack Linux ARM64 和 Ego Lite 上，使用百炼 `qwen4-max` 和合成数据验收。对话以 `[OrchMesh 验收]` 标记。以下是本次样例的表现，不代表模型长期通过率。
+
+- **处理文件。** 上传 7 笔采购记录，下载并逐行复算两版 CSV，合计从 1,984.53 元变为 1,804.64 元。离线 HTML 简报与两版明细一致。把两个下载件放进新对话独立复核，找到了 P002 和 P007 两笔变动，合计减少 179.89 元。
+- **首条消息。** 在智能体库、技能库与新对话之间来回切换，草稿文字、两份附件、模型与思考强度保持一致。文件只在当前标签页内存中保留。用超长文件名触发部分上传失败，换新对话重选后只带新文件。已确认的上传在原对话重试时复用。网络丢失回执通过前端模拟验证，直接重传仍可能产生重复文件。
+- **对话过程。** 等待选择时间时刷新，选项仍能回答，通知使用所选时间。详情兼容两种工具调用格式，实测移除 5 张空白回复卡并保留 5 次工具操作。开发热更新后切换思考强度，连续三次都能同步列表和当前值。
+- **创建和委派。** 在临时库用自然语言创建住宿核报助手、试跑、发布并在新对话点名委派。原先助手把未提发票当作无票。升级到 `agent-creator` v13 后，未提时先问，确认有票后对 463 元按上限 380 元给出自付 83 元，明确无票时只答「待补票」。主助手按要求逐字转达，旧版本绑定保留。另用 `live_collaboration.py --live` 验证中断工作进程后接管、下载和新沙盒读回。
+
+**本地回归**　`./scripts/check.sh` 与前端构建通过。后端 765 项、验收脚本离线校验 23 项、前端 574 项通过。以上浏览器和真实模型验收单独计算。
+
+## 安装、首条消息与历史查找 · 2026-12-24
+
+- 日常只需 `make setup`、`make config`、`make dev` 和 `make run`。CI 和本地使用相同的[检查与验收脚本](../../scripts/acceptance/README.md)。下方历次验收保留当时的命令和测试条件。
+- 启动时自动拉起开发用的内置 PostgreSQL。发现旧库但没有原密码时会停止并提示恢复配置。应用存活检查仍用 `GET /api/health`，数据库就绪检查用 `GET /api/ready`。备份前先停写，按[环境选择对应命令](task-runtime-v2.md#做一份能恢复的备份)。外部库另做同一时点的数据库备份。
+- 未配置模型时可以写草稿。新对话先上传附件，成功后再发起任务。未发送的文件选择只保留在当前页面。历史按置顶和最近发送时间排序，输入时筛选标题，回车后通过 `POST /api/conversations/search` 搜索本人可见的对话正文。没有另建索引，大规模历史的搜索耗时尚未测量。
+- 加载工具后，Pydantic AI 可能在用户输入前插入系统说明。现在仍能识别原请求，在每次模型调用前重新核对偏好和授权。工具返回携带的文字不算新一轮用户请求。
+
+**本地实测**　Mac mini 与 OrbStack Linux ARM64 上，在临时库完成停库重启、断库时就绪检查返回 503、备份还原到空库。独立 Compose 项目通过就绪检查、gVisor 编译探针和内置库备份。浏览器从无模型的草稿开始，配置本地模拟模型，刷新后返回聊天，首条消息附 CSV，按回复内容检索成功。真实沙盒中两份报告经三次进程中断后完成，偏好和文件按账号隔离。本轮未调用付费模型、推送代码或部署到 ECS。
+
+**回归结果**　静态检查、前端构建和 OpenAPI 对照通过。后端 764 项、验收脚本离线检查 23 项、前端 563 项通过。恢复清单中的 21 份脚本分组通过，完整的 gVisor 沙盒与离线还原脚本通过。GitHub 托管 CI 未触发。
+
+## 配置与模型适配 · 2026-12-24
+
+在架构复查后补充了[运行配置说明](task-runtime-v2.md#配置说明)与[部署选库步骤](../../deploy/README.md#选择数据库)。管理员的模型列表接口新增厂商、搜索和运行配置摘要，新增 `PUT /api/settings/search`。前后端一起更新。数据库结构、已有模型文件和任务快照格式保持不变。
+
+- 升级前用 `make config` 核对运行环境。默认读取 HTTP(S) 代理，回环直连。过去只设置搜索密钥的安装需要补齐搜索地址和模型。保存搜索配置后备份数据目录中的 `platform-search.json`。
+- 在 Mac 的临时 PostgreSQL 上验证了账号初始化、管理员保存、服务重启和配置优先级。浏览器验证使用模拟凭证。生产 Compose 内置库完成实际登录，外部库只验证配置和应用解析。厂商请求和工具续答用模拟响应验证，未调用付费服务。
+
+## v2.24 架构复查 · 2026-12-24
+
+保留单个业务进程、PostgreSQL、DBOS、Pydantic AI 和独立沙盒执行进程。本轮没有改公开接口、数据库结构、模型配置文件格式或任务执行版本。
+
+- [详情页](../../apps/web/src/features/observation/useConversationDetails.ts)用同一份会话首页确定顺序和显示执行轨迹。[回归测试](../../apps/web/src/features/observation/ConversationDetails.test.tsx)覆盖首屏、跨页和状态过期。首次打开原生根任务，目标在首页时历史请求从 2 次减到 1 次，跨页从 3 次减到 2 次。服务端每页仍逐个读取根任务，长对话的成本仍随轮数增长。
+- [共享授权](../../apps/server/src/orchmesh/platform/sharing.py)统一判断哪些结果可领取、哪些文件可借用和转交。[文件存储](../../apps/server/src/orchmesh/platform/artifacts.py)负责原件校验和发布。[沙盒](../../apps/server/src/orchmesh/platform/sandboxes.py)管理草稿归档和写权校验，[回执事务](../../apps/server/src/orchmesh/platform/operations.py)决定何时提交。[回滚测试](../../apps/server/tests/test_task_workspace.py)验证保存回执失败后上版草稿仍有效，重放不会再执行命令。
+- [MCP 配置编解码](../../apps/server/src/orchmesh/platform/mcp_config.py)从管理路由中移出。受理和远程工具可直接读取原有密文。[内置技能](../../apps/server/src/orchmesh/platform/builtin_skills.py)沿用技能发布逻辑，保护规则留在技能管理模块。消除了这两处直接相互导入。
+- [模型配置与受理](../../apps/server/src/orchmesh/model_registry.py)使用事务级共享锁和排他锁。[服务验收](../../scripts/acceptance/runtime_recovery.py)锁住对话 A 后，对话 B 可以提交并完成。管理员修改模型必须等 A 受理提交，随后因模型在用收到 409。同一对话仍有行锁，请求编号仍按账号去重。
+
+**受理耗时**　Mac mini 上使用 OrbStack Linux ARM64 和临时 PostgreSQL 16.10。每档并发交错对照 45 轮，使用不同账号和独立新对话。计时从调用受理方法到任务和 DBOS 入队事务提交，未启动队列消费端，不含模型、沙盒和 HTTP 时间。含预热共 1,222 个任务，任务编号与 DBOS 入队编号集合一致。
+
+| 并发 | 原进程锁 p95 | 新事务锁 p95 |
+| ---: | ---: | ---: |
+| 1 | 7.02 ms | 7.24 ms |
+| 4 | 25.58 ms | 14.06 ms |
+| 8 | 49.43 ms | 34.67 ms |
+
+**本地验证**　`make check` 和 `make test` 通过。后端全量 721 项通过，补充草稿回滚用例后工作区模块 32 项通过。验收脚本离线校验 23 项、前端 534 项通过。`test-platform-recovery` 全部 21 份脚本分三组通过，`make test-sandbox test-restore` 通过。未在 ECS 复测，未调用真实模型。
+
+## v2.24 简化协作与文件读取 · 2026-12-24
+
+智能体选择计算方法、判断工作是否相同、决定读取哪部分材料。框架负责授权、回执、原件完整性和委派时明确声明的交付规则。这次复用已有工具，未新增服务、表或依赖。
+
+- [报告领取](../../apps/server/tests/test_child_delivery.py)默认返回短报告全文或长报告预览。“不要只看第 2 行”不会截断结果。需要精确位置时传入 `line`、`query`、`json_path` 或 `offset`。历史检索仍可根据行号推荐片段。
+- [技能读取](../../apps/server/tests/test_assistant_skills.py)的第一页和后续页都只返回所选行。[技能编写能力](../../apps/server/tests/test_capability_loading.py)加载时提供简短的环境说明。内置包和修订校验保持不变。
+- [协作委派](../../apps/server/tests/test_shared_tasks.py)中，上海仓和广州仓即使用同一标题也能分别开工。移除 `reviewed_task_ids`。相同且可复用的共享请求仍在根任务锁内去重。换个说法再发起委派会新建任务，助手可以先查分工再按编号加入。独立复核仍需另取证据。
+
+本地通过 `make check` 和 `make test`，后端 720 项、验收脚本离线校验 23 项、前端 531 项。补充近义改写和关键词断言后，定向复跑 110 项通过。Mac mini 上分三组运行了 `test-platform-recovery` 的全部 21 份脚本，均通过。OrbStack Linux ARM64 的 `make test-sandbox test-restore` 通过，包括并行报告、工作区恢复和跨账号下载隔离。
+
+未在本轮重新测量真实模型的行为。长报告可能需要多一次定位调用，近义改写也可能导致重复工作。后续可用 `live_delivery.py` 和 `live_reuse.py` 对照领取次数与实际派发次数。
+
+## v2.24 工作区恢复 · 2026-12-24
+
+已在本地实现[按操作保存工作文件](task-runtime-v2.md#v224-工作文件恢复)。沿用现有沙盒、操作回执和 DBOS 恢复流程。升级前先排空 v2.23 任务。新版尚未推送，ECS 重启记录针对 v2.23。
+
+- Mac mini 和 OrbStack Linux ARM64 上通过 `make check`、`make test`、`make test-sandbox`、`make test-restore`。后端 719 项、验收脚本离线校验 23 项、前端 531 项通过。平台恢复脚本中途因终端退出而中断，前 12 项已通过，剩余 9 项分批重跑通过。
+- [回归场景](../../scripts/acceptance/sandbox_recovery.py)在脚本模型收到追加回执后终止任务容器。替换实例读回同一行，封存文件逐字节一致。另用临时脚本同时中断应用和沙盒，写入、编辑及退出码为 7 的追加操作均未重复。后续命令写到一半超时的独立测试中，知悉后仍能读到上次已确认的文件，未混入半成品。
+- 单个 64 MiB 测试文件的归档、传输、验证与落盘从 13.67 秒降至 1.88 秒。仅将分块从 384 KiB 调到 6 MiB，前后各测一次。大工作区仍需全量保存。本轮未复测真实模型或 ECS 整机重启。
+
+## v2.23 后续任务
+
+第 1～7 项完成后的生产验收和协作优化单独跟踪，见[生产验收任务与结果](production-acceptance-20261223.md)。其中明确区分开发机、原生 AMD64、真实模型和脚本模型的证据。下文的 v2.23 结果保留本轮重构结束时的状态。
 
 ## 本轮执行顺序
 
@@ -28,7 +100,7 @@
 
 ### 容量与兼容性
 
-在隔离测试机准备镜像后运行 `make benchmark-sandbox`。该[脚本](../../scripts/acceptance/sandbox_capacity.py)复用真实执行端，每批新建执行进程，测到所有沙盒首次命令完成，并验证各自独立的标记。每个沙盒用 Python 启动 Node、编译并执行 C++、写入 1,000 个小文件、打包校验 ZIP，工作区占用 4,136 KiB。并行探测独立测试服务的 `GET /api/me` 和数据库 `SELECT 1`。
+在隔离测试机准备镜像后运行 `uv run --directory apps/server --locked python ../../scripts/acceptance/sandbox_capacity.py`。该[脚本](../../scripts/acceptance/sandbox_capacity.py)复用真实执行端，每批新建执行进程，测到所有沙盒首次命令完成，并验证各自独立的标记。每个沙盒用 Python 启动 Node、编译并执行 C++、写入 1,000 个小文件、打包校验 ZIP，工作区占用 4,136 KiB。并行探测独立测试服务的 `GET /api/me` 和数据库 `SELECT 1`。
 
 | 并发 | 启动至首条命令完成 | 整批回收 | 每个沙盒内存采样 | Docker PIDs 采样 | API 中位 / 最大 ms | SQL 中位 / 最大 ms |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -40,7 +112,7 @@ OrbStack 分配 4 核、约 5.85 GiB。每批各测一次，API 与 SQL 各采�
 
 ## 换环境先核对代码
 
-换机前先确认目标分支包含 v2.23。基线 `80ca0ab` 仍使用 v2.22，聊天同步对应 `4092134`，上一轮沙盒重构、紧急撤权和工作区盘点对应 `884a37a`。模型配置和密钥由每台机器单独管理。
+换机前先确认目标分支包含 v2.24。基线 `80ca0ab` 仍使用 v2.22，聊天同步对应 `4092134`，上一轮沙盒重构、紧急撤权和工作区盘点对应 `884a37a`。模型配置和密钥由每台机器单独管理。
 
 ```bash
 git clone --branch research https://github.com/ABClize/OrchMesh.git
@@ -51,7 +123,7 @@ git merge-base --is-ancestor 884a37a HEAD && echo '已包含 v2.22 沙盒重构'
 grep '^VERSION =' apps/server/src/orchmesh/platform/dispatch.py
 ```
 
-已有检出时先用 `git status` 检查本地修改。工作区干净后运行 `git fetch origin`、`git switch research`、`git pull --ff-only origin research`。应核实[执行版本](../../apps/server/src/orchmesh/platform/dispatch.py)为 `orchmesh-v2.23`。
+已有检出时先用 `git status` 检查本地修改。工作区干净后运行 `git fetch origin`、`git switch research`、`git pull --ff-only origin research`。应核实[执行版本](../../apps/server/src/orchmesh/platform/dispatch.py)为 `orchmesh-v2.24`。
 
 新环境使用独立的开发配置和临时数据。Git 不包含本地密钥、数据库、沙盒镜像和 `.data/`。开发安装见 [README](../../README.md#-快速开始)。接已有部署时先读[升级与回退手册](task-runtime-v2.md#从旧版切换)。升级先在旧版排空任务、沙盒和工作流，停服备份后按[安装说明](gvisor-install.md)配置 runsc 并重建镜像。此轮无新增业务表迁移。
 

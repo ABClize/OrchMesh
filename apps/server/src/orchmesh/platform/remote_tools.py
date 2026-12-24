@@ -28,7 +28,7 @@ from ..storage import (
 from .coordination import authorized
 from .delivery import mcp_response
 from .dependencies import RunDeps, operation_key
-from .mcp import decrypt
+from .mcp_config import decrypt
 from .mcp_grants import connections, public_name
 from .operations import (
     UNKNOWN_RECEIPT,

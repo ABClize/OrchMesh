@@ -96,12 +96,14 @@ function Harness() {
   return (
     <>
       <Navigation
+        ownerId="owner"
         conversations={list.data ?? []}
         id="active"
         onSelect={onOpen}
         onArchive={vi.fn()}
       />
       <PersonalSettings
+        ownerId="owner"
         section={section}
         onSectionChange={setSection}
         conversations={list.data ?? []}
@@ -211,4 +213,44 @@ test("permanent deletion needs confirmation, keeps context on failure and refres
   );
   expect(screen.getByText("没有匹配的归档对话")).toBeTruthy();
   expect(screen.getByRole("textbox", { name: "搜索已归档对话" })).toHaveFocus();
+});
+
+test("title filtering is instant, full text search opens only matches in its own list", async () => {
+  await openArchive();
+  const recent = within(screen.getByRole("navigation", { name: "对话列表" }));
+  const archived = within(
+    screen.getByRole("region", { name: "已归档对话管理" }),
+  );
+  const keyword = "只有正文出现";
+  const input = recent.getByRole("textbox");
+  fireEvent.change(input, { target: { value: keyword } });
+  expect(recent.queryByText("正在阅读的对话")).toBeNull();
+  expect(
+    vi
+      .mocked(platformRequest)
+      .mock.calls.some(([, method]) => method === "POST"),
+  ).toBe(false);
+  vi.mocked(platformRequest).mockImplementation(async (path, method, body) => {
+    if (path === "/conversations/search" && method === "POST") {
+      const search = body as { query: string; archived: boolean };
+      if (search.query === keyword)
+        return search.archived ? ["other"] : ["active"];
+    }
+    throw new Error("unexpected search");
+  });
+  for (const [list, title] of [
+    [recent, "正在阅读的对话"],
+    [archived, "归档计划"],
+  ] as const) {
+    fireEvent.change(list.getByRole("textbox"), { target: { value: keyword } });
+    fireEvent.click(list.getByRole("button", { name: "搜正文" }));
+    fireEvent.click(await list.findByRole("button", { name: title }));
+    expect(onOpen).toHaveBeenLastCalledWith(expect.objectContaining({ title }));
+  }
+  expect(archived.queryByText("历史研究")).toBeNull();
+  fireEvent.change(archived.getByRole("textbox"), {
+    target: { value: "研究" },
+  });
+  expect(archived.getByText("历史研究")).toBeVisible();
+  expect(archived.queryByText("归档计划")).toBeNull();
 });

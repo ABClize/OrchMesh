@@ -5,10 +5,12 @@ import {
   useSkillSelection,
 } from "./capabilities";
 import { addSkill } from "./CapabilityPicker";
+import { useChatModels } from "./useChatModels";
 import { ReasoningSettings } from "./ReasoningSettings";
 import { RequestTiming, RequestTimingProvider } from "./RequestTiming";
 import { useComposerDraft } from "./useComposerDraft";
 import { TaskInputs } from "../platform/TaskInputs";
+import { useTaskUploads } from "../platform/TaskUploads";
 import { ChatRunIndicator } from "./ChatQuestions";
 import { TaskActions } from "@/features/observation/TaskActions";
 import { useEffect, useRef, useState } from "react";
@@ -93,6 +95,7 @@ export function Chat({
   const [sendError, setSendError] = useState<string | null>(null);
   const ready = connection === "ready";
   const busy = chatBusy(state);
+  const uploads = useTaskUploads({ id, disabled: !ready || busy });
   const stopping = state.status === "cancelling";
   const notice =
     (typeof connection === "object" && connection.error) ||
@@ -103,6 +106,7 @@ export function Chat({
     (state.status === "expired" && "等待已超时。可发送新消息继续。") ||
     (state.status === "cancelled" && "已停止。已经发生的外部操作无法撤销。");
 
+  const catalog = useChatModels(modelId, !readOnly);
   const runtime = useExternalStoreRuntime({
     messages: state.messages,
     convertMessage,
@@ -112,7 +116,7 @@ export function Chat({
       ? (state.task_id ?? undefined)
       : undefined,
     isLoading: connection === "loading",
-    isSendDisabled: !ready || busy,
+    isSendDisabled: !ready || busy || uploads.blocked || !catalog.selected,
     isDisabled: readOnly || savingModel || versionBlocked,
     onNew: async (message) => {
       const text = message.content
@@ -155,6 +159,7 @@ export function Chat({
           current === skillSelection ? [] : current,
         );
         setDelegableIds((current) => (current === delegableIds ? [] : current));
+        uploads.clear();
         if (trial) void query.invalidateQueries({ queryKey: ["agents"] });
         void query.invalidateQueries({ queryKey: ["conversations", ownerId] });
       } catch (error) {
@@ -282,6 +287,7 @@ export function Chat({
               <Thread
                 components={trial ? trialComponents : components}
                 readOnly={readOnly || versionBlocked}
+                composerHeader={uploads.header}
                 messagesFooter={
                   <TaskActions
                     groups={
@@ -298,14 +304,17 @@ export function Chat({
                     <>
                       <TaskInputs
                         id={id}
-                        disabled={!ready || busy}
+                        disabled={!ready || busy || uploads.uploading}
+                        uploading={uploads.uploading}
+                        onUpload={uploads.select}
+                        uploadedIds={uploads.uploadedIds}
                         selected={canDelegate ? delegableIds : []}
                         onSelect={canDelegate ? setDelegableIds : undefined}
                       />
                       <ReasoningSettings
                         id={id}
                         value={reasoning}
-                        modelId={modelId}
+                        catalog={catalog}
                         running={!ready || busy}
                       />
                     </>

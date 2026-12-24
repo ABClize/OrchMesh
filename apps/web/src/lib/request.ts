@@ -1,3 +1,13 @@
+/** FastAPI sends a list for invalid fields. Never stringify the request body. */
+export function validationMessage(detail: unknown): string {
+  const issue = Array.isArray(detail) ? detail[0] : null;
+  if (issue?.type === "value_error" && typeof issue.msg === "string") {
+    const message = issue.msg.replace(/^Value error, /, "");
+    if (/[\u4e00-\u9fff]/.test(message)) return message;
+  }
+  return "填写的内容不符合要求，请检查后再提交。";
+}
+
 function pause(milliseconds: number, signal?: AbortSignal | null) {
   signal?.throwIfAborted();
   return new Promise<void>((resolve, reject) => {

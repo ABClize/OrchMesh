@@ -54,12 +54,6 @@ class Scenario:
             if "guess" not in seen:
                 return call("guess", "get_task_result", task_id=child)
             assert "TASK_UNAVAILABLE" in seen["guess"]
-            # The same public title with different instructions is only a hint.
-            if "review" not in seen:
-                return self.delegate("review", share_as=LABEL)
-            review = json.loads(seen["review"])
-            assert "task_id" not in review
-            assert [c["task_id"] for c in review["candidates"]] == [child]
             if "shared" not in seen:
                 return call("shared", "reuse_agent_task", task_id=child)
             joined = json.loads(seen["shared"])

@@ -104,6 +104,10 @@ const notice = {
 let query: QueryClient;
 beforeEach(() => {
   query = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  query.setQueryData(["model"], {
+    default_model: "fast",
+    models: [{ id: "fast", name: "Fast", efforts: [] }],
+  });
   source.snapshot = {
     pending_actions: [
       {

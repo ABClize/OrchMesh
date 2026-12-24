@@ -1,0 +1,107 @@
+#!/usr/bin/env -S uv run --locked --project apps/server python
+"""Back up the selected, drained OrchMesh instance into a new directory."""
+
+import argparse
+import hashlib
+import json
+import os
+import subprocess
+import tarfile
+from pathlib import Path
+
+from orchmesh.config import Settings
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def dump_database(compose: list[str], target: Path) -> None:
+    db = [*compose, "exec", "-T", "db"]
+    dump = target / "platform.dump"
+    with dump.open("xb") as output:
+        subprocess.run(
+            [*db, "pg_dump", "-U", "orchmesh", "-Fc", "orchmesh"],
+            cwd=ROOT,
+            stdout=output,
+            check=True,
+        )
+    with dump.open("rb") as source, (target / "contents").open("xb") as contents:
+        subprocess.run(
+            [*db, "pg_restore", "--list"],
+            cwd=ROOT,
+            stdin=source,
+            stdout=contents,
+            check=True,
+        )
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("environment", choices=["development", "production"])
+    parser.add_argument("destination", type=Path)
+    parser.add_argument("--files-only", action="store_true")
+    args = parser.parse_args()
+    os.umask(0o077)
+    target = args.destination.resolve()
+    if (ROOT / ".git").exists() and target.is_relative_to(ROOT):
+        parser.error("备份包含密钥，请指定仓库之外的目录。")
+    if args.environment == "production":
+        compose = ["./deploy/compose"]
+        project = json.loads(
+            subprocess.check_output([*compose, "config", "--format", "json"], cwd=ROOT)
+        )
+        config = Path(project["x-orchmesh-env"])
+        app = project["services"]["app"]["environment"]
+        data = Path(app["ORCHMESH_DATA_DIR"])
+        external = bool(app["ORCHMESH_DATABASE_URL"])
+    else:
+        compose = ["docker", "compose"]
+        config = ROOT / ".env"
+        settings = Settings(_env_file=config)
+        data = settings.data_dir
+        external = bool(settings.database_dsn.get_secret_value())
+    if external and not args.files_only:
+        parser.error("外部数据库需单独完成全库备份，再加 --files-only 归档配置和数据。")
+    if not external and args.files_only:
+        parser.error("仅外部数据库使用 --files-only，请核对所选实例。")
+    if not data.is_absolute() or not config.is_file():
+        parser.error("请确认配置文件存在且数据目录使用绝对路径。")
+    data = data.resolve()
+    key = data / "jwt-secret"
+    if not key.is_file() or key.is_symlink() or not key.stat().st_size:
+        parser.error("数据目录缺少可归档的 jwt-secret，请检查所选实例。")
+    if target.exists() or target.is_relative_to(data):
+        parser.error("请在数据目录之外指定尚不存在的备份目录。")
+    target.mkdir(mode=0o700)
+    files = ["local.tar"]
+    if (ROOT / ".git").exists():
+        revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT)
+        (target / "revision").write_bytes(revision)
+        files.append("revision")
+    if external:
+        notice = "仅含配置和文件，恢复需要同一停写窗口的外部数据库备份。"
+        (target / "FILES_ONLY").write_text(notice + "\n")
+        print(notice)
+    else:
+        dump_database(compose, target)
+        files.append("platform.dump")
+
+    dev_data = args.environment == "development" and data == (ROOT / ".data").resolve()
+
+    def archive_filter(entry: tarfile.TarInfo) -> tarfile.TarInfo | None:
+        if dev_data and entry.name == ".data/postgres":
+            return None
+        return entry
+
+    with tarfile.open(target / "local.tar", "x", dereference=False) as archive:
+        archive.add(config.resolve(strict=True), arcname=".env", recursive=False)
+        archive.add(data, arcname=".data", filter=archive_filter)
+    with (target / "SHA256SUMS").open("x") as checksums:
+        for name in files:
+            with (target / name).open("rb") as source:
+                digest = hashlib.file_digest(source, "sha256").hexdigest()
+            print(f"{digest}  {name}", file=checksums)
+    print(f"已备份 {args.environment} 到 {target}")
+
+
+if __name__ == "__main__":
+    main()

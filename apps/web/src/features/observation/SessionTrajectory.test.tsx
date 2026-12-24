@@ -196,45 +196,48 @@ test("keeps interrupted, failed, non-text and unknown assistant content readable
   expect(screen.getByText("执行失败")).toBeTruthy();
 });
 
-test("tool-call reply parts hide only after exact matching calls load, while explicit targets stay visible", () => {
-  const reply = event(0, "assistant/message", {
-    message: {
-      content: [
-        { type: "text", text: "" },
-        { type: "tool-call", id: "shell", name: "bash", arguments: {} },
-      ],
-    },
-  });
-  const initial = sessionRecords(scope, [reply]);
-  const props = { hasMore: false, live: false, onSelect: vi.fn() };
-  const view = render(
-    <SessionTrajectory {...props} records={initial} selectedId={null} />,
-  );
-  expect(
-    screen.getByRole("article", { name: "assistant/message" }),
-  ).toBeTruthy();
-  const loaded = sessionRecords(scope, [
-    reply,
-    event(1, "tool/call", { name: "bash", callId: "shell" }),
-  ]);
-  view.rerender(
-    <SessionTrajectory {...props} records={loaded} selectedId={null} />,
-  );
-  expect(
-    screen.queryByRole("article", { name: "assistant/message" }),
-  ).toBeNull();
-  view.rerender(
-    <SessionTrajectory
-      {...props}
-      records={loaded}
-      selectedId={initial[0].id}
-    />,
-  );
-  expect(
-    screen.getByRole("article", { name: "assistant/message" }),
-  ).toHaveAttribute("aria-current", "true");
-  expect(loaded[0].id).toBe(initial[0].id);
-});
+test.each(["toolCall", "tool-call"])(
+  "%s reply parts hide only after exact matching calls load, while explicit targets stay visible",
+  (type) => {
+    const reply = event(0, "assistant/message", {
+      message: {
+        content: [
+          { type: "text", text: "" },
+          { type, id: "shell", name: "bash", arguments: {} },
+        ],
+      },
+    });
+    const initial = sessionRecords(scope, [reply]);
+    const props = { hasMore: false, live: false, onSelect: vi.fn() };
+    const view = render(
+      <SessionTrajectory {...props} records={initial} selectedId={null} />,
+    );
+    expect(
+      screen.getByRole("article", { name: "assistant/message" }),
+    ).toBeTruthy();
+    const loaded = sessionRecords(scope, [
+      reply,
+      event(1, "tool/call", { name: "bash", callId: "shell" }),
+    ]);
+    view.rerender(
+      <SessionTrajectory {...props} records={loaded} selectedId={null} />,
+    );
+    expect(
+      screen.queryByRole("article", { name: "assistant/message" }),
+    ).toBeNull();
+    view.rerender(
+      <SessionTrajectory
+        {...props}
+        records={loaded}
+        selectedId={initial[0].id}
+      />,
+    );
+    expect(
+      screen.getByRole("article", { name: "assistant/message" }),
+    ).toHaveAttribute("aria-current", "true");
+    expect(loaded[0].id).toBe(initial[0].id);
+  },
+);
 
 test.each([
   { content: [{ type: "tool-call", name: "bash" }] },

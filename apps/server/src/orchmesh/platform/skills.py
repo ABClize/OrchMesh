@@ -33,6 +33,7 @@ from ..storage import (
 from .tool_errors import PlatformToolError
 
 MAX_BYTES = 25 * 1024 * 1024
+BUILTIN_PROTECTED = "系统内置技能随应用提供，不能修改、停用、删除或移除。"
 
 # Messages are owned by the platform. Never echo parser logs, paths or YAML.
 VALIDATION_MESSAGES = {
@@ -332,9 +333,7 @@ async def store(session, settings, directory, source, replace_id=None, expected=
     if replace_id and not existing:
         raise ValueError("Skill 不存在")
     if existing and existing.builtin:
-        from .builtin_skills import PROTECTED
-
-        raise ValueError(PROTECTED)
+        raise ValueError(BUILTIN_PROTECTED)
     revision = await snapshot(session, settings, directory)
     definition, digest = revision.definition, revision.id
     if existing and expected != existing.revision:
@@ -390,9 +389,7 @@ async def import_source(db, settings, body: SourceImport):
         async with db.sessions() as session:
             target = await session.get(Skill, body.replace_id)
         if target and target.builtin:
-            from .builtin_skills import PROTECTED
-
-            raise ValueError(PROTECTED)
+            raise ValueError(BUILTIN_PROTECTED)
     # Deliberately reject local paths / arbitrary CLI flags from remote callers.
     if not (
         body.source.startswith("https://")
@@ -712,9 +709,7 @@ def router(auth, manager):
             if not item:
                 raise HTTPException(404)
             if item.builtin:
-                from .builtin_skills import PROTECTED
-
-                raise HTTPException(409, PROTECTED)
+                raise HTTPException(409, BUILTIN_PROTECTED)
             if item.revision != body.revision:
                 raise HTTPException(409, "Skill 已更新")
             item.enabled = body.enabled
@@ -743,9 +738,7 @@ def router(auth, manager):
             if not item:
                 raise HTTPException(404, "技能不存在或已删除。")
             if item.builtin:
-                from .builtin_skills import PROTECTED
-
-                raise HTTPException(409, PROTECTED)
+                raise HTTPException(409, BUILTIN_PROTECTED)
             if item.revision != revision:
                 raise HTTPException(409, "技能内容已更新，请关闭弹窗后重新打开再删除。")
             agents = await draft_users(session, identifier)

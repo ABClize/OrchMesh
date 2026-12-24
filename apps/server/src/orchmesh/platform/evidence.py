@@ -18,9 +18,9 @@ from ..storage import (
     TaskInput,
 )
 from . import delivery, history
-from .artifacts import collected_outputs, revoked_root_files
 from .mcp_grants import bound_connection, connections
 from .operations import UNKNOWN_RECEIPT, identity
+from .sharing import collected_outputs, revoked_root_files
 from .skills import available_skills
 
 MAX_ENTRIES = 2_000

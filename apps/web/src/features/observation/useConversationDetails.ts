@@ -1,6 +1,5 @@
 import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { platformRequest } from "@/lib/platform";
 import {
   useDetails,
   type DetailsTab,
@@ -9,8 +8,7 @@ import {
 } from "./detailsStore";
 import { useConversationGraph } from "./ConversationGraph";
 import { isActive } from "./model";
-import { useSessionTrace } from "./useSessionTrace";
-import type { SessionHistory } from "./sessionTraceModel";
+import { readSessionPage, useSessionTrace } from "./useSessionTrace";
 import { orderedRequests, toolRecordId } from "./detailsModel";
 
 export function useConversationDetails(
@@ -29,13 +27,8 @@ export function useConversationDetails(
       candidates.map((call) => call.id).join(":"),
     ],
     enabled: enabled && !!anchor && !anchor.session_legacy,
-    queryFn: ({ signal }) =>
-      platformRequest<SessionHistory>(
-        `/tasks/${encodeURIComponent(anchor!.id)}/session-history?after=-1&limit=1`,
-        "GET",
-        undefined,
-        signal,
-      ),
+    gcTime: 0,
+    queryFn: ({ signal }) => readSessionPage(anchor!.id, signal),
   });
   const roots = orderedRequests(graph.data.calls, metadata.data);
   const latestRoot =
@@ -106,6 +99,15 @@ export function useConversationDetails(
         (item) => item.session_id === call?.session_id && isActive(item.status),
       ),
     targetSeq,
+    call &&
+      !call.parent_id &&
+      !call.session_legacy &&
+      metadata.data?.session_id === call.session_id &&
+      metadata.data.tasks.some(
+        (t) => t.id === call.id && t.status === call.status,
+      )
+      ? metadata.data
+      : undefined,
   );
   useEffect(() => {
     if (

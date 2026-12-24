@@ -1,6 +1,6 @@
 # OrchMesh V2 执行架构
 
-2026-12-23 · `orchmesh-v2.23` · [运行和切换手册](../development/task-runtime-v2.md) · [产品术语](../../GLOSSARY.md)
+2026-12-24 · `orchmesh-v2.24` · [运行和切换手册](../development/task-runtime-v2.md) · [产品术语](../../GLOSSARY.md)
 
 ## 一次委派是怎么完成的
 
@@ -56,7 +56,7 @@ flowchart TD
 
 ## 在默认对话里创建智能体
 
-作者说“帮我做个报价助手”，默认助手按需加载 [agent-creator](../../apps/server/src/orchmesh/resources/default-skills/agent-creator-v12.json)。它可以用 Harness 的 `AskUser` 澄清计价规则，再用同一轮对话里的[两个草稿工具](../../apps/server/src/orchmesh/platform/author_tools.py)保存或展示方案。普通讨论和一次性任务无需存稿。平台没有单独的创建智能体或创建工作流。
+作者说“帮我做个报价助手”，默认助手按需加载 [agent-creator](../../apps/server/src/orchmesh/resources/default-skills/agent-creator-v13.json)。它可以用 Harness 的 `AskUser` 澄清计价规则，再用同一轮对话里的[两个草稿工具](../../apps/server/src/orchmesh/platform/author_tools.py)保存或展示方案。普通讨论和一次性任务无需存稿。平台没有单独的创建智能体或创建工作流。
 
 | 用户意图 | 助手能做什么 | 平台负责什么 |
 | --- | --- | --- |
@@ -110,7 +110,7 @@ flowchart TD
 | 对话文件 | 用户每次发送时勾选允许转交的文件。主助手可用 `input_ids` 从中挑选子任务实际需要的文件 | 子任务只读，不能继续下传收到的编号。续聊和分支都需重新选择 |
 | 本次领取的交付件 | 允许转交的交付件可直接交给下一位协作者。含私有回答的成果只沿原委派链交付 | 原始借用关系失效后，不能再领取、挂载或转交借用件。创建分支和固定输入快照不会延长授权 |
 
-[受理](../../apps/server/src/orchmesh/platform/admission.py)时，根任务的 `execution_spec.grants` 固定可读取的文件清单，`request_body.input_ids` 固定本次可转交的子集。子任务的这两个字段只记录实际收到的文件。模型看到的 `can_delegate` 与服务端使用同一份选择。执行前仍核对归属、文件名、摘要和[原始领取关系](../../apps/server/src/orchmesh/platform/artifacts.py)。平台控制文件编号与结果领取，无法追回已下载的副本或自动识别模型改写的内容。
+[受理](../../apps/server/src/orchmesh/platform/admission.py)时，根任务的 `execution_spec.grants` 固定可读取的文件清单，`request_body.input_ids` 固定本次可转交的子集。子任务的这两个字段只记录实际收到的文件。模型看到的 `can_delegate` 与服务端使用同一份选择。执行前仍核对归属、文件名、摘要和[原始领取关系](../../apps/server/src/orchmesh/platform/sharing.py)。平台控制文件编号与结果领取，无法追回已下载的副本或自动识别模型改写的内容。
 
 [发布时的连接](../../apps/server/src/orchmesh/platform/mcp.py)是核对依据。使用者的同名连接还须匹配地址、传输、加载方式和完整工具目录。只在界面显示匹配的工具清单，不向使用者返回作者地址、连接编号或密钥。确认时重新核对发布指针、预览摘要和当前连接。每位使用者对每个智能体最多保留一行 `agent_mcp_access`，其中保存获准版本、个人连接修订和本次授权编号。撤销会清空绑定并更换编号，旧确认请求不能重放。重新授权只供新任务使用。
 
@@ -120,7 +120,7 @@ flowchart TD
 
 [紧急撤权](../../apps/server/src/orchmesh/platform/revocation.py)额外停止受影响的活动任务组。撤销智能体的个人 MCP 授权匹配使用者、智能体和本次授权号。删除个人连接匹配使用者及任务实际绑定的连接 ID。管理员停用公共 Skill 时检查所有账号的该技能绑定，排除独立草稿。按绑定判断，无需证明模型已经调用过该工具。
 
-同一组中已完成的子任务也可能把结果交给其他成员，所以检查整个活动组。新任务或对话分支若借用了已结束任务的文件，按[现有借用规则](../../apps/server/src/orchmesh/platform/artifacts.py)核对文件编号、账号与来源。上传、创建方自己的交付件和相同内容的其他文件不沿此关系追溯。平台无法追回已发送的内容，也不扫描已提交的正文和快照猜测复制关系。
+同一组中已完成的子任务也可能把结果交给其他成员，所以检查整个活动组。新任务或对话分支若借用了已结束任务的文件，按[现有借用规则](../../apps/server/src/orchmesh/platform/sharing.py)核对文件编号、账号与来源。上传、创建方自己的交付件和相同内容的其他文件不沿此关系追溯。平台无法追回已发送的内容，也不扫描已提交的正文和快照猜测复制关系。
 
 授权修改、撤销写权和 DBOS 停止入队共用数据库事务。受理和资源核验在相关授权上取共享锁。紧急操作先锁授权，按顺序尝试锁定相关根任务。若与正在更新的任务冲突，返回 409，事务整体回滚。回收沙盒在提交之后执行。
 
@@ -144,7 +144,7 @@ flowchart TD
 
 **系统提示与 Skill**　[默认指令](../../apps/server/src/orchmesh/prompts/platform.md)保留授权、核实和交付原则。工具操作步骤随组展开。智能体名单从常驻提示移除。查询助手、草稿和 MCP 连接默认每页 5 项，最多 20 项。Skill 查询默认 5 项，最多 50 项。长说明和文件列表可分段预览。文件名、普通 Skill 的描述和个人偏好只在模型请求的用户资料区出现。
 
-[Skill 选择](../../apps/server/src/orchmesh/platform/capabilities.py)把手输斜杠和菜单选择合并，每次最多显式选择 30 项。菜单批量取元数据。导入时通过 Harness `Skills.load` 解析。运行时仅向核准的默认助手提供[受信内置指引](../../apps/server/src/orchmesh/platform/skill_runtime.py)，需匹配系统目录记录和应用附带的整包修订。查不到被绑定版本的受信正文时，不提供相应的创建工具。短的 `agent-creator` 正文由 `SkillDefinition.render` 随创建组提供。较长的 `skill-creator` 按需读取。显式选择前者通过 `before_run` 预开创建组，后者预开工作区和技能存稿组。普通绑定仅提供名称和前 200 个描述字符。私稿和第三方文件只当资料，不能触发内置指引。
+[Skill 选择](../../apps/server/src/orchmesh/platform/capabilities.py)把手输斜杠和菜单选择合并，每次最多显式选择 30 项。菜单批量取元数据。导入时通过 Harness `Skills.load` 解析。运行时仅向核准的默认助手提供[受信内置指引](../../apps/server/src/orchmesh/platform/skill_runtime.py)，需匹配系统目录记录和应用附带的整包修订。查不到被绑定版本的受信正文时，不提供相应的创建工具。短的 `agent-creator` 正文由 `SkillDefinition.render` 随创建组提供。较长的 `skill-creator` 按需读取。`read` 只返回指定行，工作区路径、脚本运行条件和存稿方式由 `skill_authoring` 加载时说明。显式选择前者通过 `before_run` 预开创建组，后者预开工作区和技能存稿组。普通绑定仅提供名称和前 200 个描述字符。私稿和第三方文件只当资料，不能触发内置指引。
 
 **MCP**　[连接探测](../../apps/server/src/orchmesh/platform/mcp.py)将两种加载模式的工具声明和独立目录修订保存在原有探测记录中，API 仅返回名称和摘要。受理任务时固定连接、加载模式和目录修订。未探测的按需连接变更后仍可继续普通对话。[远端工具](../../apps/server/src/orchmesh/platform/remote_tools.py)按定义设置 `defer_loading`，交给官方 `ToolSearch`。本地搜索每次最多命中 5 项。没有目录或修订不一致时不自动连接远端补齐。仅未检测的个人全量连接仍按轮列举。
 
@@ -238,13 +238,15 @@ stateDiagram-v2
 | 业务动作 | 同一 PostgreSQL 事务内 | 提交失败时 |
 | --- | --- | --- |
 | [提交请求](../../apps/server/src/orchmesh/platform/admission.py) | 锁定对话、核权和查重、冻结输入、写主任务、`enqueue_in_transaction` | 无孤立工作流。原请求号可重试。换参数复用同一号会冲突 |
-| [安排工作](../../apps/server/src/orchmesh/platform/coordination.py) | 锁对话和根，查调用回执，核对版本与文件。创建才占用容量并入队，加入只登记关系，返回候选只写回执 | 任务、委派、回执和入队同时回滚。提交后重放按调用号和参数摘要取原答复 |
+| [安排工作](../../apps/server/src/orchmesh/platform/coordination.py) | 锁对话和根，查调用回执，核对版本与文件。创建才占用容量并入队，加入只登记关系 | 任务、委派、回执和入队同时回滚。提交后重放按调用号和参数摘要取原答复 |
 | 首次接手 | 校验可接手、递增写入代次、按上次确认的锚点创建 Harness 分支 | 找不到原历史则明确失败，避免偷偷从空上下文回答 |
 | [发布等待](../../apps/server/src/orchmesh/platform/pauses.py) | 保存本轮新增消息和待返回的调用、写暂停编号与本批全部待办、检查环与已完成目标 | 公开记录看不到半批提问。已完成的目标当场满足等待 |
 | 回答、确认或晚到回执 | 校验归属、批次、调用号和期限，写结果、增加修订号，用 `send_bulk_in_transaction` 唤醒 | 完全相同的回答可重复提交，答案不同或来自已失效批次会被拒绝 |
 | 继续 | 任务持有该暂停号且全部待办已解决，清除暂停、推进代次、返回原调用结果和状态 | 多次通知不会发起第二轮。未齐时继续用 DBOS 等待 |
 | [成功或失败收尾](../../apps/server/src/orchmesh/platform/lifecycle.py) | 检查子树和沙盒已释放、写结局。成功才登记成果引用。满足条件的所有等待者同时冻结结果并发出通知 | 任一步失败整笔回滚。单独的失败事务只能处理原来的接手、轮次或暂停 |
 | 请求停止 | 校验目标任务号和对话，逐项撤销该创建子树的写权，事务入队 `close_tasks` | 旧页面的停止按钮不能停止后续请求。实际取消和退出确认在锁外完成 |
+
+[受理与模型配置](../../apps/server/src/orchmesh/model_registry.py)共用 PostgreSQL 事务级建议锁（advisory lock）。普通请求和试运行取共享锁，不同对话可以并行受理。同一对话仍由行锁串行处理。管理员保存配置时取排他锁，再核对配置修订和活动任务。如果刚受理的任务还在使用该模型，保存返回 409。配置文件仍由单个业务进程原子替换，文件写入不参与数据库回滚。
 
 [dispatch.py](../../apps/server/src/orchmesh/platform/dispatch.py) 把调用者的 SQLAlchemy 连接传给 DBOS。工作流里的业务事务使用 `AsyncSQLAlchemyDatasource.transaction` 和同一业务引擎。Harness 借用该事务里的 asyncpg 连接。三者要指向**同一个 PostgreSQL 数据库**。不能把 DBOS 系统表移到另一个库后继续假设提交是原子的。
 
@@ -278,7 +280,7 @@ stateDiagram-v2
 | 只等状态 | `wait_for_tasks(task_ids, mode)` | `any` 等任一项，`all` 等全部。按条件满足时的状态返回，失败、过期和确认取消都算结束 |
 | 取交付物 | `get_task_result(task_id, ...)` | 只允许已委派或已加入的调用者。未完成时自动等待，按原定位参数恢复。第一次成功领取写入 `collected_at`，已发布的文件才可用作只读输入 |
 
-**并发与重放。** 同一次调用由轮次、模型步骤和调用号标识。重放返回同一回执，包括当时的候选列表。换参数沿用调用号会冲突。两次独立的共享委派在根锁内按实际发布版本、任务原文、排序去重后的文件编号及其授权摘要、交付类型、结构化规则和重做来源严格比对。相同就复用，标题可以不同。只有原文不同时，返回已授权的候选编号和说明。助手可显式加入，或填写看过的 `reviewed_task_ids` 再发起工作。排除列表不能跳过完全相同的请求或权限检查。
+**并发与重放。** 同一次调用由轮次、模型步骤和调用号标识。重放返回同一回执。换参数沿用调用号会冲突。两次独立的共享委派在根锁内按实际发布版本、任务原文、排序去重后的文件编号及其授权摘要、交付类型、结构化规则和重做来源严格比对。全部相同且可加入时自动复用，标题可以不同。任务原文不同就按新委派处理，即使标题相同。助手可先查分工，自行判断范围是否一致，再按编号加入。
 
 **共享范围。** 发布者允许复用，委派方再填写共享说明。加入、跨分支领取及再次挂载文件时，分别核对当前发布版本、Skill 与 MCP 授权、原输入编号、文件名和摘要。版本下架或被替换后，其他分支无法继续领取，也不能再借旧领取关系挂载或转交文件。创建方仍可读取自己的成果。
 
@@ -310,7 +312,7 @@ stateDiagram-v2
 2. [原件选择](../../apps/server/src/orchmesh/platform/delivery.py)支持本任务成功的 MCP 结果、显式授权的输入、已用 `present` 提交的文件。后两种要求该任务有执行权限。Pydantic AI 的 `ToolReturn.metadata` 保存本地操作 ID，模型只需提交短引用或文件 ID。失败、超限、结果未知、私有指令和未提交的工作区文件不在可选范围内。
 3. [结算事务](../../apps/server/src/orchmesh/platform/lifecycle.py)检查写入代次、任务终态、冻结的交付类型和授权。需要等待子树时，候选结果只存选择信息。最终成功才从原始操作、输入授权或已提交文件解析原件。MCP 再核对所属智能体、连接修订和目录。回复文本保存为 UTF-8，结构化值保存为 JSON。应用自行包装的同名业务字段在这里还原。保真基准为官方 MCP 客户端返回并被平台接收的值，不涉及协议封包、字段顺序或格式空白。
 4. [文件存储](../../apps/server/src/orchmesh/platform/artifacts.py)复用现有不可变文件、下载接口和发布事务。输入交付生成独立副本，原输入归属不变。`present` 已提交的文件复用其 ID。原件和结构化任务只发布选中的一个文件。正文不写入任务摘要，任务保存名称、文件 ID、大小、来源种类和 SHA-256。磁盘文件可先于事务创建，回滚后没有可访问的数据库登记。重复结算使用相同标识。
-5. [结果定位](../../apps/server/src/orchmesh/platform/result_pages.py)校验原件后，按一种方式取证。行号从 1 开始，显式行标签必须唯一，未编号文本按物理行读取。父任务只有一个明确行号且没有显式分页时可以自动定位。`query` 按字面查找，`json_path` 用 Pydantic `AliasPath` 按键和从 0 开始的数组下标读取。区分字段不存在和字段值为 `null`，拒绝重复键、非有限浮点数、从 JSON 文本提取时会发生数值变化的浮点数和过大字段。为会话存档和重放保留嵌套空间，结构化深度上限为 64 层。二进制只交付文件。普通模型答复仍按报告文本读取。
+5. [结果定位](../../apps/server/src/orchmesh/platform/result_pages.py)校验原件后，按一种方式取证。行号从 1 开始，显式行标签必须唯一，未编号文本按物理行读取。仅在传入 `line` 时按行领取。父任务中提及行号不会改变默认返回范围。`query` 按字面查找，`json_path` 用 Pydantic `AliasPath` 按键和从 0 开始的数组下标读取。区分字段不存在和字段值为 `null`，拒绝重复键、非有限浮点数、从 JSON 文本提取时会发生数值变化的浮点数和过大字段。为会话存档和重放保留嵌套空间，结构化深度上限为 64 层。二进制只交付文件。普通模型答复仍按报告文本读取。
 6. [历史回读](../../apps/server/src/orchmesh/platform/evidence.py)只处理本分支原主任务已领取的报告。原件 ID、名称和摘要必须匹配当前文件授权。每次历史查询最多验证 32 份、合计 4 MiB 的原件，命中限制时显式检索标注范围。原件缺失、被替换或权限失效时不以模型摘要顶替。已经发布的文件有独立的文件授权，后续撤销 MCP 不会追溯删除已交付文件。
 
 Harness 0.83.0 的 `TaskOutputPart` 封装子模型撰写的报告。现有 DBOS 工作流和 Harness 对话存储继续负责等待与记录。上面新增的应用逻辑处理来源授权、原件落盘和定位，无需另一套任务执行器。详见[原件交付实验](../development/live-delivery-20261222.md)和[强制交付类型的对照实验](../development/live-contracts-20261222.md)。
@@ -437,6 +439,8 @@ sequenceDiagram
 | 谁需要回答，能不能停止 | 使用根任务的实际状态和任务树当前有效的 `pending_actions`。父任务执行中也能有子任务等待用户。历史提问卡只展示记录，提交仍要由服务端核对任务、暂停批次与调用号 |
 | 另一页发起了什么 | 复用工作台共享的协作图发现新根任务，再读聊天快照。工具时间线保留独立的调用和返回事件，供详情页查看每一步。聊天与详情共用鉴权、取消和重连逻辑 |
 
+[对话详情](../../apps/web/src/features/observation/useConversationDetails.ts)用原生会话历史的第一页确定请求顺序。首次查看同一会话中状态吻合的根任务时，[执行轨迹](../../apps/web/src/features/observation/useSessionTrace.ts)直接使用这一页。目标记录在后面时按起点跳页。子任务、旧会话和已缓存窗口各自读取，避免错用其他任务的记录或旧边界。
+
 [前端](../../apps/web/src/features/chat/store.ts)将生成的消息类型交给 assistant-ui 的 `useExternalStoreRuntime` 和 `ThreadMessageLike`。稳定消息 ID 用于渲染，`task_id` 用于导航与耗时，`request_id` 用于查证发送。工具参数文本、引用渲染、消息缓存、失败后恢复输入均复用官方能力。已删除 `@assistant-ui/react-pi` 和消息序号反查。新分支保留可见内容，去掉源任务和请求编号。旧导入记录只在归档读取处解析。
 
 聊天使用独立的公开字段。Pydantic AI 的通用 UI 导出也涉及系统消息、模型元数据和工具审批状态。平台需要根据实际授权、回执和文件发布事务决定可见性，不能直接下发模型输入。预览可随重放变化，下载权只在成功提交后生效。没有增加消息表、消息代理或恢复队列。
@@ -455,7 +459,9 @@ sequenceDiagram
 
 [分配和回收](../../apps/server/src/orchmesh/platform/sandboxes.py)先登记唯一创建名、容量和策略。[客户端](../../apps/server/src/orchmesh/platform/boxes.py)通过私有 Unix socket 调用[执行进程](../../apps/server/src/orchmesh/platform/runner.py)，只传任务标识、已冻结的策略和操作参数。[执行端](../../apps/server/src/orchmesh/platform/engine.py)用本地清单核对引擎和镜像，按固定规则构造挂载和启动参数。首次打开和接管前按当前授权核对目录，拒绝多余输入、Skill、初始归档、链接和内容不符的文件。专用副本可读，外层 `grants/` 仅所属账号可进入。
 
-每个任务最多持有一个运行中的沙盒。只使用 `runsc`，非 root、只读根文件系统、移除 capabilities、禁止提权，默认 1 CPU、1 GiB、128 个进程。工作区与临时目录用 tmpfs。接管复核容器全 ID、启动时间、运行时、挂载、资源和网络，禁止 Harness 隐式启动已退出的容器。业务进程重启可复用原容器，Docker 引擎或主机重启可能丢失未封存文件。原实例消失、身份改变或操作结果未知时，不能用同名空目录冒充原进度或自动重做命令。
+每个任务最多持有一个运行中的沙盒。只使用 `runsc`，非 root、只读根文件系统、移除 capabilities、禁止提权，默认 1 CPU、1 GiB、128 个进程。工作区与临时目录用 tmpfs。接管复核容器全 ID、启动时间、运行时、挂载、资源和网络，禁止 Harness 隐式启动已退出的容器。业务进程重启后可接管还在运行的原容器。仅当执行端核对原实例并确认退出，且有可用保存点时，才允许在同一执行轮次内回收旧实例、重新核验授权并创建新实例。沿用写入资格和原名额。容器消失但没有退出证明、身份异常或有操作待核实时，不自动重开或重发命令。
+
+`write`、`edit` 和 `run_command` 共用[写入流程](../../apps/server/src/orchmesh/platform/workspace_tools.py)。文件修改或命令执行完毕后，[沙盒模块](../../apps/server/src/orchmesh/platform/sandboxes.py)先在事务外归档普通工作文件，核对绑定和写入代次后，才在[回执事务](../../apps/server/src/orchmesh/platform/operations.py)内更新草稿指针。提交失败时仍指向上一次已确认的草稿。命令返回非零也可能修改文件。明确拒绝的编辑跳过保存。若命令或保存中断，保留上一次已确认的版本，待使用者核实。恢复后挂载的初始版本在该实例存活期间固定，后续写入只推进私有草稿。草稿不能直接下载或让其他任务继承。
 
 [保存](../../apps/server/src/orchmesh/platform/workfiles.py)在沙盒内归档，分块读取。平台校验文件名、条目、总量和完整性后按摘要安装，默认最多 64 MiB、10,000 个条目。持久等待或正常结束前先保存候选快照和关闭决定。执行端按 ID 停止，确认状态与 PID 为零，平台记录停用证据后才非强制删除。先前未完成绑定时，按原创建名和所属数据目录找回身份。未启动过的实例记录 `exited = null`。按名称和 ID 复查不存在并清理关联网络后才释放名额。
 
@@ -475,7 +481,7 @@ sequenceDiagram
 
 [共享任务的归属与停止范围](../research/shared-work-ownership-20261221.md)比较了由主助手或不同分支先创建同一工作的结果，包含重启验收和分支停止的交互建议。
 
-[任务发现与按编号复用](../research/task-discovery-20261221.md)中的显式加入、严格相同请求复用和候选复查已在 v2.14 落地。
+[任务发现与按编号复用](../research/task-discovery-20261221.md)中的显式加入、严格相同请求复用和候选复查已在 v2.14 落地。v2.24 去掉强制排除候选的步骤。
 
 [委派时的上下文与权限](../research/context-sharing-20261221.md)区分直接对话、委派和跨分支复用，记录了[双账号、故障恢复与 BoxLite 验收](../research/context-sharing-experiments-20261221.md)。当前运行时已关闭子任务的偏好读写。
 

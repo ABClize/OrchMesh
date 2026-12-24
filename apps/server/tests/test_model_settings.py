@@ -108,3 +108,191 @@ async def test_probe_failure_never_persists_changes(app, monkeypatch):
         response = await client.put("/api/settings/models", json=payload)
         assert response.status_code == 422
         assert not catalog_path(app.state.manager.settings).exists()
+
+
+async def test_invalid_profiles_cannot_poison_the_next_startup(app):
+    from orchmesh.models import validate_model
+
+    client, _ = await admin(app)
+    settings = app.state.manager.settings
+    async with aclosing(client):
+        payload = dict(
+            key="test",
+            name="Test",
+            id="upstream",
+            base_url="https://example.com/v1",
+            api_key="private-value",
+        )
+        for invalid in (
+            {"reasoning_efforts": {"turbo": "high"}},
+            {"reasoning_efforts": {"high": "turbo"}},
+            {"base_url": "https://example.com/v1/chat/completions"},
+            {"base_url": "https://example.com:99999"},
+            {"base_url": "https://:private-value@example.com"},
+            {"id": "   "},
+            {"base_url": "https://api.anthropic.com"},
+            {"base_url": "https://ws-test.cn-beijing.maas.aliyuncs.com/api/v1"},
+            {"base_url": "https://api.openai.com/v1", "api": "anthropic-messages"},
+        ):
+            for method, path in (
+                ("PUT", "/api/settings/models"),
+                ("POST", "/api/settings/models/probe"),
+            ):
+                response = await client.request(
+                    method, path, json={**payload, **invalid}
+                )
+                assert response.status_code == 422, invalid
+                assert "private-value" not in response.text
+                assert not catalog_path(settings).exists()
+        assert (await client.put("/api/settings/models", json=payload)).is_success
+        validate_model(Settings(_env_file=None, data_dir=settings.data_dir))
+
+
+async def test_admin_search_keeps_separate_credentials_and_disable_survives_restart(
+    app,
+):
+    from orchmesh.platform.web_tools import search_route
+
+    client, _ = await admin(app)
+    other = await authenticated(app, "two@example.com")
+    settings = app.state.manager.settings
+    base = "/api/settings/search"
+    payload = dict(
+        api="dashscope",
+        model="qwen4-max",
+        api_key="search-secret",
+        base_url="https://ws-test.cn-beijing.maas.aliyuncs.com/api/v1",
+        revision="environment",
+        enabled=True,
+    )
+    async with aclosing(client), aclosing(other):
+        assert (await other.put(base, json=payload)).status_code == 403
+        assert (
+            await client.put(
+                base, json={**payload, "base_url": "https://other.org/api/v1"}
+            )
+        ).status_code == 422
+        saved = await client.put(base, json=payload)
+        assert saved.status_code == 200, saved.text
+        assert "search-secret" not in saved.text and saved.json()["has_key"]
+        assert (await client.put(base, json=payload)).status_code == 409
+        assert not catalog_path(settings).exists()
+        assert (
+            settings.data_dir / "platform-search.json"
+        ).stat().st_mode & 0o777 == 0o600
+        loaded = Settings(
+            _env_file=None,
+            data_dir=settings.data_dir,
+            search_model="old",
+            search_base_url="https://old.invalid",
+            search_api_key="old-key",
+        )
+        assert search_route(loaded) == {
+            "api": "dashscope",
+            "model": "qwen4-max",
+            "endpoint": payload["base_url"],
+        }
+        admin_data = await client.get("/api/settings/models")
+        assert admin_data.json()["search"] == saved.json()
+        assert "search-secret" not in admin_data.text
+        edit = {**payload, "revision": saved.json()["revision"], "api_key": ""}
+        assert (
+            await client.put(
+                base,
+                json={
+                    **edit,
+                    "base_url": payload["base_url"].replace("ws-test", "ws-other"),
+                },
+            )
+        ).status_code == 422
+        assert (
+            await client.put(base, json={**edit, "api": "anthropic-messages"})
+        ).status_code == 422
+        kept = await client.put(base, json={**edit, "model": "new"})
+        assert kept.is_success and search_route(loaded)["model"] == "new"
+        disabled = await client.put(
+            base, json={**edit, "revision": kept.json()["revision"], "enabled": False}
+        )
+        assert disabled.is_success and not disabled.json()["has_key"]
+        assert search_route(loaded) is None
+
+
+async def test_overview_reports_sources_and_vendor_levels_without_deployment_secrets(
+    app,
+):
+    from pydantic import SecretStr
+
+    client, _ = await admin(app)
+    settings = app.state.manager.settings
+    settings.model_id = "qwen4-max"
+    settings.model_reasoning_efforts = None
+    settings.model_base_url = (
+        "https://ws-test.cn-beijing.maas.aliyuncs.com/compatible-mode/v1"
+    )
+    settings.model_api_key = SecretStr("private-key")
+    settings.database_dsn = SecretStr(
+        "postgresql+psycopg://user:db-secret@hidden-host/test"
+    )
+    settings.search_api_key = SecretStr("search-secret")
+    async with aclosing(client):
+        first = await client.get("/api/settings/models")
+        assert not any(
+            value in first.text
+            for value in (
+                "db-secret",
+                "hidden-host",
+                "search-secret",
+                "private-key",
+            )
+        )
+        data = first.json()
+        model = data["models"][0]
+        assert model["supported_efforts"] == ["off", "low", "high", "xhigh"]
+        assert "百炼" in str(data["runtime"])
+        assert "ORCHMESH_DATABASE_URL" in str(data["runtime"])
+        assert not data["search"]["enabled"] and "补齐" in data["search"]["status"]
+        assert "ORCHMESH_MODEL_ID" in str(data["runtime"])
+        assert any(p["key"] == "moonshot" for p in data["providers"])
+        model.pop("has_key")
+        assert model.pop("resolved_provider") == "alibaba"
+        saved = await client.put("/api/settings/models", json=model)
+        assert saved.is_success, saved.text
+        updated = (await client.get("/api/settings/models")).json()
+        assert "管理后台" in str(updated["runtime"])
+        assert updated["search"] == data["search"]
+        assert "private-key" not in str(updated)
+        assert "runtime" not in (await client.get("/api/model")).json()
+
+
+async def test_first_model_replaces_a_dangling_environment_default(app):
+    from orchmesh.models import validate_model
+
+    client, _ = await admin(app)
+    settings = app.state.manager.settings
+    settings.default_model = "default"
+    async with aclosing(client):
+        saved = await client.put(
+            "/api/settings/models",
+            json=dict(
+                key="first",
+                name="First",
+                id="gpt-5.5-pro",
+                api="openai-responses",
+                base_url="https://api.openai.com/v1",
+                api_key="offline",
+            ),
+        )
+        assert saved.is_success
+        loaded = Settings(_env_file=None, data_dir=settings.data_dir)
+        validate_model(loaded)
+        assert loaded.resolve_model().key == "first"
+        assert loaded.resolve_model().effort_ids == ["medium", "high", "xhigh"]
+    environment = Settings(
+        _env_file=None,
+        data_dir=settings.data_dir / "empty",
+        model_id="gpt-5.5-pro",
+        model_base_url="https://api.openai.com/v1",
+        model_api="openai-responses",
+        model_api_key="offline",
+    )
+    assert environment.resolve_model().effort_ids == ["medium", "high", "xhigh"]

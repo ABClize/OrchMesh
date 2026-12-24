@@ -1,7 +1,7 @@
+import { useConversationSearch } from "./useConversationSearch";
 import { useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import {
-  Search,
   Archive,
   Pin,
   PinOff,
@@ -37,6 +37,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 type Conversation = components["schemas"]["ConversationRead"];
 export function Navigation({
+  ownerId,
   conversations,
   id,
   onSelect,
@@ -44,6 +45,7 @@ export function Navigation({
   loading = false,
   failed = false,
 }: {
+  ownerId: string;
   conversations: Conversation[];
   id: string | null;
   onSelect: (conversation: Conversation) => void;
@@ -54,14 +56,12 @@ export function Navigation({
   const query = useQueryClient();
   const [renaming, setRenaming] = useState<Conversation | null>(null);
   const [error, setError] = useState("");
-  const [search, setSearch] = useState("");
-  const visible = conversations
-    .filter(
-      (row) =>
-        !row.archived &&
-        row.title.toLocaleLowerCase().includes(search.toLocaleLowerCase()),
-    )
-    .sort((a, b) => Number(b.pinned) - Number(a.pinned));
+  const { search, rows, field, searching } = useConversationSearch(
+    ownerId,
+    conversations,
+    false,
+  );
+  const visible = rows.sort((a, b) => Number(b.pinned) - Number(a.pinned));
   async function update(row: Conversation, change: unknown) {
     setError("");
     try {
@@ -79,23 +79,16 @@ export function Navigation({
         className="flex min-h-40 flex-1 flex-col gap-2 overflow-y-auto"
         aria-label="对话列表"
       >
-        <div className="conversation-search">
-          <Search aria-hidden="true" />
-          <Input
-            aria-label="搜索对话"
-            placeholder="搜索对话…"
-            value={search}
-            onChange={(event) => setSearch(event.target.value)}
-          />
-        </div>
+        {field}
         {error && <p role="alert">{error}</p>}
         <p className="sidebar-section-label">
-          最近对话{!loading && !failed ? ` · ${visible.length}` : ""}
+          最近对话
+          {!loading && !failed && !searching ? ` · ${visible.length}` : ""}
         </p>
         {loading && (
           <LoadingNotice label="正在读取对话…" className="min-h-16" />
         )}
-        {!loading && !failed && !visible.length && (
+        {!loading && !failed && !searching && !visible.length && (
           <p className="px-3 py-6 text-sm text-muted-foreground">
             {search ? "没有匹配的对话" : "开始一段新对话"}
           </p>

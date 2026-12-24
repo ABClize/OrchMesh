@@ -179,6 +179,45 @@ async def start_task(client, key):
     return path, admission.raise_for_status().json()["id"]
 
 
+async def concurrent_admission(client, db):
+    """A blocked conversation must hold back model edits, not other conversations."""
+    from sqlalchemy import text
+
+    cid = (await client.post("conversations", json={})).raise_for_status().json()["id"]
+    path = f"conversations/{cid}"
+    catalog = (await client.get("settings/models")).raise_for_status().json()
+    profile = {**catalog["models"][0], "revision": catalog["revision"], "name": "Edit"}
+    del profile["has_key"], profile["resolved_provider"]
+    async with asyncio.timeout(15), asyncio.TaskGroup() as group:
+        async with db.engine.begin() as conn:
+            await conn.execute(
+                text("SELECT id FROM conversation WHERE id=:id FOR UPDATE"), {"id": cid}
+            )
+            pending = group.create_task(
+                client.post(
+                    f"{path}/runs", json={"text": "AFTER", "request_id": "AFTER"}
+                )
+            )
+            # Wait for a real lock conflict, independently of machine speed.
+            blocked = text(
+                "SELECT pid FROM pg_locks WHERE NOT granted "
+                "AND :owner = ANY(pg_blocking_pids(pid))"
+            )
+            owner = await conn.scalar(text("SELECT pg_backend_pid()"))
+            while not (reader := await conn.scalar(blocked, {"owner": owner})):
+                assert not pending.done(), "admission bypassed the conversation lock"
+                await asyncio.sleep(0.02)
+            before = await start_task(client, "BEFORE")
+            assert (await wait(client, *before, "succeeded"))["result"] == "BEFORE"
+            edit = group.create_task(client.put("settings/models", json=profile))
+            while not await conn.scalar(blocked, {"owner": reader}):
+                assert not edit.done(), "model edit raced admission"
+                await asyncio.sleep(0.02)
+    assert edit.result().status_code == 409
+    print("PASS independent conversations proceed while model edits wait for admission")
+    return path, pending.result().raise_for_status().json()["id"]
+
+
 async def lifespans(data, admin, model):
     # Import only after installing the disposable database and model configuration.
     from dbos import DBOS
@@ -202,14 +241,12 @@ async def lifespans(data, admin, model):
     # A different directory bypasses the file lock but shares the DBOS process.
     contender = create_app(Settings(data_dir=data / "other"))
     async with running(app, admin) as client:
-        before = await start_task(client, "BEFORE")
-        assert (await wait(client, *before, "succeeded"))["result"] == "BEFORE"
         try:
             async with contender.router.lifespan_context(contender):
                 raise AssertionError("overlapping services")
         except RuntimeError as exc:
             assert "already owns" in str(exc)
-        path, tid = await start_task(client, "AFTER")
+        path, tid = await concurrent_admission(client, app.state.db)
         (question,) = (await wait(client, path, tid, "waiting"))["actions"]
         assert question["call_id"] == "resume"
     async with running(create_app(), admin) as client:

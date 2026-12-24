@@ -6,7 +6,7 @@ import {
   type ListSection,
   type ListPage,
 } from "./AdminDataTable";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Activity, Gauge, Settings2, RefreshCw } from "lucide-react";
 import { EntityIcon } from "@/components/entity-icon";
@@ -28,11 +28,22 @@ const sections = [
   ["prompts", "提示词", <Settings2 className="size-4" />],
   ["skills", "技能管理", <EntityIcon kind="skill" />],
 ] as const;
-type Section = (typeof sections)[number][0];
-export function AdminPanel() {
-  const [section, setSection] = useState<Section>("overview");
+export type AdminSection = (typeof sections)[number][0];
+export function adminSection(destination: string) {
+  return (
+    sections.find(([key]) => destination === `admin/${key}`)?.[0] ?? "overview"
+  );
+}
+
+export function AdminPanel({
+  section,
+  onSectionChange,
+}: {
+  section: AdminSection;
+  onSectionChange: (section: AdminSection) => void;
+}) {
   const [views, setViews] = useState<
-    Partial<Record<Section, { offset: number; filters: Filters }>>
+    Partial<Record<AdminSection, { offset: number; filters: Filters }>>
   >({});
   const { offset, filters } = views[section] ?? {
     offset: 0,
@@ -44,6 +55,10 @@ export function AdminPanel() {
     clear: () => void;
     returnFocus?: HTMLElement;
   } | null>(null);
+  useEffect(() => {
+    setEditing(null);
+    setDeleting(null);
+  }, [section]);
   const query = useQueryClient();
   function setOffset(value: number) {
     setViews((previous) => ({
@@ -57,7 +72,7 @@ export function AdminPanel() {
       [section]: { offset: 0, filters: value },
     }));
   }
-  function drill(next: Section, filters: Filters = emptyFilters) {
+  function drill(next: AdminSection, filters: Filters = emptyFilters) {
     navigate(next, filters);
   }
   function changeFilters(next: typeof filters) {
@@ -82,7 +97,7 @@ export function AdminPanel() {
         signal,
       ),
   });
-  function navigate(next: Section, nextFilters?: Filters) {
+  function navigate(next: AdminSection, nextFilters?: Filters) {
     requestNavigation(() => {
       if (nextFilters) {
         setViews((previous) => ({
@@ -90,8 +105,7 @@ export function AdminPanel() {
           [next]: { offset: 0, filters: nextFilters },
         }));
       }
-      setSection(next);
-      setEditing(null);
+      onSectionChange(next);
     });
   }
   return (

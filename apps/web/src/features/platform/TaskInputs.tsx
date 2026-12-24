@@ -4,7 +4,7 @@ import {
   PopoverContent,
 } from "@/components/ui/popover";
 import { useRef, useState } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Download, Paperclip, Plus } from "lucide-react";
@@ -12,23 +12,72 @@ import { Alert, AlertDescription } from "@/components/ui/alert";
 import { platformRequest } from "@/lib/platform";
 import { downloadFile } from "../workspace/files";
 
+export function AddTaskFiles({
+  disabled,
+  onSelect,
+  inMenu = false,
+}: {
+  disabled: boolean;
+  onSelect: (files: File[]) => void;
+  inMenu?: boolean;
+}) {
+  const inputRef = useRef<HTMLInputElement>(null);
+  return (
+    <>
+      <Button
+        type="button"
+        variant="ghost"
+        size={inMenu ? "sm" : "icon"}
+        className={inMenu ? "self-start" : "composer-add-trigger"}
+        aria-label="添加附件"
+        title={inMenu ? "上传到此对话" : "添加附件，发送消息时上传"}
+        disabled={disabled}
+        onClick={() => inputRef.current?.click()}
+      >
+        {inMenu ? (
+          <>
+            <Paperclip />
+            添加附件
+          </>
+        ) : (
+          <Plus />
+        )}
+      </Button>
+      <input
+        ref={inputRef}
+        hidden
+        aria-label="上传任务附件，每个文件最多 20 MiB"
+        type="file"
+        multiple
+        disabled={disabled}
+        onChange={(event) => {
+          onSelect(Array.from(event.target.files ?? []));
+          event.target.value = "";
+        }}
+      />
+    </>
+  );
+}
+
 export function TaskInputs({
   id,
   disabled,
+  uploading,
+  onUpload,
+  uploadedIds,
   selected,
   onSelect,
 }: {
   id: string;
   disabled: boolean;
+  uploading: boolean;
+  onUpload: (files: File[]) => void;
+  uploadedIds: ReadonlySet<string>;
   selected: string[];
   onSelect?: (ids: string[]) => void;
 }) {
-  const query = useQueryClient();
-  const inputRef = useRef<HTMLInputElement>(null);
   const [error, setError] = useState("");
-  const [busy, setBusy] = useState(false);
   const [open, setOpen] = useState(false);
-  const [lastUpload, setLastUpload] = useState("");
   const files = useQuery({
     queryKey: onSelect ? ["inputs", id, "delegable"] : ["inputs", id],
     enabled: open,
@@ -59,7 +108,7 @@ export function TaskInputs({
               : "添加附件"
           }
           title={onSelect ? "添加附件或选择本次可转交的文件" : "添加附件"}
-          disabled={disabled || busy}
+          disabled={disabled}
         >
           <Plus />
           {selected.length > 0 && (
@@ -75,53 +124,8 @@ export function TaskInputs({
         className="max-h-[var(--radix-popover-content-available-height)] w-80 max-w-[calc(100vw-2rem)] overflow-y-auto"
       >
         <section aria-label="任务附件" className="flex flex-col gap-2">
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            className="self-start"
-            disabled={disabled || busy}
-            onClick={() => inputRef.current?.click()}
-          >
-            <Paperclip />
-            {busy ? "正在上传…" : "添加附件"}
-          </Button>
-          <input
-            ref={inputRef}
-            hidden
-            aria-label="上传任务附件，每个文件最多 20 MiB"
-            id={`inputs-${id}`}
-            type="file"
-            disabled={disabled || busy}
-            onChange={async (event) => {
-              const file = event.target.files?.[0];
-              if (!file) return;
-              if (file.size > 20 * 1024 * 1024) {
-                setError("文件超过 20 MiB，请缩小后上传。");
-                event.target.value = "";
-                return;
-              }
-              const input = event.target;
-              setBusy(true);
-              setError("");
-              try {
-                const data = new FormData();
-                data.append("file", file);
-                const uploaded = await platformRequest<{ id: string }>(
-                  `/conversations/${id}/inputs`,
-                  "POST",
-                  data,
-                );
-                setLastUpload(uploaded.id);
-                await query.invalidateQueries({ queryKey: ["inputs", id] });
-                input.value = "";
-              } catch (cause) {
-                setError((cause as Error).message);
-              } finally {
-                setBusy(false);
-              }
-            }}
-          />
+          <AddTaskFiles inMenu disabled={disabled} onSelect={onUpload} />
+          {uploading && <p role="status">正在上传…</p>}
           {files.isLoading && <p role="status">正在读取文件…</p>}
           {!onSelect && !!files.data?.length && (
             <p className="text-sm text-muted-foreground [overflow-wrap:anywhere]">
@@ -171,15 +175,16 @@ export function TaskInputs({
                         />
                         <bdi className="min-w-0 flex-1 [overflow-wrap:anywhere]">
                           {file.name}
-                          {file.id === lastUpload ? (
+                          {uploadedIds.has(file.id) && (
                             <small className="block text-muted-foreground">
                               刚上传
                             </small>
-                          ) : (counts.get(file.name) ?? 0) > 1 ? (
+                          )}
+                          {(counts.get(file.name) ?? 0) > 1 && (
                             <small className="block text-muted-foreground">
                               #{file.id.slice(-8)}
                             </small>
-                          ) : null}
+                          )}
                         </bdi>
                         <span className="text-xs text-muted-foreground">
                           {Math.ceil(file.size / 1024)} KB

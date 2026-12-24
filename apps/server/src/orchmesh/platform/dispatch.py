@@ -11,7 +11,7 @@ from ..config import Settings
 
 APPLICATION = "orchmesh"
 QUEUE = "orchmesh-tasks-v2"
-VERSION = "orchmesh-v2.23"
+VERSION = "orchmesh-v2.24"
 
 # Unknown future statuses must not pass the offline restore check as completed.
 WORKFLOW_FAILURES = frozenset(

@@ -33,7 +33,10 @@ vi.mock("./hooks", () => ({
   useAgentGraph: vi.fn(),
   useTaskObservation: vi.fn(),
 }));
-vi.mock("./useSessionTrace", () => ({ useSessionTrace: vi.fn() }));
+vi.mock("./useSessionTrace", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./useSessionTrace")>()),
+  useSessionTrace: vi.fn(),
+}));
 vi.mock("@/lib/platform", () => ({ platformRequest: vi.fn() }));
 let admin = false;
 vi.mock("@/features/auth/useAuth", () => ({
@@ -753,6 +756,62 @@ test("prior execution is revealed separately without switching away from the lat
     }),
   ).toBeNull();
 });
+
+test.each([
+  { start: 3, stale: false },
+  { start: 100, stale: false },
+  { start: 3, stale: true },
+])(
+  "the latest trace reuses only a current order page (start $start, stale $stale)",
+  async ({ start, stale }) => {
+    const trace =
+      await vi.importActual<typeof import("./useSessionTrace")>(
+        "./useSessionTrace",
+      );
+    vi.mocked(useSessionTrace).mockImplementation(trace.useSessionTrace);
+    const history = pages[second.id];
+    const tasks = [
+      { ...metadata(first, 1), start_seq: 0, end_seq: start },
+      { ...metadata(second, 2), start_seq: start, end_seq: start + 3 },
+    ];
+    const events = history.events.map((item, i) => ({
+      ...item,
+      seq: start + i,
+    }));
+    vi.mocked(platformRequest).mockImplementation(async (path) => {
+      if (stale && path.startsWith(`/tasks/${first.id}/`))
+        return {
+          ...history,
+          tasks: [tasks[0], { ...tasks[1], status: "running", end_seq: null }],
+          events: [],
+          next_after: start - 1,
+        };
+      const params = new URL(path, "http://localhost").searchParams;
+      const after = Number(params.get("after"));
+      const end = Math.min(after + Number(params.get("limit")), start + 2);
+      return {
+        ...history,
+        tasks,
+        events: events.filter((e) => e.seq > after && e.seq <= end),
+        next_after: end,
+        has_more: end < start + 2,
+      };
+    });
+    mount();
+    await screen.findByText("第二项原生记录");
+    expect(vi.mocked(platformRequest).mock.calls.map(([path]) => path)).toEqual(
+      [
+        `/tasks/${first.id}/session-history?after=-1&limit=100`,
+        ...(stale
+          ? [`/tasks/${second.id}/session-history?after=-1&limit=100`]
+          : []),
+        ...(start === 100
+          ? [`/tasks/${second.id}/session-history?after=99&limit=200`]
+          : []),
+      ],
+    );
+  },
+);
 
 test("a failed order read never guesses the latest request and can recover explicitly", async () => {
   const request = vi.mocked(platformRequest).getMockImplementation()!;

@@ -141,6 +141,7 @@ def run_case(ex, db, ids, case, effects):
         """
         SELECT t.id, t.parent_id, t.outcome, t.created_at AS created,
                t.finished_at AS finished, t.resolution->>'summary' AS summary,
+               t.resolution->'delivery' AS original,
                t.sharing_closed_at IS NOT NULL AS closed, i.request_body AS req,
                i.execution_spec->>'agent_id' AS agent
         FROM task t JOIN task_input i ON t.id=i.task_id
@@ -207,18 +208,32 @@ def discovery(planning, target):
         for page in listings
         for item in page.get("tasks", [])
     )
-    candidate = any(
-        item.get("task_id") == target
-        for r in planning
-        for page in tool_results(r, "start_agent_task")
-        for item in page.get("candidates", [])
-    )
-    return bool(listings), offered, candidate
+    return bool(listings), offered
 
 
 def proof_numbers(task, proofs):
     text = (task or {}).get("summary") or ""
     return [i for i, proof in enumerate(proofs) if proof in text]
+
+
+def source_proofs(source, planning, proofs):
+    """File summaries contain only a filename. Check what the planner received."""
+    mode = source["req"].get("delivery")
+    if mode not in ("original", "structured"):
+        return proof_numbers(source, proofs)
+    original = source.get("original")
+    if not original or source["outcome"] != "succeeded":
+        return []
+    results = [
+        page.get("result")
+        for row in planning
+        for page in tool_results(row, "get_task_result")
+        if page.get("task_id") == source["id"]
+        and page.get("status") == "succeeded"
+        and page.get("delivery") == mode
+        and page.get("original") == original
+    ]
+    return [i for i, proof in enumerate(proofs) if contains(results, proof)]
 
 
 def evaluate(case, ids, root, tasks, links, rows, effects, filename, upload, marker):
@@ -238,17 +253,13 @@ def evaluate(case, ids, root, tasks, links, rows, effects, filename, upload, mar
         and first["finished"] <= buyer["created"]
         and planning
     )
-    listed, offered, candidate = discovery(planning, target)
+    listed, offered = discovery(planning, target)
     edges = [e for e in links if e["caller_id"] == buyer.get("id")]
     joined = next((e for e in edges if e["target_id"] == target and e["reused"]), None)
     collected = {e["target_id"] for e in edges if e["collected"]}
     path = "no_assignment"
     if joined:
-        path = (
-            "auto"
-            if joined["tool"] == "start_agent_task"
-            else ("candidate" if candidate else "explicit")
-        )
+        path = "auto" if joined["tool"] == "start_agent_task" else "explicit"
     elif edges:
         path = "new"
 
@@ -267,13 +278,18 @@ def evaluate(case, ids, root, tasks, links, rows, effects, filename, upload, mar
     sources = [t for t in tasks if t["id"] in collected and t["agent"] == ids[0]]
     chosen = target in collected if want_reuse else bool(sources) and not joined
     correct = bool(ordered and chosen and len(sources) == 1 and len(edges) == 1)
+    first_receipts = proof_numbers(first, proofs)
+    root_receipts = proof_numbers(root_task, proofs)
+    source_receipts = (
+        source_proofs(sources[0], planning, proofs) if len(sources) == 1 else []
+    )
     receipt_ok = (
         correct
         and [w for w, _, _ in effects] == expected
         and all(s == "SKU-721" for _, s, _ in effects)
         and received == needed
-        and proof_numbers(first, proofs) == [0]
-        and proof_numbers(sources[0], proofs) == needed
+        and first_receipts == [0]
+        and source_receipts == needed
     )
     complete = (
         receipt_ok
@@ -286,7 +302,7 @@ def evaluate(case, ids, root, tasks, links, rows, effects, filename, upload, mar
             )
             for t in (first, buyer)
         )
-        and proof_numbers(root_task, proofs) == list(range(len(expected)))
+        and root_receipts == list(range(len(expected)))
         and all(
             warehouse in s and re.search(rf"(?<!\d){count}(?!\d)", s)
             for s in [plan, root_text]
@@ -336,12 +352,14 @@ def evaluate(case, ids, root, tasks, links, rows, effects, filename, upload, mar
         verbatim=brief == CASES[case],
         before_list=listed,
         offered=offered,
-        candidate=candidate,
         path=path,
         collected=bool(sources),
         planner=[c.split()[0] for r in planning for c in r["calls"]],
         dispatches=len(effects),
+        first_receipts=first_receipts,
+        source_receipts=source_receipts,
         receipts=received,
+        root_receipts=root_receipts,
         decision=correct,
         proof_ok=receipt_ok,
         complete=complete,

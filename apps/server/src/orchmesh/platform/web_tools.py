@@ -15,6 +15,7 @@ from pydantic_ai.messages import BinaryContent
 from pydantic_ai.toolsets import FunctionToolset
 
 from ..config import Settings
+from ..search_settings import load_search
 from .dependencies import RunDeps
 from .outbound import Destination
 from .tool_errors import PlatformToolError
@@ -28,12 +29,7 @@ FETCH = web_fetch_tool(
 
 
 def search_route(settings: Settings) -> dict | None:
-    if not settings.search_api_key.get_secret_value():
-        return None
-    return {
-        "endpoint": settings.search_base_url.rstrip("/"),
-        "model": settings.search_model,
-    }
+    return load_search(settings).route()
 
 
 def register(group: FunctionToolset[RunDeps], *, search: bool) -> None:
@@ -121,9 +117,36 @@ async def fetch(url: str, settings: Settings | None = None):
         ) from None
 
 
-async def search(service, query: str, route: dict):
+async def dashscope_sources(client, route: dict, query: str, key: str) -> list[dict]:
+    endpoint = route["endpoint"]
+    response = await client.post(
+        endpoint + "/services/aigc/multimodal-generation/generation",
+        headers={"Authorization": "Bearer " + key},
+        json={
+            "model": route["model"],
+            "input": {"messages": [{"role": "user", "content": [{"text": query}]}]},
+            "parameters": {
+                "max_tokens": 1536,
+                "enable_search": True,
+                "search_options": {
+                    "search_strategy": "turbo",
+                    "forced_search": True,
+                    "enable_source": True,
+                },
+            },
+        },
+        follow_redirects=False,
+    )
+    response.raise_for_status()
+    return response.json()["output"]["search_info"]["search_results"]
+
+
+async def search(service, query: str, route: dict, key: str):
     try:
-        key = service.settings.search_api_key.get_secret_value()
+        if route.get("api") == "dashscope":
+            async with asyncio.timeout(40):
+                items = await dashscope_sources(service.http, route, query, key)
+            return public_results(items, {})
         client = AsyncAnthropic(
             api_key=key,
             default_headers={"x-api-key": key},
@@ -149,27 +172,32 @@ async def search(service, query: str, route: dict):
             for c in (block.get("citations") or [])
             if c.get("url")
         }
-        results = {}
-        for block in blocks:
-            if block.get("type") != "web_search_tool_result" or not isinstance(
-                block.get("content"), list
-            ):
-                continue
-            for item in block["content"]:
-                url = item.get("url") or ""
-                if item.get("type") == "web_search_result" and valid_url(url):
-                    results[url] = {
-                        "url": url,
-                        "title": (item.get("title") or url)[:500],
-                        "snippet": (item.get("snippet") or excerpts.get(url) or "")[
-                            :1500
-                        ],
-                    }
-        if not results:
-            raise ValueError("No verified sources")
-        return {"results": list(results.values())[:10]}
+        items = [
+            item
+            for block in blocks
+            if block.get("type") == "web_search_tool_result"
+            and isinstance(block.get("content"), list)
+            for item in block["content"]
+            if item.get("type") == "web_search_result"
+        ]
+        return public_results(items, excerpts)
     except Exception:
         raise PlatformToolError("SEARCH_FAILED", "未取得可核对的搜索来源。") from None
+
+
+def public_results(items: list[dict], excerpts: dict) -> dict:
+    results = {}
+    for item in items:
+        url = item.get("url") or ""
+        if valid_url(url):
+            results[url] = {
+                "url": url,
+                "title": (item.get("title") or url)[:500],
+                "snippet": (item.get("snippet") or excerpts.get(url) or "")[:1500],
+            }
+    if not results:
+        raise ValueError("No verified sources")
+    return {"results": list(results.values())[:10]}
 
 
 async def _authorized_route(ctx: RunContext[RunDeps]) -> dict | None:
@@ -196,6 +224,7 @@ async def web_search(
 ):
     """Search public sources. No private data."""
     route = await _authorized_route(ctx)
-    if not route or route != search_route(ctx.deps.app.settings):
+    config = load_search(ctx.deps.app.settings)
+    if not route or route != config.route():
         raise PlatformToolError("WEB_UNAVAILABLE", "本任务无法使用该网络工具。")
-    return await search(ctx.deps.app, query, route)
+    return await search(ctx.deps.app, query, route, config.api_key.get_secret_value())

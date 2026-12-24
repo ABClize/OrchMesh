@@ -112,3 +112,27 @@ test("the typed run submission is never replayed after a network failure", async
   await vi.runAllTimersAsync();
   expect(network).toHaveBeenCalledOnce();
 });
+
+test("model validation explains the capacity conflict without returning private input", async () => {
+  network.mockResolvedValue(
+    Response.json(
+      {
+        detail: [
+          {
+            loc: ["body"],
+            type: "value_error",
+            msg: "Value error, 输出上限必须小于上下文窗口，预留输入空间。",
+            input: { api_key: "never-display" },
+          },
+        ],
+      },
+      { status: 422 },
+    ),
+  );
+  await expect(
+    platformRequest("/settings/models", "PUT", {}),
+  ).rejects.toMatchObject({
+    message: "输出上限必须小于上下文窗口，预留输入空间。",
+    status: 422,
+  });
+});

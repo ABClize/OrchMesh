@@ -23,7 +23,7 @@ function redundantAssistantReply(
       Array.isArray(content) &&
       content.every((part) => {
         const block = record(part);
-        if (block.type === "tool-call")
+        if (block.type === "toolCall" || block.type === "tool-call")
           return (
             typeof block.id === "string" &&
             block.id.length > 0 &&

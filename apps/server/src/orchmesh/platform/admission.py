@@ -14,14 +14,14 @@ from pydantic import (
     ValidationInfo,
     field_validator,
 )
-from sqlalchemy import or_, select
+from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..config import Settings
+from ..model_registry import model_transaction
 from ..prompt_settings import read_prompts
 from ..storage import (
-    Artifact,
     Conversation,
     McpServer,
     SkillDraft,
@@ -30,12 +30,12 @@ from ..storage import (
     TaskInput,
     User,
 )
-from .artifacts import collected_outputs, revoked_root_files
+from . import sharing
 from .authoring import interrupted_draft
 from .capabilities import authorize_invocation, request_identity, select_capabilities
 from .delivery import Delivery, available_deliveries
 from .dispatch import Dispatch
-from .mcp import decrypt
+from .mcp_config import decrypt
 from .mcp_grants import agent_servers, connection_grant
 from .operations import identity
 from .publication import (
@@ -185,77 +185,16 @@ def _freeze_connection(item: McpServer, settings: Settings) -> dict:
     }
 
 
-async def delegable_files(session, parent: Task, ids: set[str]) -> dict[str, dict]:
-    """Intersect frozen inputs and collected outputs with their current manifests."""
-    if not ids:
-        return {}
-    selected = parent.delegable_input_ids & ids
-    selected -= await revoked_root_files(session, parent.owner_id, selected)
-    frozen = parent.frozen_grants
-    fixed = {key: frozen[key] for key in selected if key in frozen}
-    delivered = await collected_outputs(
-        session, parent.owner_id, parent.conversation_id, [parent.id]
-    )
-    # A delivery containing a private answer stays with its original caller.
-    delivered = delivered.where(Task.sharing_closed_at.is_(None))
-    rows = await session.scalars(
-        select(Artifact).where(
-            Artifact.owner_id == parent.owner_id,
-            Artifact.id.in_(ids),
-            or_(
-                Artifact.id.in_(fixed.keys()),
-                (Artifact.conversation_id == parent.conversation_id)
-                & Artifact.task_id.in_(delivered),
-            ),
-        )
-    )
-    available = {}
-    for row in rows:
-        grant = row.grant
-        if grant == fixed.get(row.id, grant):
-            available[row.id] = grant
-    return available
-
-
 async def file_grants(session, conversation, parent, ids):
     if parent:
-        available = await delegable_files(session, parent, set(ids))
+        available = await sharing.delegable_files(session, parent, set(ids))
         if len(available) != len(ids):
             raise HTTPException(404, "Input unavailable")
         return [available[key] for key in sorted(available)]
-    rows = await conversation_files(session, conversation)
+    rows = await sharing.conversation_files(session, conversation)
     if not set(ids).issubset(row.id for row in rows):
         raise HTTPException(404, "选中的协作文件不可用，请重新选择。")
     return [row.grant for row in rows]
-
-
-async def conversation_files(session: AsyncSession, conversation: Conversation):
-    """The same owned, immutable files are used for the picker and admission."""
-    inherited = set((conversation.session_fork or {}).get("input_ids", []))
-    inherited -= await revoked_root_files(session, conversation.user_id, inherited)
-    query = select(Artifact).where(Artifact.owner_id == conversation.user_id)
-    # Other branches and subagents' scratch files are never shared implicitly.
-    roots = select(Task.id).where(
-        Task.owner_id == conversation.user_id,
-        Task.parent_id.is_(None),
-        Task.conversation_id == conversation.id,
-        Task.outcome == "succeeded",
-    )
-    delivered = await collected_outputs(
-        session, conversation.user_id, conversation.id, roots
-    )
-    query = query.where(
-        or_(
-            (Artifact.conversation_id == conversation.id)
-            & or_(
-                Artifact.task_id == "input",
-                Artifact.task_id.in_(roots),
-                Artifact.task_id.in_(delivered),
-            ),
-            Artifact.id.in_(inherited),
-        )
-    )
-    return (await session.scalars(query.order_by(Artifact.id))).all()
 
 
 async def create_task(
@@ -424,7 +363,7 @@ async def create_task(
 @asynccontextmanager
 async def admission_session(service) -> AsyncIterator[AsyncSession]:
     try:
-        async with service.settings._model_lock, service.db.sessions.begin() as session:
+        async with model_transaction(service.settings, service.db) as session:
             yield session
     except IntegrityError as exc:
         # The same key may race across different locked conversations or agents.

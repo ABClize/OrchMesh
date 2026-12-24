@@ -1,4 +1,4 @@
-import { fetchRequest } from "./request";
+import { fetchRequest, validationMessage } from "./request";
 import { expireToken, getToken } from "./session";
 export async function platformRequest<T>(
   path: string,
@@ -25,7 +25,11 @@ export async function platformRequest<T>(
   if (!response.ok) {
     const payload = await response.json().catch(() => null);
     const detail =
-      payload && typeof payload.detail === "string" ? payload.detail : null;
+      typeof payload?.detail === "string"
+        ? payload.detail
+        : response.status === 422
+          ? validationMessage(payload?.detail)
+          : null;
     const error = new Error(
       response.status === 401
         ? "登录已过期，请重新登录。"

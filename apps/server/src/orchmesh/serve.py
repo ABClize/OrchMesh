@@ -7,12 +7,20 @@ import sys
 import time
 
 from .config import ROOT, Settings
+from .local_db import check_local_password, start_local_database
 
 
 def serve(dev: bool = False) -> None:
     settings = Settings()
     if dev and settings.port == settings.web_port:
-        raise SystemExit("ORCHMESH_PORT and ORCHMESH_WEB_PORT must differ")
+        raise SystemExit("ORCHMESH_PORT 和 ORCHMESH_WEB_PORT 不能使用同一端口。")
+    check_local_password(settings)
+    if settings.database_url.startswith("sqlite"):
+        raise SystemExit(
+            "启动需要 PostgreSQL，请先运行 make setup 或设置 ORCHMESH_DATABASE_URL。"
+        )
+    if not settings.database_dsn.get_secret_value() and settings.db_host == "127.0.0.1":
+        start_local_database()
     subprocess.run(
         [sys.executable, "-m", "alembic", "upgrade", "head"],
         cwd=ROOT / "apps/server",
@@ -26,9 +34,16 @@ def serve(dev: bool = False) -> None:
         "--port",
         str(settings.port),
     ]
+    host = {"0.0.0.0": "127.0.0.1", "::": "::1"}.get(settings.host, settings.host)
+    address = f"http://[{host}]" if ":" in host else f"http://{host}"
     if not dev:
+        print(f"应用访问地址  {address}:{settings.port}", flush=True)
         os.chdir(ROOT / "apps/server")
         os.execv(api[0], api)
+    print(
+        f"开发页面  {address}:{settings.web_port}  ·  API  {address}:{settings.port}",
+        flush=True,
+    )
     commands = [(api, ROOT / "apps/server"), (["npm", "run", "dev"], ROOT / "apps/web")]
     processes: list[subprocess.Popen] = []
 

@@ -4,8 +4,8 @@ from fastapi import HTTPException
 from sqlalchemy import or_, select
 
 from ..storage import Artifact, Conversation, Task
-from .artifacts import collected_outputs, revoked_root_files
 from .chat import task_messages
+from .sharing import collected_outputs, revoked_root_files
 
 
 async def freeze_fork(settings, session, source: Conversation, task_id: str | None):

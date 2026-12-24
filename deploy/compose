@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+# Both Compose interpolation and the app must use the same production file.
+config=${ORCHMESH_ENV_FILE:-"$HOME/.config/orchmesh/production.env"}
+for key in "${!ORCHMESH_@}" "${!COMPOSE_@}"; do
+    unset "$key"
+done
+if [[ $config != /* ]]; then
+    echo "ORCHMESH_ENV_FILE 必须使用绝对路径。" >&2
+    exit 2
+fi
+if [[ ${1-} == init ]]; then
+    set -C
+    umask 077
+    if [[ -e $config || -L $config ]]; then
+        echo "已保留现有配置 ${config}，请核对后继续。"
+        exit 0
+    fi
+    data="$HOME/.local/share/orchmesh"
+    volume=$(docker volume ls --filter 'name=^orchmesh-production_postgres$' --format '{{.Name}}')
+    if [[ -n $volume || -e $data/jwt-secret ]]; then
+        echo "发现已有部署，请恢复原生产配置及数据库密码。" >&2
+        exit 1
+    fi
+    read -r -p '初始管理员邮箱 > ' email
+    [[ $email == *@* ]] || { echo "请填写管理员邮箱。" >&2; exit 2; }
+    docker_gid=$(docker run --rm --network none --entrypoint stat \
+        --mount type=bind,source=/var/run/docker.sock,target=/var/run/docker.sock,readonly \
+        postgres:16.10 -c %g /var/run/docker.sock)
+    password=$(openssl rand -hex 32)
+    admin=$(openssl rand -hex 24)
+    mkdir -p "$(dirname "$config")" "$data/grants"
+    cat > "$config" <<EOF
+ORCHMESH_UID=$(id -u)
+ORCHMESH_GID=$(id -g)
+ORCHMESH_DOCKER_GID=$docker_gid
+ORCHMESH_DATA_DIR=$(cd "$data" && pwd -P)
+ORCHMESH_DB_PASSWORD=$password
+ORCHMESH_BOOTSTRAP_ADMIN_EMAIL=$email
+ORCHMESH_BOOTSTRAP_ADMIN_PASSWORD=$admin
+ORCHMESH_PORT=8000
+EOF
+    echo "已创建 ${config}，请核对配置并保管初始密码。"
+    exit 0
+fi
+if [[ ! -f $config ]]; then
+    echo "找不到 ${config}，首次部署用 ./deploy/compose init，已有实例请恢复原配置。" >&2
+    exit 2
+fi
+export ORCHMESH_COMPOSE_ENV="$config"
+compose=(docker compose --env-file "$config" -f deploy/compose.yaml)
+case ${1-} in
+    build-image)
+        "${compose[@]}" config --format json | uv run --locked --project apps/server python -c '
+import json, sys
+from orchmesh.cli import build_image
+from orchmesh.config import Settings
+app = json.load(sys.stdin)["services"]["app"]
+build_image(Settings(_env_file=None, data_dir=app["environment"]["ORCHMESH_DATA_DIR"]))
+'
+        ;;
+    probe) exec "${compose[@]}" exec -T app python - < deploy/probe.py ;;
+    *) exec "${compose[@]}" "$@" ;;
+esac

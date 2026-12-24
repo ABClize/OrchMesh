@@ -6,6 +6,7 @@ import subprocess
 
 from .accounts import UserCreate, create_account
 from .config import Settings
+from .local_db import check_local_password, start_local_database
 from .storage import Database
 
 
@@ -33,10 +34,13 @@ def setup():
     from .config import ROOT
 
     path = ROOT / ".env"
+    settings = Settings()
+    check_local_password(settings)
     if not path.exists():
+        if path.is_symlink():
+            raise SystemExit(".env 链接已失效，请先恢复原配置文件。")
         path.write_text((ROOT / ".env.example").read_text())
         path.chmod(0o600)
-    settings = Settings()
     settings.data_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
     if settings.database_dsn.get_secret_value():
         return
@@ -52,9 +56,108 @@ def setup():
         lines.append("ORCHMESH_DB_PASSWORD=" + secrets.token_urlsafe(32))
         path.write_text("\n".join(lines) + "\n")
         path.chmod(0o600)
-    subprocess.run(
-        ["docker", "compose", "up", "-d", "--wait", "db"], cwd=ROOT, check=True
-    )
+    start_local_database()
+
+
+def show_config() -> None:
+    """Preview startup settings without opening the database or contacting providers."""
+    from pydantic import ValidationError
+    from pydantic_settings import SettingsError
+
+    from .config import ROOT
+    from .config_report import database_summary, model_label, proxy_summary
+    from .model_registry import catalog_path
+    from .models import validate_model
+    from .platform.boxes import policy
+    from .platform.tool_errors import PlatformToolError
+    from .search_settings import load_search
+
+    print("启动配置预览 · 未连接数据库、模型服务或 Docker")
+    names = {
+        name: str(field.validation_alias or f"ORCHMESH_{name.upper()}")
+        for name, field in Settings.model_fields.items()
+    }
+    if not (ROOT / ".env").is_file():
+        print("未找到 .env，可运行 make setup 或通过环境变量配置。")
+    overrides = sorted(set(names.values()).intersection(k.upper() for k in os.environ))
+    if overrides:
+        print("优先使用进程环境变量", "、".join(overrides))
+    try:
+        settings = Settings()
+    except ValidationError as exc:
+        fields = {str(e["loc"][0]) for e in exc.errors() if e["loc"]}
+        invalid = sorted(v for k, v in names.items() if k in fields or v in fields)
+        raise SystemExit("请检查配置项 " + "、".join(invalid)) from None
+    except (SettingsError, OSError, UnicodeError):
+        raise SystemExit("无法读取配置，请检查 .env 权限、编码及 JSON 格式。") from None
+
+    print(f"端口  应用 {settings.port}，开发前端 {settings.web_port}")
+    check_local_password(settings)
+    database, source = database_summary(settings)
+    print(f"数据库  {database} · {source}")
+
+    try:
+        UserCreate(
+            email=settings.bootstrap_admin_email,
+            password=settings.bootstrap_admin_password.get_secret_value(),
+        )
+        print("初始管理员  邮箱和密码格式有效，不修改已有账号")
+    except ValidationError as exc:
+        missing = [
+            "ORCHMESH_BOOTSTRAP_ADMIN_EMAIL"
+            if error["loc"] == ("email",)
+            else "ORCHMESH_BOOTSTRAP_ADMIN_PASSWORD（至少 12 位）"
+            for error in exc.errors()
+        ]
+        print("初始管理员  新库请检查", "、".join(missing))
+
+    if catalog_path(settings).exists():
+        source = "管理后台（优先于环境配置）"
+    elif settings.models:
+        source = "ORCHMESH_MODELS（优先于单模型配置）"
+    else:
+        source = "环境变量或 .env"
+        provided = {
+            "ORCHMESH_MODEL_ID": settings.model_id,
+            "ORCHMESH_MODEL_BASE_URL": settings.model_base_url,
+            "ORCHMESH_MODEL_API_KEY": settings.model_api_key.get_secret_value(),
+        }
+        if any(provided.values()) and not all(provided.values()):
+            missing = [key for key, value in provided.items() if not value]
+            raise SystemExit("单模型配置缺少 " + "、".join(missing))
+    try:
+        validate_model(settings)
+        if settings.model_profiles():
+            model = settings.resolve_model()
+            print(f"默认模型  {model_label(model)}，来源为{source}")
+            if model.reasoning_efforts == {}:
+                print("思考强度  已配置 {} 隐藏选项，使用模型默认设置")
+            elif model.effort_ids:
+                print("思考强度  可选", " / ".join(model.effort_ids))
+        else:
+            print("默认模型  未配置，可先登录管理后台添加模型")
+    except (ValueError, OSError, KeyError, TypeError):
+        raise SystemExit(
+            f"默认模型  {source}无效，请检查模型地址、密钥、ID 和默认选择"
+        ) from None
+
+    try:
+        search = load_search(settings).public()
+    except (ValueError, OSError):
+        raise SystemExit("搜索配置不可读，请检查 platform-search.json。") from None
+    source = "管理后台" if search["revision"] != "environment" else "环境变量或 .env"
+    state = search["status"]
+    if search["enabled"]:
+        state += f" · {search['api']} · {search['model']}"
+    elif search["revision"] == "environment":
+        state += "（可选，可在管理后台配置）"
+    print(f"网页搜索  {state} · {source}")
+    print("模型与搜索代理 ", proxy_summary(settings))
+    try:
+        policy(settings)
+        print(f"沙盒  镜像清单有效，最多 {settings.max_active_sandboxes} 个同时运行")
+    except PlatformToolError as exc:
+        print("沙盒 ", exc.public_message)
 
 
 def build_image(settings: Settings):
@@ -216,6 +319,7 @@ def main():
     create = sub.add_parser("create-user")
     create.add_argument("email")
     sub.add_parser("setup")
+    sub.add_parser("config", help="查看下次启动使用的配置和缺项")
     sub.add_parser("import-legacy")
     restore = sub.add_parser(
         "finalize-restore", help="Reset offline restored MCP grants"
@@ -244,6 +348,8 @@ def main():
         asyncio.run(create_user(args.email))
     elif args.command == "setup":
         setup()
+    elif args.command == "config":
+        show_config()
     elif args.command == "import-legacy":
         from .import_legacy import migrate
 

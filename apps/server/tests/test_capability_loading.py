@@ -62,6 +62,36 @@ async def test_only_authorized_capabilities_are_discoverable():
     assert end - start == {"glob", "grep"}
 
 
+async def test_independent_review_requires_a_fresh_assignment_and_evidence():
+    _, [_, (_, guidance)] = await request(plan(collaboration=True), "collaboration")
+    assert "独立复核" in guidance and "新证据" in guidance
+    assert "不填 share_as" in guidance and "不复用" in guidance
+
+
+async def test_check_scope_and_join_before_requesting_an_existing_result():
+    _, [_, (_, guidance)] = await request(plan(collaboration=True), "collaboration")
+    assert "先用 list_agent_tasks" in guidance and "范围" in guidance
+    assert "can_reuse" in guidance and "先用 reuse_agent_task" in guidance
+    assert "assigned" in guidance and "直接用 get_task_result" in guidance
+    assert "next_tool" in guidance and "只看进度" in guidance
+
+
+async def test_numbers_alone_do_not_require_a_structured_delivery():
+    _, [_, (_, guidance)] = await request(plan(collaboration=True), "collaboration")
+    assert "数字" in guidance and "文字结论用 report" in guidance
+    assert "原文用 original" in guidance and "校验的 JSON 用 structured" in guidance
+    assert "来源能提供" in guidance and "凭证编号" in guidance
+
+
+async def test_discovery_is_visible_before_asking_for_missing_information():
+    _, [(_, catalog), (_, guidance)] = await request(
+        plan(collaboration=True), "collaboration"
+    )
+    assert "已有分工" in catalog and "查找" in catalog
+    assert "缺少必要" in guidance and "不重复索要" in guidance
+    assert "私有答复" in guidance and "private_to_caller" in guidance
+
+
 async def test_loaded_tools_survive_resume_but_do_not_follow_the_next_task():
     turn = plan(collaboration=True, execution=True, agent_author=True)
     saved, [(basic, text), (loaded, expanded)] = await request(turn, "collaboration")
@@ -148,15 +178,18 @@ async def test_explicit_builtin_preloads_only_its_own_workflow(
     saved, [(shown, prompt)] = await request(turn)
     assert expected <= shown and hidden.isdisjoint(shown)
     assert ("创建专用智能体" in prompt) == (name == "agent-creator")
+    assert ("--static" in prompt) == (name == "skill-creator")
     assert "scripts.package_skill" not in prompt
     assert not copy.preload and name not in copy.creators
     _, [(basic, prompt)] = await request(copy)
     assert expected.isdisjoint(basic) and "创建专用智能体" not in prompt
+    assert "--static" not in prompt
     reset = history.for_next_task(saved, len(saved.messages))
     _, [(fresh, prompt)] = await request(
         replace(turn, preload=(), prompt="thanks"), conversation=reset
     )
     assert expected.isdisjoint(fresh)
+    assert "--static" not in prompt
     assert "创建专用智能体" not in prompt
 
 

@@ -9,12 +9,12 @@ from importlib.resources import files
 from sqlalchemy import literal, select, true
 
 from ..storage import Skill, SkillInstallation, SkillRevision, User
+from .skills import publish_revision
 
 RESOURCES = {
     "skill-creator": "skill-creator-ca45fc49.json",
-    "agent-creator": "agent-creator-v12.json",
+    "agent-creator": "agent-creator-v13.json",
 }
-PROTECTED = "系统内置技能随应用提供，不能修改、停用、删除或移除。"
 
 
 def _load(name, resource):
@@ -55,8 +55,6 @@ async def ensure_builtins(session):
     """Repair missing entries; preserve catalog IDs and all frozen revisions."""
     from sqlalchemy.dialects.postgresql import insert as pg_insert
     from sqlalchemy.dialects.sqlite import insert as sqlite_insert
-
-    from .skills import publish_revision
 
     insert = pg_insert if session.bind.dialect.name == "postgresql" else sqlite_insert
     for name, bundle in bundles().items():

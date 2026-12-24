@@ -11,7 +11,7 @@ from sqlalchemy import select
 
 from ..storage import Artifact, Conversation, Task, User
 from ..workspace import MAX_FILE
-from .admission import conversation_files
+from .sharing import conversation_files
 from .views import file_summary
 from .workfiles import install_blob, workspace_path
 

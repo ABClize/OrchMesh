@@ -2,6 +2,7 @@ import { selectedCapabilities, type CapabilitySelection } from "./capabilities";
 import type { Snapshot } from "./store";
 import { getToken, watchSession } from "../../lib/session";
 import { api } from "../../lib/api";
+import { validationMessage } from "../../lib/request";
 import { nativeSkillText } from "./skillTokens";
 import type { AgentChatTarget } from "../platform/catalog";
 type AgentSelection = Pick<
@@ -14,6 +15,20 @@ const pending = new Map<
   { text: string; identity: string; id: string }
 >();
 watchSession(() => pending.clear());
+
+function tooLong(field: "text" | "quote") {
+  return new Error(
+    field === "quote"
+      ? "引用超过 32,000 个字符，请缩短引用后再发送。"
+      : "消息超过 32,000 个字符，请缩短内容或上传为附件。",
+  );
+}
+
+function checkLength(text: string, field: "text" | "quote") {
+  // Pydantic counts Unicode code points, including each emoji only once.
+  if (text.length > 32000 && Array.from(text).length > 32000)
+    throw tooLong(field);
+}
 
 async function createConversation(
   projectId: string | null = null,
@@ -59,6 +74,8 @@ export async function sendPrompt(
     ...(expectedVersion ? { expected_published_version: expectedVersion } : {}),
   };
   const prompt = nativeSkillText(text);
+  checkLength(prompt, "text");
+  if (quote) checkLength(quote, "quote");
   const identity = JSON.stringify(selected);
   const previous = pending.get(id);
   const requestId =
@@ -83,6 +100,15 @@ export async function sendPrompt(
       pending.delete(id);
     if (error) {
       const detail = (error as { detail?: unknown }).detail;
+      if (response.status === 422 && Array.isArray(detail)) {
+        const field = detail[0]?.loc?.[1];
+        if (
+          detail[0]?.type === "string_too_long" &&
+          (field === "quote" || field === "text")
+        )
+          throw tooLong(field);
+        throw new Error(validationMessage(detail));
+      }
       throw new Error(
         typeof detail === "string" && /[\u4e00-\u9fff]/.test(detail)
           ? detail
@@ -123,8 +149,10 @@ export function createDraftSender(
     reasoning = "default",
     modelId?: string,
     capabilities?: CapabilitySelection,
+    uploadInputs?: (id: string) => Promise<void>,
   ) => {
     if (getToken() !== session) throw new Error("登录状态已改变，请重新登录。");
+    checkLength(nativeSkillText(text), "text");
     conversation ??= (await createConversation(projectId, agent)).id;
     if (getToken() !== session) throw new Error("登录状态已改变，请重新登录。");
     const preference = await api.PUT(
@@ -137,6 +165,11 @@ export function createDraftSender(
     if (preference.error) throw new Error("保存思考设置失败，请重试。");
     if (getToken() !== session) throw new Error("登录状态已改变，请重新登录。");
     const id = conversation;
+    if (uploadInputs) {
+      await uploadInputs(id);
+      if (getToken() !== session)
+        throw new Error("登录状态已改变，请重新登录。");
+    }
     await sendPrompt(
       id,
       text,

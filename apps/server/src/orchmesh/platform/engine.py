@@ -182,6 +182,12 @@ class Engine:
         if info and instance and process != identity(info, config["engine"]):
             raise ValueError("Unexpected sandbox restart")
         digest = hashlib.sha256(json.dumps(config, sort_keys=True).encode()).hexdigest()
+        if info and info["Config"]["Labels"].get(POLICY) != digest:
+            raise ValueError("Sandbox policy changed")
+        if info and instance and info["State"]["Status"] == "exited":
+            if info["State"]["Pid"] or info["State"]["Running"]:
+                raise ValueError("Exit has not been confirmed")
+            return {"error": "exited"}
         network = ["--network", "none"]
         if config["hosts"]:
             from . import egress

@@ -1,20 +1,83 @@
 # V2 运行、升级与验收
 
-2026-12-23 · 适用于 `orchmesh-v2.23` · [执行架构](../architecture/agent-platform-v2.md) · [安装入口](../../README.md) · [环境变量](../../.env.example)
+2026-12-24 · 适用于 `orchmesh-v2.24` · [执行架构](../architecture/agent-platform-v2.md) · [安装入口](../../README.md) · [环境变量](../../.env.example)
 
 **范围**　单机、一个 FastAPI 业务进程和一个本机沙盒执行进程。PostgreSQL 保存业务、DBOS 与 Harness 数据，本机目录保存密钥、文件、镜像清单与封存的工作区。代码推送不会迁移已有服务。启动 `make dev` 或 `make run` 会先运行 `alembic upgrade head`。
+
+本地和 CI 的当前入口见[检查与验收脚本](../../scripts/acceptance/README.md)。旧版验收记录中出现的 `make test` 等命令仅用于说明当时的测试条件。
 
 ## 新环境
 
 1. 先按[安装说明](gvisor-install.md)核对 Docker context 与引擎架构，注册 `runsc` 的 systrap 平台。Linux 和 Mac 的 OrbStack 均无需 KVM。使用非 root 账号。全容器部署按[单机 Compose 手册](../../deploy/README.md)隔离应用、执行端和数据库，下列步骤用于本地开发。
 2. `make setup` 安装依赖、准备数据库、构建本机任务镜像。若已有 `ORCHMESH_DATABASE_URL`，使用 `postgresql+psycopg://...`，不会启动项目 Compose 数据库。应用账号要能创建表和 DBOS 所需的 schema。无论方式如何，业务数据与 DBOS 都用同一数据库。SQLite 只用于独立测试与旧数据读取。
 3. 更新镜像时先排空任务，再执行 `uv run --directory apps/server --locked orchmesh build-image`。Buildx 将镜像加载到当前引擎，`images/current/runtime.json` 记录引擎和镜像的 ID。切换 Docker 引擎或从异机备份恢复时需重新构建。开发版按需启动子进程，部署版设置 `ORCHMESH_SANDBOX_SOCKET`，连接失败时不会改用其他执行方式。
-4. 首次配置管理员、模型后启动 `make run`。管理员已有账号不会被引导设置覆盖。后台保存的模型目录优先于环境配置。先发纯文字，再上传文件要求生成一个可下载结果，下一条消息让助手在原文件上修改。只有需要工作区的步骤才应该分配沙盒。
+4. 首次安装填写管理员邮箱和密码，运行 `make config` 核对后用 `make run` 启动。可以先登录，再到「管理后台 → 模型配置」添加模型。可以在新对话首条消息中添加文件，要求生成一个可下载结果，下一条消息让助手在原文件上修改。只有需要工作区的步骤才应该分配沙盒。
+
+开发模式下使用终端显示的开发页面地址，API 端口可能仍有上次构建的静态页面。`make dev` 与 `make run` 在迁移前启动本地开发库。生产环境由 Compose 管理依赖。应用存活用 `/api/health`，接入流量前用 `/api/ready` 检查数据库连接，失败返回 503。这两项均不调用模型。
+
+## 配置说明
+
+**从哪里改**　首次安装使用[最小模板](../../.env.example)。本地开发的同名参数优先读取进程环境变量，其次读取根目录 `.env`，缺省时使用[代码默认值](../../apps/server/src/orchmesh/config.py)。改动后重启应用。密钥中有空格或 `#` 时请加引号。保留各机独立的数据库和凭据，勿提交私密文件。
+
+**怎样核对**　`make config` 预览当前终端下次启动会读取的设置。它会列出进程环境中的配置项名称，检查初始账号格式、模型来源、搜索、代理和沙盒镜像清单。它不会连接数据库、Docker 或模型服务，无法确认管理员是否已经创建或凭据能否使用。运行时打开「管理后台 → 模型配置 → 运行配置」核对当前服务，容器内的端口和代理可能与宿主机不同。容器部署有独立的[配置文件和 Compose 覆盖项](../../deploy/README.md)。
+
+### 登录与数据库
+
+下表和后续表格中的变量名均省略 `ORCHMESH_` 前缀。
+
+| 参数 | 何时填写 |
+| --- | --- |
+| `BOOTSTRAP_ADMIN_EMAIL`、`BOOTSTRAP_ADMIN_PASSWORD` | 首次创建管理员，密码至少 12 位。已有账号不会被重设密码或提升权限 |
+| `DB_PASSWORD`、`DB_PORT` | 本地 PostgreSQL 密码由 `make setup` 生成，默认连接 `127.0.0.1:5433`。已有数据库请沿用原密码。生产 Compose 使用内置库时自动设置 `DB_HOST=db`、`DB_PORT=5432` |
+| `DATABASE_URL` | 外部 PostgreSQL 完整连接串，例如 `postgresql+psycopg://user:password@db.example.org:5432/orchmesh`。特殊字符须 URL 编码。非空时本地安装和生产 Compose 均跳过内置库，不会迁移原数据 |
+| `HOST`、`PORT`、`WEB_PORT` | 默认监听 `127.0.0.1`，应用端口 8000，开发前端端口 5173 |
+| `DATA_DIR`、`WEB_DIR` | 默认使用仓库下的 `.data` 和 `apps/web/dist`。自定义时使用绝对路径。切换数据目录也会切换模型配置和工作区 |
+| `ACCESS_TOKEN_EXPIRE_MINUTES` | 默认 10080 分钟。已有令牌保留原到期时间 |
+| `LOG_LEVEL`、`LOG_RETENTION_DAYS` | 默认 `INFO`，每天本地午夜轮转，保留 30 天 |
+
+### 模型与搜索
+
+**改了模型但没生效**　先看「管理后台 → 模型配置」的来源提示。按下面的优先顺序使用一套模型列表，低优先级的列表不会自动补入或接替失败的调用。
+
+1. 后台首次保存后使用数据目录中的 `platform-models.json`，此后在管理后台修改。文件含密钥，不要粘贴到日志中。
+2. 未在后台保存时，非空的 `ORCHMESH_MODELS` JSON 数组优先。每项包含稳定的 `key`、显示用的 `name`、服务商的 `id`、`base_url` 和 `api_key`。用 `ORCHMESH_DEFAULT_MODEL` 指定默认项的 `key`，省略时取第一项。保留活动任务引用的标识。
+3. 单模型同时填写以下三项。也可以全部留空，登录后再添加。
+
+```dotenv
+ORCHMESH_MODEL_BASE_URL=https://api.example.com/v1
+ORCHMESH_MODEL_ID=your-model-id
+ORCHMESH_MODEL_API_KEY='your-model-key'
+```
+
+**选择接口**　后台预设只填写协议和基址建议，实际请求使用保存的地址、模型 ID 和密钥。更换地址、厂商或协议要重填密钥。用环境变量时，`ORCHMESH_MODEL_API` 默认 `openai-completions`。保留服务商要求的版本路径，省略 `/chat/completions`、`/responses` 或 `/messages`。官方地址按域名识别，自建网关用 `ORCHMESH_MODEL_PROVIDER` 指定适配方式，多模型配置使用 `provider`。未指定时为 `project`，未知地址走所选协议的通用适配，不根据模型名称更改目的地。
+
+| 厂商及配置值 | 后台预选的协议 | 说明 |
+| --- | --- | --- |
+| [百炼](https://help.aliyun.com/zh/model-studio/qwen-api-via-openai-chat-completions) `alibaba` | `openai-completions` | 北京工作区填写 `https://{WorkspaceId}.cn-beijing.maas.aliyuncs.com/compatible-mode/v1`，替换占位符。Qwen4 Max 支持关闭、低、高、极高 |
+| OpenAI `openai` | `openai-responses` | 也可选 Chat Completions，思考选项按模型能力展示 |
+| [Anthropic](https://platform.claude.com/docs/en/api/overview) `anthropic` | `anthropic-messages` | 官方基址 `https://api.anthropic.com`，兼容末尾已有 `/v1` 的配置 |
+| [DeepSeek](https://api-docs.deepseek.com/guides/thinking_mode/) `deepseek`、[Kimi](https://platform.kimi.ai/docs/guide/use-thinking-models) `moonshot`、[智谱](https://docs.z.ai/api-reference/llm/chat-completion) `zai`、[MiniMax](https://platform.minimax.cn/docs/api-reference/text-openai-api) `minimax` | `openai-completions` | 使用各自的思考参数和工具续答格式。预设以国内地址为主，国际账户请核对所属区域 |
+| [Gemini](https://ai.google.dev/gemini-api/docs/openai) `google` | `openai-completions` | 使用 OpenAI 兼容端点，续答保留工具调用的签名 |
+
+「检查配置」和保存只做本地校验，不查询厂商账号。「测试连接」会发送简短提示，可能计费。超时或没有返回正文时检查模型权限和输出预算。自定义强度参数可用 `ORCHMESH_MODEL_REASONING_EFFORTS='{"off":null,"high":"high"}'`。`'{}'` 隐藏强度选择，模型仍按自身默认策略运行。原先的 `ORCHMESH_MODEL_THINKING_FORMAT=deepseek` 仍可显式指定 DeepSeek 格式。
+
+**网页搜索独立配置**　默认关闭。在「模型配置 → 配置搜索」选择服务，填写搜索地址、模型 ID 和独立密钥，或在首次保存前使用以下环境变量。缺少任一项时不会给新任务提供 `web_search`，也不会继承聊天密钥。原来只配置密钥的安装需补齐地址和模型。指定网页仍可通过 `web_fetch` 读取。默认协议 `anthropic-messages` 需要服务商支持网页搜索工具。百炼请选择 `dashscope`，使用工作区的 `/api/v1` 原生接口。
+
+```dotenv
+ORCHMESH_SEARCH_API=dashscope
+ORCHMESH_SEARCH_BASE_URL=https://your-workspace.cn-beijing.maas.aliyuncs.com/api/v1
+ORCHMESH_SEARCH_MODEL=qwen4-max
+ORCHMESH_SEARCH_API_KEY='your-search-key'
+```
+
+后台保存搜索时单独写入数据目录的 `platform-search.json`。它和 `platform-models.json` 权限均为 `0600`，含私密配置，备份时一并保护。关闭搜索并保存会清空后台的搜索密钥，继续忽略环境中的搜索设置。旧任务不会改用新的搜索地址、协议或模型，变更前请留意未完成的任务。
 
 ### 容量与网络
 
 | 配置项（均以 `ORCHMESH_` 开头） | 默认 | 说明 |
 | --- | --- | --- |
+| `HTTP_PROXY`、`NO_PROXY` | 兼容旧项目配置 | 显式设置 `ORCHMESH_HTTP_PROXY` 时优先采用项目代理，模型和搜索使用 `ORCHMESH_NO_PROXY` 指定额外直连目标 |
+| `SANDBOX_SOCKET`、`SANDBOX_IMAGE_DIR` | 本地按需启动执行进程，镜像清单位于数据目录的 `images/current` | 部署时指定共享的私有套接字路径和含 `runtime.json` 的目录 |
 | `MAX_ACTIVE_RUNS` | 4 | 同时执行的模型轮次。等待提问和依赖不占用 |
 | `MAX_TASKS_PER_ROOT` | 32 | 一次协作包含主任务在内的工作总数。复用不重复计数 |
 | `TASK_REQUEST_LIMIT` | 50 | 每 Task 的模型请求预算，恢复提问继续累计 |
@@ -27,11 +90,13 @@
 | `MCP_TRUSTED_TOOLS` | `{}` | 免单次审批的完整 URL 和远端原始工具名。例如 `{"https://tools.example.org/mcp":["lookup_order"]}`。对所有用户生效，限管理员核实过的工具 |
 | `MCP_RECEIPT_TOOLS` | `{}` | [按操作号查证](#配置-mcp-回执查证)。单独配置受信的只读查询，默认关闭，不会授予执行权限 |
 
-网页读取和 MCP 从平台端发起，独立于沙盒。普通 `web_fetch` 用 Pydantic AI 的受限下载。若本地网络返回代理合成 IP，可选择配置 `ORCHMESH_PUBLIC_DNS_URL` 指向可信的 HTTPS DNS JSON 服务。此选项会把域名发送给该解析器，并允许网页读取使用已设置的 HTTP 代理。不能靠放行任意内网地址解决解析失败。`web_search` 需要单独的 `ORCHMESH_SEARCH_API_KEY`。MCP 修改 URL 后须重新填写认证，保存同一配置不影响正在运行的授权。
+**模型与搜索的代理**　一般无需在项目里设置。启动时读取进程标准变量 `HTTP_PROXY`、`HTTPS_PROXY`、`ALL_PROXY` 和 `NO_PROXY`。没有代理地址时，Mac 可读取系统 HTTP(S) 代理。仅支持 HTTP(S) 代理地址，回环地址始终直连，`NO_PROXY=*` 可关闭自动代理。Docker 部署时按需把标准变量传入应用容器，确认代理地址在容器内可达。修改后重启应用。
+
+网页读取和 MCP 保留独立的地址校验和网络策略。受信私有 MCP 直连。普通 `web_fetch` 用 Pydantic AI 的受限下载。若本地网络返回代理合成 IP，可选择配置 `ORCHMESH_PUBLIC_DNS_URL` 指向可信的 HTTPS DNS JSON 服务。此选项会把域名发送给该解析器，并允许网页读取使用显式设置的项目代理。不能靠放行任意内网地址解决解析失败。MCP 修改 URL 后须重新填写认证，保存同一配置不影响正在运行的授权。沙盒不继承模型、搜索密钥和代理设置。
 
 ## 紧急撤权与沙盒回收
 
-**从旧版升级时用原服务排空工作**，包括等待中的任务、未释放的沙盒和 DBOS 工作流。按[切换步骤](#从旧版切换)检查后再一起更新前后端。v2.23 更换了沙盒绑定证据和执行后端，不能接管 v2.22 的活动实例。
+**从旧版升级时用原服务排空工作**，包括等待中的任务、未释放的沙盒和 DBOS 工作流。按[切换步骤](#从旧版切换)检查后再一起更新前后端。v2.24 把工作区草稿与操作回执一起登记。v2.23 运行中的任务缺少这项记录，需要先排空。业务进程与沙盒执行进程一起升级，无需新增数据库表。
 
 下列操作提供「紧急撤权，同时停止相关任务」，默认不勾选。普通撤权在下一次需要授权时拒绝访问，已在运行的命令可能继续。紧急撤权会主动中断整组工作，连同在等回答、等名额和借用相关文件的活动任务。
 
@@ -45,6 +110,12 @@
 - 对应 API 可传 `emergency=true`。返回的 `stopping` 是本次新请求停止的组数。遇到 409 先刷新核对授权、版本和任务，再重试。锁冲突或入队失败时不会只完成一半。
 - 在「管理后台 → 运行诊断」检查任务编号。看到「正在停止」时，执行资格已经失效，仍可能需要等待本机工具或沙盒退出。各分支独立回收，父任务最后结算。不要手工清除绑定、直接改状态或强删磁盘来释放名额。
 - 对正常等待，保存普通文件后释放沙盒，回答后按需恢复。停止或紧急撤权不会把未提交修改带入下一个 Task。退出证据不足时保留名额。先核对原引擎、容器全 ID、启动时间、运行时和挂载。保持原镜像与策略，在同一引擎、版本和数据目录重启服务，让 DBOS 继续核验。别手工重启已退出的容器，tmpfs 文件不会回来。
+
+### v2.24 工作文件恢复
+
+- 任务收到写入成功回执后，即使原沙盒随后退出，也可在同一数据目录用最近一次确认的普通工作文件重建。只使用可核验的原容器退出记录。已启动但尚未确认的命令仍需核实，进程和 `/tmp` 不恢复。
+- 数据目录下的 `drafts/` 存放运行中任务的私有归档，和正式保存点一样需要持久磁盘。留出同时存放上一版、新写入版本、恢复时使用的初始版本和封存副本的空间。回收时清理该任务的草稿。不要在运行中手动清理。若封存时磁盘或配额耗尽，腾出空间后由现有回收流程重试。
+- 用 `./scripts/acceptance/sandbox.sh` 在隔离环境验证。脚本模型收到追加文件的回执后，只终止该测试容器。下一步必须从新实例读回同一行，原实例已移除，最终文件只有一次追加。实际部署仍需另测 Docker 和主机重启。
 
 ### 离线盘点工作区
 
@@ -66,9 +137,9 @@ uv run --directory apps/server --locked orchmesh audit-workspace orchmesh
 
 本轮在 Mac ARM64 与 OrbStack Linux ARM64 使用 gVisor systrap、临时 PostgreSQL、真实 DBOS 和脚本模型。复测顺序及范围见[重构记录](runtime-refactor-handoff.md)。以下为本次验证的行为。
 
-- `make test-sandbox` 覆盖默认断网、只读挂载、暂停再接管、进程强停、持久等待释放、回收事务回滚、名额复用、委派交付与紧急撤权。中断后操作结果不明时不自动重发。
-- `make test-restore` 验证离线还原后用新沙盒恢复封存文件，旧授权凭证被拒绝。`make test-sandbox-network` 交替只允许 PyPI 或 npm，验证接管后策略不变并回收网络。
-- `make test-platform-recovery` 覆盖数据库、业务与 DBOS 故障。立即领取和等待恢复共用结果授权规则。另见[订阅负载和浏览器复测](observation-benchmark.md)。
+- `./scripts/acceptance/sandbox.sh` 覆盖默认断网、只读挂载、暂停再接管、进程强停、持久等待释放、回收事务回滚、名额复用、委派交付与紧急撤权。中断后操作结果不明时不自动重发。
+- `restore.py` 验证离线还原后用新沙盒恢复封存文件，旧授权凭证被拒绝。`uv run --directory apps/server --locked python ../../scripts/acceptance/sandbox_network.py` 交替只允许 PyPI 或 npm，验证接管后策略不变并回收网络。
+- `./scripts/acceptance/recovery.sh` 覆盖数据库、业务与 DBOS 故障。立即领取和等待恢复共用结果授权规则。另见[订阅负载和浏览器复测](observation-benchmark.md)。
 
 ### v2.22 故障验收
 
@@ -145,49 +216,58 @@ GROUP BY name, status;
 
 ### 做一份能恢复的备份
 
-下例用于默认 Compose 配置，服务已经停止，操作位置是仓库根目录。使用受保护的仓库外目录。命令不修改原数据库。
+确认已排空任务、停止写入，保持 PostgreSQL 运行。在仓库根目录使用 [`deploy/backup`](../../deploy/backup)，选择和原服务一致的环境，目标目录应位于仓库和数据目录外且尚未创建。脚本不负责停服。
+
+| 实例 | 备份前确认 | 备份命令 |
+| --- | --- | --- |
+| 本地开发 | 停掉 `make run` 或 `make dev`。用 `make config` 核对数据库和终端覆盖项，沿用根目录 `.env` 与原数据目录 | `./deploy/backup development "$backup"` |
+| [单机部署](../../deploy/README.md#生产备份与恢复) | 使用原配置执行 `./deploy/compose stop app runner`。默认读取 `~/.config/orchmesh/production.env`，自定义时设置原 `ORCHMESH_ENV_FILE` 绝对路径 | `./deploy/backup production "$backup"` |
+
+例如备份使用内置库的**开发环境**，并在空目录检查配置和密钥。
 
 ```bash
 set -eu
 umask 077
-backup="$(mktemp -d "$HOME/orchmesh-backup.XXXXXXXX")"
-git rev-parse HEAD > "$backup/revision"
-docker compose exec -T db pg_dump -U orchmesh -Fc orchmesh > "$backup/platform.dump"
-docker compose exec -T db pg_restore --list < "$backup/platform.dump" > "$backup/contents"
-tar --exclude=.data/postgres -cpf "$backup/local.tar" .env .data
-tar -tf "$backup/local.tar" > "$backup/files"
-(cd "$backup" && sha256sum platform.dump local.tar > SHA256SUMS)
-printf '%s\n' "$backup"
+backup="$HOME/orchmesh-development-$(date +%Y%m%d-%H%M%S)"
+./deploy/backup development "$backup"
+(cd "$backup" && shasum -a 256 -c SHA256SUMS)
+restore="$(mktemp -d "$HOME/orchmesh-restore.XXXXXXXX")"
+tar -xpf "$backup/local.tar" -C "$restore"
+test -f "$restore/.env" && test ! -L "$restore/.env"
+test -s "$restore/.data/jwt-secret"
 ```
 
-- [`pg_dump`](https://www.postgresql.org/docs/16/app-pgdump.html) 导出整个数据库，包含业务表、DBOS、Harness 记录和 Alembic 版本。不要仅导出 `public`。数据库角色、实例配置和外部密钥管理另行备份。避免直接复制在线 PostgreSQL 数据目录。
-- 保留 `.env`、`.data/jwt-secret`、模型和提示词配置、用户目录、`inputs`、`artifacts`、`checkpoints`、镜像及原有历史文件。MCP 需要原密钥才能解密。自定义数据或镜像路径时单独备份原路径和权限。多处文件记录为绝对路径，恢复到相同挂载位置和服务账号。备份包含敏感信息，隔离保存，禁止提交 Git。
-- 部分宿主目录可能需要按运维权限单独归档。出现读取失败先处理备份，不要继续迁移。校验摘要并将备份实际还原到一套空数据库验证。只查看归档清单不足以证明能恢复。
+- **内置数据库**通过对应环境的 Compose `db` 执行 [`pg_dump`](https://www.postgresql.org/docs/16/app-pgdump.html)，生成全库 `platform.dump` 和 `pg_restore --list` 清单 `contents`，不复制开发库的在线 `.data/postgres`。整库含业务表、DBOS、Harness 和 Alembic 版本。
+- **外部数据库**在同一停写窗口先用供应商快照或管理员配置好的 `pg_dump` 备份完整数据库。确认主机、库名、TLS、所有 schema 和恢复权限。使用受保护的连接配置，避免把含密码的 URL 写进命令行或日志。再给表中命令添加 `--files-only`。带 `FILES_ONLY` 标记的目录没有数据库，务必关联快照记录，数据库角色和实例配置也需单独保存。
+- **文件与密钥**保存在 `local.tar`。其中 `.env` 是实际配置内容，即使原配置为软链也能独立还原。`.data` 归档实际数据目录，含 `jwt-secret`、模型和搜索配置、文件及工作区保存点。其他软链只保留链接，外部目标、自定义镜像路径和仅由进程注入的配置另行安全保存。不要用 `tar -h` 跟随整个数据目录的链接。
+- **校验与保管**。Git 工作区中的脚本会记录 `git rev-parse HEAD` 到 `revision`。有本地改动或使用源码导出时，另存实际运行的版本与变更。Linux 可用 `sha256sum -c SHA256SUMS`。备份或校验失败时停止迁移，使用新目录重试。将备份和解包目录作为敏感数据隔离保存，禁止提交 Git。校验摘要和归档清单后，仍需在空库实际还原。
 
 ### 切换与回退
 
-1. 记录**实际运行的 Git 修订**和配置，保留旧环境。历史调研基线为 [2c05332](https://github.com/ABClize/OrchMesh/tree/2c05332)。切换到已验证的 `research` 修订，核对数据目录和数据库名，执行 `make setup` 和 `make run`。先限制新用户流量。
+1. 记录**实际运行的 Git 修订**和配置，保留旧环境。历史调研基线为 [2c05332](https://github.com/ABClize/OrchMesh/tree/2c05332)。切换到已验证的 `research` 修订，核对数据目录和数据库名。开发环境执行 `make setup` 和 `make run`，生产环境按[部署手册](../../deploy/README.md#检查并启动)操作。先限制新用户流量。
 2. 检查迁移后的 `task_v1_archive`，抽查只读对话与原文件下载。V1 的 `completed / failed / stopped / waiting_message` 分别映射成 `succeeded / failed / cancelled / expired` 并保留旧状态。旧记录没有新会话的工具配对和虚机状态。创建分支可以查看原历史并接着用授权文件。无需再次导入旧 PostgreSQL 数据。`tools/legacy-import` 只服务于更早的 SQLite 与 DSH 日志。
 3. 检查管理员自定义提示词中遗留的 `bash`、`request_execution` 和旧 MCP 加载器名称。新任务使用 `run_command` 和 `search_tools`，首次使用自动准备环境。模型、MCP 与普通任务均通过后再恢复流量。
-4. 回退时先停写和停进程，保留异常现场。恢复到与备份相配的**空数据库**和独立干净的原路径，使用原修订、原密钥、原文件与原配置。例中 `orchmesh_restore` 为事先准备好的空测试库。不要在现有业务库执行清空命令。
+4. 回退时先停写和停进程，保留异常现场。恢复到与备份相配的**空数据库**和独立干净的原路径，使用原修订、原密钥、原文件与原配置。把解包的 `.env` 放回对应环境的配置路径（权限 `0600`），把 `.data` 的内容恢复到原数据路径，保留原属主及权限。以下示例只针对开发环境里事先准备好的空测试库 `orchmesh_restore`。不要在现有业务库执行清空命令。
 
 ```bash
-(cd "$backup" && sha256sum -c SHA256SUMS)
+(cd "$backup" && shasum -a 256 -c SHA256SUMS)
 docker compose exec -T db pg_restore -U orchmesh --single-transaction \
   --no-owner -d orchmesh_restore < "$backup/platform.dump"
 ```
+
+生产内置库在独立恢复环境中仅启动空库，使用恢复环境的 `./deploy/compose exec -T db` 调用 `pg_restore`，指定已核对的空库名称。外部库按供应商流程恢复到隔离实例。保留原备份，使用配置副本指向恢复实例，不要提前启动 app 或 runner。
 
 ### 离线还原后重置 MCP 授权
 
 备份还原到原绝对路径下的干净目录。无需还原临时授权副本。Mac 的 OrbStack 可能在原目录改名后继续引用旧目录，避免把旧目录改名后立即在原路径换入另一个目录。先在独立位置验证备份，保留原数据，使用干净的恢复环境或在停服后保留数据根和空的 `grants/` 目录原位恢复。用新建沙盒核对挂载和文件后才开放流量。
 
-**恢复旧备份会把已经撤销的授权也恢复出来。** 只恢复可信来源的备份。`pg_restore` 完成后先保持服务关闭。用恢复实例的专用配置将 `ORCHMESH_DATABASE_URL` 指向目标库，将 `ORCHMESH_DATA_DIR` 指向恢复的文件目录，确认其中包含原有 `jwt-secret`。以下命令适用于已有 `agent_mcp_access` 表的 V2 备份，使用包含此命令的修订。更早的备份先在隔离环境完成[离线升级](#从旧版切换)。
+**恢复旧备份会把已经撤销的授权也恢复出来。** 只恢复可信来源的备份。`pg_restore` 完成后先保持服务关闭。用恢复实例的专用配置将 `ORCHMESH_DATABASE_URL` 指向目标库，将 `ORCHMESH_DATA_DIR` 指向恢复的文件目录，确认其中包含原有 `jwt-secret`。以下开发环境命令适用于已有 `agent_mcp_access` 表的 V2 备份，使用包含此命令的修订。更早的备份先在隔离环境完成[离线升级](#从旧版切换)。
 
 ```bash
 uv run --directory apps/server --locked orchmesh finalize-restore orchmesh_restore
 ```
 
-参数用来核对已配置的数据库名，不会切换连接。命令复用运行目录锁，并检查未结算任务、未释放的沙盒和 DBOS 未结束的工作流。任一检查失败或连接无法解密时，不提交授权变更。先解决错误再重试。**普通重启和同库故障接管不运行此命令。** 启动服务不能自动识别旧备份，绕过这一步会带回备份时的权限。
+生产恢复环境请使用与恢复库匹配的应用镜像和配置，执行 `./deploy/compose run --rm --no-deps app orchmesh finalize-restore <恢复库名>`。参数用来核对已配置的数据库名，不会切换连接。命令复用运行目录锁，并检查未结算任务、未释放的沙盒和 DBOS 未结束的工作流。任一检查失败或连接无法解密时，不提交授权变更。先解决错误再重试。**普通重启和同库故障接管不运行此命令。** 启动服务不能自动识别旧备份，绕过这一步会带回备份时的权限。
 
 - [离线处理](../../apps/server/src/orchmesh/cli.py)在一个事务中关闭主助手的 MCP 连接，清空个人版本授权并更换授权编号。使用原密钥重新加密每个连接，保留配置和凭据，更新连接修订并清空检测结果。备份前的待确认预览、旧授权和作者的旧绑定均不能继续使用。已发布版本、草稿和历史仍保留。
 - 核对恢复出的账号与停用状态、下架记录、外部凭据、服务地址和免审配置，再开放访问。此步骤不会使已有登录令牌失效，也不会撤销外部服务的令牌。需按备份后的变更另行核实。个人在 MCP 页面复核后自行启用主助手连接。绑定 MCP 的智能体需作者重新检测、试运行并发布，使用者再授权新版。
@@ -197,7 +277,7 @@ uv run --directory apps/server --locked orchmesh finalize-restore orchmesh_resto
 
 **区分 DBOS 库升级与工作流协议升级。** DBOS 3.3.0 → 3.9.0 的实验沿用相同工作流代码和应用版本，验证已保存步骤和等待可接管。V1 → V2 更换了 Agent 和业务工作流，必须离线排空。
 
-本次执行版本为 [`orchmesh-v2.23`](../../apps/server/src/orchmesh/platform/dispatch.py)，继续使用 `orchmesh-tasks-v2` 队列。先用旧服务把上面三项 V2 检查排空，再停旧服务、备份、同步切换前后端。启动入口会执行 `alembic upgrade head`。不要改写存量工作流的版本号来强制重放。
+本次执行版本为 [`orchmesh-v2.24`](../../apps/server/src/orchmesh/platform/dispatch.py)，继续使用 `orchmesh-tasks-v2` 队列。先用旧服务把上面三项 V2 检查排空，再停旧服务、备份、同步切换前后端。启动入口会执行 `alembic upgrade head`。不要改写存量工作流的版本号来强制重放。
 
 - [v2.14 委派迁移](../../apps/server/migrations/platform_versions/t20261222_task_discovery.py)移除子任务工作键索引，保留根请求唯一性。原有发布版本默认关闭共享，需要作者显式开启并发布。
 - [v2.15 人工介入迁移](../../apps/server/migrations/platform_versions/u20261222_human_actions.py)增加单次审批，将旧的已知悉标记迁到独立时间字段，保留真实回执。回退需恢复切换前备份。旧客户端的问答格式已移除，打开中的页面需刷新。
@@ -228,7 +308,7 @@ uv run --directory apps/server --locked orchmesh finalize-restore orchmesh_resto
 
 ### 2026-12-22 本地复验记录
 
-- [真实模型自主协作对照](live-reuse-20261222.md)单独使用 `deepseek-flash` 完成两轮共 18 场测量。检验助手在决策前是否看到已有工作、实际复用与查询次数、独立复核和私有答复。执行 `make benchmark-reuse` 会产生真实模型用量。
+- [真实模型自主协作对照](live-reuse-20261222.md)单独使用 `deepseek-flash` 完成两轮共 18 场测量。检验助手在决策前是否看到已有工作、实际复用与查询次数、独立复核和私有答复。复跑[协作对照脚本](../../scripts/acceptance/README.md#真实模型)会产生真实模型用量。
 - `make check`、前端生产构建、后端 634 项测试和前端 502 项测试通过。补强模型可见文件标记断言后，48 项专项测试通过。三个改动的服务验收脚本另行通过 Pyright。
 - 使用临时 PostgreSQL，分组跑完 `make test-platform-recovery` 中的两项升级检查和 18 份服务验收脚本。协作验收六个场景均通过。使用本机镜像和 KVM 跑完 `make test-sandbox` 的 18 个场景及 `make test-restore` 的双账号还原，旧授权无法继续派发。
 - 使用构建后的前端、两个临时账号和脚本模型做浏览器验收。首轮只勾选报价单，保留默认私有回答，子任务收到一个文件且关闭共享。第二轮不选文件，明确允许共享回答，子任务收到零个文件且保留共享。两轮原委派方都成功领取。未调用付费模型，未对现有业务数据执行还原。
@@ -244,7 +324,7 @@ uv run --directory apps/server --locked orchmesh finalize-restore orchmesh_resto
 ### 个人授权实测（2026-12-22）
 
 - **代码与服务**　`make check` 和前端生产构建通过。后端全量 621 项通过，另增加两项异常回放用例，包含新用例的定向复测 74 项通过。前端 497 项通过。数据库升级、协作、上下文、MCP 恢复和回执查证脚本通过，本机 BoxLite 验收通过 17 个场景。
-- [真实模型验收](../../scripts/acceptance/live_access.py)用 `make test-live-access` 单独运行。需要 Chat Completions 模型配置，会产生模型用量。使用临时数据库、两个测试账号和本机 MCP 服务。最后一轮 `deepseek-flash` 共 11 次请求，输入 27,285 tokens，其中 24,192 命中缓存，输出 667。作者试跑和使用者委派各查一次订单，服务按请求凭据确认实际账号。父请求中可见的偏好、私人文件名和主助手专用工具均未进入子请求，父任务收到了使用者的凭证。未授权和撤权后都返回 403，模型和工具调用均为零，重放旧确认返回 409。
+- [真实模型验收](../../scripts/acceptance/live_access.py)用 `uv run --directory apps/server --locked python ../../scripts/acceptance/live_access.py --live` 单独运行。需要 Chat Completions 模型配置，会产生模型用量。使用临时数据库、两个测试账号和本机 MCP 服务。最后一轮 `deepseek-flash` 共 11 次请求，输入 27,285 tokens，其中 24,192 命中缓存，输出 667。作者试跑和使用者委派各查一次订单，服务按请求凭据确认实际账号。父请求中可见的偏好、私人文件名和主助手专用工具均未进入子请求，父任务收到了使用者的凭证。未授权和撤权后都返回 403，模型和工具调用均为零，重放旧确认返回 409。
 - **浏览器验收**使用构建后的前端、脚本模型和本机 MCP。首次被拒保留草稿，在原对话授权后错误提示消失，草稿等用户手动提交。审批期间撤权后再批准，任务提示授权失效。重新授权、提交新任务并单次批准后取得回执。两次任务合计只派发一次。
 - [人工介入验收](../../scripts/acceptance/human_interaction.py)覆盖已收到回执、仍在等答复时停用连接。恢复时没有向模型发送回执，也没有重复派发或交付结果。[运行时测试](../../apps/server/tests/test_runtime_policies.py)验证 DBOS 重放时保留错误类型和公开提示。
 
@@ -258,7 +338,7 @@ uv run --directory apps/server --locked orchmesh finalize-restore orchmesh_resto
 
 [架构和职责](../architecture/agent-platform-v2.md#在默认对话里创建智能体) · [原始调研](../research/agent-authoring-20261221.md) · [服务脚本](../../scripts/acceptance/agent_authoring.py) · [真实模型验收与发布范围误判](live-authoring-20261222.md)
 
-在根目录运行 `uv run --directory apps/server --locked python ../../scripts/acceptance/agent_authoring.py`，也可随 `make test-platform-recovery` 运行。使用临时 PostgreSQL、真实 HTTP 服务和 DBOS。本地脚本模型按预设顺序请求工具，可以验证权限、数据、重放和界面，无法衡量真实模型理解任意表述的准确率。
+在根目录运行 `uv run --directory apps/server --locked python ../../scripts/acceptance/agent_authoring.py`，也可随 `./scripts/acceptance/recovery.sh` 运行。使用临时 PostgreSQL、真实 HTTP 服务和 DBOS。本地脚本模型按预设顺序请求工具，可以验证权限、数据、重放和界面，无法衡量真实模型理解任意表述的准确率。
 
 | 验收项 | 检查方法 |
 | --- | --- |
@@ -277,7 +357,7 @@ uv run --directory apps/server --locked orchmesh finalize-restore orchmesh_resto
 
 [架构和职责](../architecture/agent-platform-v2.md#智能体怎样从草稿变成线上版本) · [原始调研](../research/agent-publication-20261221.md)
 
-从仓库根目录运行 `make test-platform-recovery`。若只复查发布流程，用 `uv run --directory apps/server --locked python ../../scripts/acceptance/agent_publication.py`。脚本启动临时 PostgreSQL、实际 API、DBOS 和本地模型替身，包含停止和重新启动临时数据库的故障演练。
+从仓库根目录运行 `./scripts/acceptance/recovery.sh`。若只复查发布流程，用 `uv run --directory apps/server --locked python ../../scripts/acceptance/agent_publication.py`。脚本启动临时 PostgreSQL、实际 API、DBOS 和本地模型替身，包含停止和重新启动临时数据库的故障演练。
 
 | 场景 | 验收依据 |
 | --- | --- |
@@ -373,13 +453,13 @@ def request_hash(args: dict) -> str:
 
 | 入口 | 核对内容 |
 | --- | --- |
-| [共享授权与重放](../../apps/server/tests/test_shared_tasks.py) | 相同私有任务独立创建，跨根、自己和祖先不可加入。原调用重放保持原候选，排除候选不绕过完全相同的请求。换版本、下架和未知操作分别检查 |
+| [共享授权与重放](../../apps/server/tests/test_shared_tasks.py) | 相同私有任务独立创建，跨根、自己和祖先不可加入。同标题不同原文可直接委派，重放保持原任务编号。换版本、下架和未知操作分别检查 |
 | [等待组合](../../apps/server/tests/test_wait_graph.py) | 任一完成有出口时允许等待，全部完成产生闭环时拒绝。混合等待、父子收尾和取消确认分别检查 |
-| [协作服务](../../scripts/acceptance/collaboration.py) | 单名额下发现、候选复查、加入、自动等待，两次中断前后保持相同领取结果。双名额下并发同一共享请求，只执行一次。分别停止创建方和复用方 |
+| [协作服务](../../scripts/acceptance/collaboration.py) | 单名额下发现、加入、自动等待，两次中断前后保持相同领取结果。双名额下并发同一共享请求，只执行一次。分别停止创建方和复用方 |
 | [交付恢复](../../scripts/acceptance/delivery_recovery.py) | 同批状态等待、按路径领取和过大字段读取，重启后按原调用号分别返回。无效交付不授予文件，也不重发外部操作 |
 | [分支停止界面](../../apps/web/src/features/observation/ConversationDetails.test.tsx) | 预览创建树、仍会执行的工作和可能缺少交付的调用方。提交任务号，失败可重试 |
 
-`make check`、`make test` 和 `make test-platform-recovery` 覆盖上述入口。`make test-sandbox` 和 `make test-restore` 另验 KVM 文件交付与还原。付费真实模型和浏览器操作单列验收。下文的旧版本数据保留原测试条件。
+[检查与验收脚本](../../scripts/acceptance/README.md)覆盖上述入口。其中 `./scripts/acceptance/sandbox.sh` 另验 gVisor 文件交付与还原。付费真实模型和浏览器操作单列验收。下文的旧版本数据保留原测试条件。
 
 ### 2026-12-22 本地复验
 

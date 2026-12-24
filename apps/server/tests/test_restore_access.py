@@ -10,7 +10,8 @@ from scenarios import configure
 from test_agent_mcp import authorize_mcp, connection, probe, publish_trial
 from test_platform import DEFINITION
 
-from orchmesh.platform.mcp import decrypt, reset_restored_connections
+from orchmesh.platform.mcp import reset_restored_connections
+from orchmesh.platform.mcp_config import decrypt
 from orchmesh.platform.mcp_grants import connection_grant
 from orchmesh.storage import AgentMcpAccess, McpServer
 

@@ -3,11 +3,8 @@ import { requestNavigation } from "@/lib/unsavedChanges";
 import { BrandMark } from "@/components/brand-mark";
 import { initializeTheme } from "@/features/workspace/ThemeToggle";
 import { SkillLibrary } from "@/features/skills/SkillLibrary";
-import { AdminPanel } from "@/features/admin/AdminPanel";
-import {
-  PersonalSettings,
-  type SettingsSection,
-} from "@/features/settings/PersonalSettings";
+import { AdminPanel, adminSection } from "@/features/admin/AdminPanel";
+import { PersonalSettings } from "@/features/settings/PersonalSettings";
 import { ContextLibrary } from "@/features/platform/ContextLibrary";
 import { Library } from "@/features/platform/Library";
 import {
@@ -18,12 +15,16 @@ import { McpAccess } from "@/features/platform/McpAccess";
 import { AgentUpgrade } from "@/features/platform/AgentUpgrade";
 import { Navigation } from "@/features/conversations/Navigation";
 import { useConversationSelection } from "@/features/conversations/useConversationSelection";
+import {
+  useWorkspacePage,
+  type Destination,
+} from "@/features/workspace/useWorkspacePage";
 import { SidebarLayout } from "@/features/workspace/SidebarLayout";
 import { Workbench } from "@/features/workspace/Workbench";
 import { AccountMenu } from "@/features/workspace/AccountMenu";
 import { useFiles } from "@/features/workspace/files";
 import { useDetails } from "@/features/observation/detailsStore";
-import { lazy, Suspense, useState, useEffect } from "react";
+import { lazy, Suspense, useState, useEffect, useCallback } from "react";
 import {
   QueryClient,
   QueryClientProvider,
@@ -67,38 +68,23 @@ import { chatBusy, useChat } from "@/features/chat/store";
 
 initializeTheme();
 
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false, refetchOnWindowFocus: false } },
-});
-
 function Workspace() {
   const query = useQueryClient();
-  const [settingsSection, setSettingsSection] =
-    useState<SettingsSection>("general");
-  const [page, setPage] = useState<
-    "chat" | "agents" | "context" | "settings" | "admin" | "skills" | "mcp"
-  >("chat");
-  const [pageTrail, setPageTrail] = useState<(typeof page)[]>([]);
-  function activatePage(value: typeof page) {
-    if (value !== page)
-      setPageTrail((trail) => (value === "chat" ? [] : [...trail, page]));
-    setPage(value);
+  const { me, signIn } = useAuth();
+  const [showConversations, setShowConversations] = useState(false);
+  const closePanels = useCallback(() => {
     setShowConversations(false);
     useDetails.getState().close();
-  }
-  function navigate(value: typeof page, changeSelection?: () => void) {
+  }, []);
+  const { page, destination, activatePage, backPage } = useWorkspacePage(
+    me.data?.is_superuser,
+    closePanels,
+  );
+  function navigate(value: Destination, changeSelection?: () => void) {
     requestNavigation(() => {
       if (value === "agents") setAgentDraftId(null);
       activatePage(value);
       changeSelection?.();
-    });
-  }
-  function backPage() {
-    requestNavigation(() => {
-      setPage(pageTrail.at(-1) ?? "chat");
-      setPageTrail((trail) => trail.slice(0, -1));
-      setShowConversations(false);
-      useDetails.getState().close();
     });
   }
   const [skillDraftId, setSkillDraftId] = useState<string | null>(null);
@@ -110,12 +96,10 @@ function Workspace() {
   const [creatorInvocation, setCreatorInvocation] = useState(0);
   const [projectId, setProjectId] = useState<string | null>(null);
   const [error, setError] = useState("");
-  const [showConversations, setShowConversations] = useState(false);
   const detailsOpen = useDetails((s) => s.open);
   const [starting, setStarting] = useState(false);
   const running = useChat(chatBusy);
   const historyReadOnly = useChat((s) => !!s.read_only);
-  const { me, signIn } = useAuth();
   const conversations = useQuery({
     queryKey: ["conversations", me.data?.id],
     enabled: !!me.data,
@@ -139,19 +123,13 @@ function Workspace() {
       const value = (event as CustomEvent<string>).detail;
       requestNavigation(() => {
         setSkillDraftId(value);
-        setPageTrail(["chat"]);
-        setPage("skills");
-        setShowConversations(false);
-        useDetails.getState().close();
+        activatePage("skills");
       });
     }
     function agentDraft(event: Event) {
       requestNavigation(() => {
         setAgentDraftId((event as CustomEvent<string>).detail);
-        setPageTrail(["chat"]);
-        setPage("agents");
-        setShowConversations(false);
-        useDetails.getState().close();
+        activatePage("agents");
       });
     }
     function creator(event: Event) {
@@ -166,10 +144,7 @@ function Workspace() {
         setError("");
         setId(null);
         setProjectId(null);
-        setPageTrail([]);
-        setPage("chat");
-        setShowConversations(false);
-        useDetails.getState().close();
+        activatePage("chat");
       });
     }
     window.addEventListener("orchmesh:skill-creator", creator);
@@ -182,7 +157,7 @@ function Workspace() {
       window.removeEventListener("orchmesh:agent-draft", agentDraft);
       window.removeEventListener("orchmesh:skill-draft", draft);
     };
-  }, [setId]);
+  }, [setId, activatePage]);
   const currentConversation = conversations.data?.find((c) => c.id === id);
   const editableAgent =
     page === "chat" &&
@@ -404,6 +379,8 @@ function Workspace() {
               </Button>
             </nav>
             <Navigation
+              ownerId={me.data.id}
+              key={me.data.id}
               conversations={conversations.data ?? []}
               loading={conversations.isPending}
               failed={conversations.isError}
@@ -426,9 +403,7 @@ function Workspace() {
             <AccountMenu
               email={me.data.email}
               isAdmin={me.data.is_superuser}
-              onSettings={() =>
-                navigate("settings", () => setSettingsSection("general"))
-              }
+              onSettings={() => navigate("settings")}
               onAdmin={() => navigate("admin")}
               onLogout={() => requestNavigation(clearSession)}
             />
@@ -457,9 +432,7 @@ function Workspace() {
               ) : currentConversation?.archived ? (
                 <BackButton
                   size="sm"
-                  onClick={() =>
-                    navigate("settings", () => setSettingsSection("archived"))
-                  }
+                  onClick={() => navigate("settings/archived")}
                 >
                   返回归档列表
                 </BackButton>
@@ -543,8 +516,16 @@ function Workspace() {
             {page === "context" && <ContextLibrary />}
             {page === "settings" && (
               <PersonalSettings
-                section={settingsSection}
-                onSectionChange={setSettingsSection}
+                ownerId={me.data.id}
+                key={me.data.id}
+                section={
+                  destination === "settings/archived" ? "archived" : "general"
+                }
+                onSectionChange={(section) =>
+                  navigate(
+                    section === "archived" ? "settings/archived" : "settings",
+                  )
+                }
                 conversations={conversations.data ?? []}
                 loading={conversations.isPending}
                 failed={conversations.isError}
@@ -565,7 +546,14 @@ function Workspace() {
                 }}
               />
             )}
-            {page === "admin" && me.data?.is_superuser && <AdminPanel />}
+            {page === "admin" && me.data?.is_superuser && (
+              <AdminPanel
+                section={adminSection(destination)}
+                onSectionChange={(next) =>
+                  activatePage(next === "overview" ? "admin" : `admin/${next}`)
+                }
+              />
+            )}
             {page === "chat" && (
               <div className="chat-page min-h-0 flex-1 flex-col">
                 {restoring && !conversations.error ? (
@@ -645,6 +633,15 @@ function Workspace() {
   );
 }
 export default function App() {
+  // Mounted queries and mutations must share a cache across Fast Refresh.
+  const [queryClient] = useState(
+    () =>
+      new QueryClient({
+        defaultOptions: {
+          queries: { retry: false, refetchOnWindowFocus: false },
+        },
+      }),
+  );
   return (
     <QueryClientProvider client={queryClient}>
       <TooltipProvider>

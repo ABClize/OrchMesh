@@ -17,8 +17,7 @@ from test_skill_installations import public_skill
 from test_task_coordination import answer_for, published, question, series, start
 from toolkit import all_tools, invoke
 
-from orchmesh.platform.admission import delegable_files
-from orchmesh.platform.artifacts import collected_outputs, publish_item, store
+from orchmesh.platform.artifacts import publish_item, store
 from orchmesh.platform.context_model import ContextModel
 from orchmesh.platform.coordination import (
     NoLongerActive,
@@ -33,8 +32,27 @@ from orchmesh.platform.dependencies import RunDeps
 from orchmesh.platform.lifecycle import Wait, advance, confirm_stop, finish, stop_tree
 from orchmesh.platform.operations import begin_effect
 from orchmesh.platform.pauses import Action, pause
+from orchmesh.platform.sharing import collected_outputs, delegable_files
 from orchmesh.platform.tool_errors import PlatformToolError
 from orchmesh.storage import AgentDefinition, AgentVersion, Delegation, Task
+
+
+async def test_list_distinguishes_observation_joining_and_collection(app):
+    async with aclosing(await authenticated(app)) as client:
+        service, root, shared, peer = await series(app, client, share_as="报价")
+
+        async def actions(caller):
+            page = await invoke(service, caller, "list_agent_tasks", {})
+            return {row["task_id"]: row["next_tool"] for row in page["tasks"]}
+
+        assert (await actions(root))[shared.task_id] == "get_task_result"
+        assert await actions(peer) == {
+            root.task_id: None,
+            shared.task_id: "reuse_agent_task",
+            peer.task_id: None,
+        }
+        await invoke(service, peer, "reuse_agent_task", {"task_id": shared.task_id})
+        assert (await actions(peer))[shared.task_id] == "get_task_result"
 
 
 async def test_independent_work_is_private_even_for_identical_prompts(app):
@@ -74,41 +92,37 @@ async def test_independent_work_is_private_even_for_identical_prompts(app):
                 assert missing.value.status_code == 404
 
 
-async def test_review_and_replay_do_not_change_with_new_candidates_or_versions(app):
+@pytest.mark.parametrize("brief", ["查广州仓库存", "查询上海仓的库存"])
+async def test_distinct_shared_work_starts_immediately_and_replays_across_versions(
+    app, brief
+):
     async with aclosing(await authenticated(app)) as client:
-        service, root, first, peer = await series(app, client, share_as="华东价格")
-        target = await task_result(service, root, first.task_id)
-        agent = target["agent_id"]
-        options = dict(delivery="report", share_as="市场价格")
-        args = (service, peer, "look", agent, "查华南")
-        review = await delegate(*args, **options)
-        assert review["candidates"] == [
-            {"task_id": first.task_id, "share_as": "华东价格", "status": "running"}
-        ]
-        assert "task_id" not in review and "查价格" not in str(review)
-        async with service.db.sessions() as session:
-            assert not await session.scalar(
-                select(Delegation).where(Delegation.caller_id == peer.task_id)
-            )
-        exclude = {"reviewed_task_ids": [first.task_id]}
-        new = await delegate(
-            service, peer, "new", agent, "查华南", **options, **exclude
-        )
+        service, root, peer = await series(app, client, 1)
+        agent = await published(service, root.owner, shareable=True)
+        options = dict(agent_id=agent, delivery="report", share_as="库存")
+        target = await delegate(service, root, "first", task="查上海仓库存", **options)
+        args = (service, peer, "start_agent_task", {**options, "task": brief}, "look")
+        new = await invoke(*args)
         assert not new["reused"] and new["parent_id"] == peer.task_id
-        assert await delegate(*args, **options) == review
-        with pytest.raises(HTTPException):
-            await delegate(*args, **options, **exclude)
+        assert new["task_id"] != target["task_id"]
+        assert await invoke(*args) == new
+        with pytest.raises(PlatformToolError, match="ASSIGNMENT_CONFLICT"):
+            await invoke(
+                service,
+                peer,
+                "start_agent_task",
+                {**options, "task": "查北京仓库存"},
+                "look",
+            )
         exact = await delegate(
             service,
             peer,
             "pin",
-            agent,
-            "查价格 0",
+            task="查上海仓库存",
             version_id=target["version_id"],
             **options,
-            **exclude,
         )
-        assert exact["reused"] and exact["task_id"] == first.task_id
+        assert exact["reused"] and exact["task_id"] == target["task_id"]
         async with service.db.sessions.begin() as session:
             old = await session.get(AgentVersion, target["version_id"])
             session.add(
@@ -116,12 +130,12 @@ async def test_review_and_replay_do_not_change_with_new_candidates_or_versions(a
             )
             (await session.get(AgentDefinition, agent)).published_version = "next"
         # Retrieving a receipt cannot give an old assignment access to a new version.
-        assert await delegate(*args, **options) == review
+        assert await invoke(*args) == new
         with pytest.raises(PlatformToolError, match="TASK_UNAVAILABLE"):
-            await task_result(service, peer, first.task_id)
-        fresh = await delegate(service, peer, "fresh", agent, "查价格 0", **options)
+            await task_result(service, peer, target["task_id"])
+        fresh = await delegate(service, peer, "fresh", task="查上海仓库存", **options)
         assert not fresh["reused"] and fresh["version_id"] == "next"
-        assert fresh["task_id"] != first.task_id
+        assert fresh["task_id"] != target["task_id"]
 
 
 async def test_reuse_excludes_other_trees_self_and_ancestors(app):
@@ -196,6 +210,8 @@ async def test_collection_refusal_is_indistinguishable_before_and_after_wait(app
         expected = await denied(peer, "unknown")
         assert expected["error"] == "TASK_UNAVAILABLE"
         assert "list_agent_tasks" in expected["message"]
+        assert "can_reuse" in expected["message"]
+        assert "reuse_agent_task" in expected["message"]
         assert await denied(peer, tid) == expected
         await reuse(service, peer, "join", tid)
         pid = await collect_later(service, peer, target)
@@ -303,6 +319,9 @@ async def test_answer_controls_borrowers_and_future_joins(app, share_answer):
                 await reuse(service, later, "later", tid)
             with pytest.raises(PlatformToolError, match="TASK_UNAVAILABLE"):
                 await task_result(service, read.token, tid)
+            page = await invoke(service, read.token, "list_agent_tasks", {})
+            closed = next(t for t in page["tasks"] if t["task_id"] == tid)
+            assert closed["assigned"] and closed["next_tool"] is None
 
 
 async def test_private_answer_closes_shared_ancestors_but_keeps_original_chain(app):
@@ -728,6 +747,8 @@ async def test_cancelling_creator_keeps_borrower_and_flags_unknown_effects(app):
             resume = await advance(session, service, peer.task_id, pid)
             result = resume.results["read"]
             assert result["status"] == "cancelled" and result["unconfirmed_operations"]
+            assert "不能自动重做" in result["warning"]
+            assert "另取新证据" not in str(result) and "另行委派" not in str(result)
             assert result["result"] is None and result["artifacts"] == []
             assert "secret" not in str(result) and "opaque" not in str(result)
         assert (
@@ -753,6 +774,15 @@ async def test_failed_share_needs_an_explicit_retry_from_its_creator(app):
             await finish(
                 session, service, child, "failed", {"error": "private failure"}
             )
+        page = await invoke(
+            service, root, "get_task_result", {"task_id": child.task_id}
+        )
+        assert page["error"] == "private failure"
+        assert "独立复核" in page["unavailable"] and "新证据" in page["unavailable"]
+        assert "旧结果仅供对照" in page["unavailable"]
+        listing = await invoke(service, peer, "list_agent_tasks", {})
+        failed = next(r for r in listing["tasks"] if r["task_id"] == child.task_id)
+        assert not failed["can_reuse"] and failed["next_tool"] == "get_task_result"
         result = await task_result(service, peer, child.task_id)
         assert result["status"] == "failed" and "private failure" not in str(result)
         options = dict(delivery="report", share_as="新标题")
@@ -764,7 +794,6 @@ async def test_failed_share_needs_an_explicit_retry_from_its_creator(app):
                     "implicit",
                     agent,
                     "查价格 0",
-                    reviewed_task_ids=[child.task_id],
                     **options,
                 )
             assert conflict.value.status_code == 409

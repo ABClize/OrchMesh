@@ -1,0 +1,25 @@
+{
+  "checked_at": "2026-12-23",
+  "sources": [
+    {
+      "title": "A2A Protocol — Specification, §§3–4",
+      "url": "https://a2a-protocol.org/latest/specification/",
+      "notes": "客户端可借助 Agent Card 了解远程智能体的接口与能力。发送消息可得到直接消息或可跟踪的 Task。任务包含状态，可带历史消息和产物 Artifact。协议定义查询与取消操作，流式订阅和推送须核对服务端能力。不能假定取消必定成功。"
+    },
+    {
+      "title": "A2A 官方 SDK 目录",
+      "url": "https://a2a-protocol.org/latest/sdk/",
+      "notes": "官方按语言列出 SDK 与仓库，例如 Python 的 a2a-python。目录可用于找到各语言实现，无法仅凭目录判断某个版本对所有可选能力的支持程度。"
+    },
+    {
+      "title": "Model Context Protocol — Specification",
+      "url": "https://modelcontextprotocol.io/specification/2026-07-28",
+      "notes": "MCP 为应用连接外部数据和工具提供统一协议。服务端可提供资源、提示模板和工具，客户端按协商能力使用。工具调用可能执行代码，需要权限控制和用户同意。扩展要双方明确支持。"
+    },
+    {
+      "title": "MCP 官方 SDK 目录及支持分级",
+      "url": "https://modelcontextprotocol.io/docs/2026-07-28/sdk",
+      "notes": "官方 SDK 可构建 MCP 客户端与服务端。分级考虑功能完整度、协议支持和维护承诺，各语言 SDK 采纳规范修订的时间不同，选型需核查具体版本。"
+    }
+  ]
+}

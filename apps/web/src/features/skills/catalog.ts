@@ -19,6 +19,20 @@ export type Detail = Skill & {
     invocation: { modelInvocable: boolean; userInvocable: boolean };
   };
 };
+
+// Catalog names are unique, but a private draft can reuse a built-in name.
+// Older installations also keep their original generated IDs.
+export function skillDescription(
+  skill: Pick<Skill, "name" | "description" | "builtin"> & {
+    kind?: "draft" | "published";
+  },
+) {
+  return skill.name === "skill-creator" &&
+    (skill.builtin || skill.kind === "published")
+    ? "用对话创建或改进技能，试跑示例，检查效果。"
+    : skill.description;
+}
+
 export function useSkills() {
   return useQuery({
     queryKey: ["skills"],

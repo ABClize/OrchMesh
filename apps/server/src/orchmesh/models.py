@@ -3,6 +3,7 @@
 from urllib.parse import urlsplit
 
 from .config import ModelProfile, Settings
+from .providers import vendor
 
 
 def validate_model(settings: Settings) -> None:
@@ -15,48 +16,61 @@ def validate_model(settings: Settings) -> None:
         raise ValueError("Model keys must be unique")
     settings.resolve_model()
     for profile in profiles:
-        url = urlsplit(profile.base_url)
-        if url.scheme not in ("http", "https") or not url.hostname or url.username:
-            raise ValueError("Model BASE_URL must be an HTTP(S) endpoint")
-        if not profile.api_key.get_secret_value():
-            raise ValueError("Model API_KEY is required")
-        if set(profile.reasoning_efforts or {}) - {
-            "off",
-            "minimal",
-            "low",
-            "medium",
-            "high",
-            "xhigh",
-            "max",
-        }:
-            raise ValueError("Unsupported reasoning effort")
+        validate_profile(profile)
 
 
-def is_deepseek(profile: ModelProfile) -> bool:
-    return bool(
-        profile.thinking_format == "deepseek"
-        or urlsplit(profile.base_url).hostname == "api.deepseek.com"
-    )
+def check_endpoint(address: str) -> None:
+    try:
+        url = urlsplit(address)
+        if (
+            url.scheme in {"http", "https"}
+            and url.hostname
+            and url.username is None
+            and url.port != 0
+            and not any(c.isspace() or c in "\\?#{}" for c in address)
+            and not url.path.rstrip("/").endswith(
+                ("/chat/completions", "/responses", "/messages")
+            )
+        ):
+            return
+    except ValueError:
+        pass
+    raise ValueError("请填写 HTTP(S) 基础地址，去掉认证信息、查询参数和请求端点。")
+
+
+def validate_profile(profile: ModelProfile) -> None:
+    check_endpoint(profile.base_url)
+    url = urlsplit(profile.base_url)
+    if url.hostname == "api.anthropic.com" and profile.api != "anthropic-messages":
+        raise ValueError("Anthropic 官方地址请选择 Anthropic Messages。")
+    if url.hostname == "api.openai.com" and profile.api == "anthropic-messages":
+        raise ValueError("OpenAI 官方地址请选择 Chat Completions 或 Responses。")
+    if (
+        vendor(profile) == "alibaba"
+        and profile.api == "openai-completions"
+        and url.path.rstrip("/") == "/api/v1"
+    ):
+        raise ValueError("百炼聊天请使用 /compatible-mode/v1，/api/v1 用于原生接口。")
+    if not profile.api_key.get_secret_value().strip():
+        raise ValueError("请输入 API 密钥。")
+    if not profile.name.strip() or not profile.id.strip():
+        raise ValueError("请输入模型名称和 ID。")
+    levels = {"off", "minimal", "low", "medium", "high", "xhigh", "max"}
+    mapping = profile.reasoning_efforts or {}
+    if set(profile.effort_ids) - levels or set(mapping.values()) - levels - {
+        None,
+        "none",
+    }:
+        raise ValueError("思考强度无效，请检查选项和对应的请求值。")
 
 
 def http_client(settings: Settings):
     import httpx2
 
-    proxy = settings.http_proxy.get_secret_value() or None
-    direct: dict[str, None] = {}
-    for value in settings.no_proxy.split(",") if proxy else ():
-        host = value.strip()
-        if host == "*":
-            proxy = None
-            break
-        if not host:
-            continue
-        if host.count(":") > 1 and not host.startswith("["):
-            host = "[" + host + "]"
-        direct[host if "://" in host else "all://" + host] = None
+    from .proxy import proxy_mounts
+
     return httpx2.AsyncClient(
-        proxy=proxy,
-        mounts=direct,
+        mounts=proxy_mounts(settings),
         timeout=180,
         trust_env=False,
         follow_redirects=False,
@@ -94,17 +108,28 @@ def resolve_provider(client, profile: ModelProfile, reasoning: str = "default"):
 
         if reasoning != "default":
             options["thinking"] = effort or False
+        route["base_url"] = profile.base_url.rstrip("/").removesuffix("/v1")
         return AnthropicModel(
             profile.id, provider=AnthropicProvider(**route), settings=options
         )
 
-    provider = OpenAIProvider(**route)
-    if profile.api == "openai-completions" and is_deepseek(profile):
-        from pydantic_ai.profiles import merge_profile
+    from pydantic_ai.profiles import merge_profile
+    from pydantic_ai.profiles.openai import OpenAIModelProfile
+    from pydantic_ai.providers.openai_compatible import OpenAICompatibleProvider
+
+    service = vendor(profile)
+    if profile.api == "openai-responses":
+        if reasoning != "default":
+            options["openai_reasoning_effort"] = effort or "none"
+        return OpenAIResponsesModel(
+            profile.id, provider=OpenAIProvider(**route), settings=options
+        )
+    if service == "deepseek":
         from pydantic_ai.providers.deepseek import DeepSeekProvider
 
+        provider = DeepSeekProvider(**route)
         compat = merge_profile(
-            DeepSeekProvider.model_profile(profile.id), {"supports_thinking": True}
+            provider.model_profile(profile.id), {"supports_thinking": True}
         )
         if reasoning != "default":
             enabled = bool(effort)
@@ -118,10 +143,70 @@ def resolve_provider(client, profile: ModelProfile, reasoning: str = "default"):
         return OpenAIChatModel(
             profile.id, provider=provider, profile=compat, settings=options
         )
+    if service == "zai":
+        from pydantic_ai.models.zai import ZaiModel, ZaiModelSettings
+        from pydantic_ai.providers.zai import ZaiProvider
+
+        provider = ZaiProvider(**route)
+        compat = merge_profile(
+            provider.model_profile(profile.id),
+            OpenAIModelProfile(
+                supports_forced_tool_choice=False,
+                openai_chat_supports_max_completion_tokens=False,
+            ),
+        )
+        glm: ZaiModelSettings = {}
+        if profile.max_output_tokens:
+            glm["max_tokens"] = profile.max_output_tokens
+        if reasoning != "default":
+            glm["thinking"] = effort or False
+        return ZaiModel(profile.id, provider=provider, profile=compat, settings=glm)
+    if service == "moonshot":
+        from pydantic_ai.providers.moonshotai import MoonshotAIProvider
+
+        provider = MoonshotAIProvider(**route)
+        if reasoning != "default":
+            if profile.id.lower().startswith(("kimi-k2.5", "kimi-k2.6")):
+                options["extra_body"] = {
+                    "thinking": {"type": "enabled" if effort else "disabled"}
+                }
+            else:
+                options["thinking"] = effort or False
+        return OpenAIChatModel(profile.id, provider=provider, settings=options)
+    if service in {"alibaba", "minimax"}:
+        from pydantic_ai.profiles.minimax import minimax_model_profile
+        from pydantic_ai.providers.alibaba import AlibabaProvider
+
+        if service == "alibaba":
+            provider = AlibabaProvider(**route)
+            base = provider.model_profile(profile.id)
+            if reasoning != "default":
+                options["extra_body"] = {"enable_thinking": bool(effort)}
+        else:
+            provider = OpenAICompatibleProvider("minimax", **route)
+            base = minimax_model_profile(profile.id)
+        if effort:
+            options["openai_reasoning_effort"] = effort
+        compat = merge_profile(
+            base,
+            OpenAIModelProfile(
+                supports_forced_tool_choice=False,
+                openai_chat_thinking_field="reasoning_content",
+                openai_chat_send_back_thinking_parts="field",
+            ),
+        )
+        return OpenAIChatModel(
+            profile.id, provider=provider, profile=compat, settings=options
+        )
+    provider = (
+        OpenAIProvider(**route)
+        if service == "openai"
+        else OpenAICompatibleProvider(
+            urlsplit(profile.base_url).hostname or service, **route
+        )
+    )
     if reasoning != "default":
         options["openai_reasoning_effort"] = effort or "none"
-    if profile.api == "openai-responses":
-        return OpenAIResponsesModel(profile.id, provider=provider, settings=options)
     return OpenAIChatModel(profile.id, provider=provider, settings=options)
 
 
@@ -136,11 +221,6 @@ async def probe_model(
         async with asyncio.timeout(25), http_client(settings) as client:
             model = resolve_provider(client, profile)
             supported = profile.effort_ids
-            if profile.reasoning_efforts is None and not supported:
-                if is_deepseek(profile):
-                    supported = ["off", "high", "max"]
-                elif model.profile.get("supports_thinking"):
-                    supported = ["low", "medium", "high"]
             if test:
                 result = await Agent(model).run(
                     "Reply OK.", model_settings={"max_tokens": 128}

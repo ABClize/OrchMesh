@@ -36,6 +36,7 @@ test.each(["loading", "failed"] as const)(
     render(
       <QueryClientProvider client={new QueryClient()}>
         <Navigation
+          ownerId="owner"
           conversations={[]}
           id={null}
           onSelect={vi.fn()}
@@ -58,6 +59,7 @@ function setup(readOnly = false) {
       }
     >
       <Navigation
+        ownerId="owner"
         conversations={[
           {
             id: "one",
@@ -126,6 +128,7 @@ test("navigation preserves pinned history without booting a project runtime", ()
   render(
     <QueryClientProvider client={new QueryClient()}>
       <Navigation
+        ownerId="owner"
         conversations={rows}
         id={null}
         onSelect={select}

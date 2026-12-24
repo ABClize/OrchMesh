@@ -1,20 +1,22 @@
 """VM-independent tests for file delivery and database/VM boundaries."""
 
+import errno
 import hashlib
 import io
 import stat
 import uuid
 import zipfile
-from contextlib import aclosing, asynccontextmanager
+from contextlib import aclosing
 from unittest.mock import AsyncMock, Mock
 
 import pytest
 from conftest import authenticated
 from pydantic import ValidationError
-from pydantic_ai import CallDeferred, ModelRetry
+from pydantic_ai import CallDeferred
 from pydantic_ai.workspaces import CommandResult, Workspace, WorkspaceTimeoutError
 from scenarios import admit, configure, start
-from sqlalchemy import select
+from sqlalchemy import event, select
+from test_sandbox_boundary import archive
 from toolkit import invoke
 
 from orchmesh.platform import artifacts, boxes, workfiles, workspace_tools
@@ -282,24 +284,26 @@ async def workspace_call(app, monkeypatch):
     guest.backend = object()
     guest.run.return_value = CommandResult(exit_code=0, stdout="done", stderr="")
 
-    @asynccontextmanager
-    async def workspace(token):
-        yield guest
+    monkeypatch.setattr(boxes, "policy", lambda _: {})
+    monkeypatch.setattr(
+        manager.sandboxes.boxes,
+        "acquire",
+        AsyncMock(return_value=boxes.Attached("box", guest, {})),
+    )
+    monkeypatch.setattr(workfiles, "pack", AsyncMock(return_value=(archive("file"), 0)))
 
     async with aclosing(await authenticated(app)) as client:
         _, _, tid = await admit(manager, client)
         token = await start(manager, tid)
-        monkeypatch.setattr(manager.sandboxes, "workspace", workspace)
         yield manager, token, guest
 
 
 async def test_replay_requires_the_whole_command_and_tool(workspace_call, monkeypatch):
     manager, token, guest = workspace_call
     args = {"command": "python3 report.py"}
-    guest.run.side_effect = [
-        CommandResult(exit_code=7, stdout="a\0b", stderr="x" * 17000),
-        CommandResult(exit_code=0, stdout="", stderr=""),
-    ]
+    guest.run.return_value = CommandResult(
+        exit_code=7, stdout="a\0b", stderr="x" * 17000
+    )
     first = await invoke(manager, token, "run_command", args, "one")
     assert first["exit_code"] == 7 and "不要自动重跑" in first["message"]
     assert first["stdout"] == "a␀b" and first["nul_escaped"]
@@ -332,7 +336,6 @@ async def test_file_version_is_part_of_replay(
     with pytest.raises(OperationConflict):
         await invoke(manager, token, tool, {**args, "expected_hash": "v2"})
     method.assert_awaited_once_with(workspace=guest.backend, **args)
-    guest.run.assert_awaited_once_with(["/usr/bin/sync"], timeout=8)
 
 
 async def test_guarded_write_cannot_recreate_a_missing_target(
@@ -351,16 +354,17 @@ async def test_guarded_write_cannot_recreate_a_missing_target(
     helper.write_file.assert_not_called()
 
 
-@pytest.mark.parametrize(
-    "events",
-    [
-        [WorkspaceTimeoutError("interrupted")],
-        [CommandResult(exit_code=0, stdout="", stderr=""), ModelRetry("sync failed")],
-    ],
-)
-async def test_interrupted_effect_blocks_replay_and_new_writes(workspace_call, events):
+@pytest.mark.parametrize("failure", ["command", "save"])
+async def test_interrupted_effect_blocks_replay_and_new_writes(
+    workspace_call, failure, monkeypatch
+):
     manager, token, guest = workspace_call
-    guest.run.side_effect = events
+    if failure == "command":
+        guest.run.side_effect = WorkspaceTimeoutError("interrupted")
+    else:
+        monkeypatch.setattr(
+            workfiles, "install_blob", Mock(side_effect=OSError("disk full"))
+        )
     args = {"command": "echo once >> count"}
     deferred = set()
     for _ in range(2):
@@ -372,10 +376,63 @@ async def test_interrupted_effect_blocks_replay_and_new_writes(workspace_call, e
         manager, token, "write", {"path": "f", "content": "x"}, "two"
     )
     assert blocked["error"] == "PENDING_OPERATION"
-    assert guest.run.await_count == len(events)
+    guest.run.assert_awaited_once()
     async with manager.db.sessions() as session:
         (op,) = await session.scalars(select(Operation))
         assert op.receipt is None and deferred == {op.operation_id}
+
+
+async def test_receipt_rollback_keeps_the_previous_workspace(
+    workspace_call, monkeypatch
+):
+    manager, token, guest = workspace_call
+    await invoke(manager, token, "run_command", {"command": "save"}, "first")
+    async with manager.db.sessions() as session:
+        binding = await session.get(SandboxBinding, (token.task_id, token.epoch))
+        previous = binding.evidence["draft"]
+
+    def interrupt(mapper, connection, operation):
+        assert operation.receipt
+        raise RuntimeError("receipt unavailable")
+
+    monkeypatch.setattr(workfiles, "pack", AsyncMock(return_value=(archive("next"), 0)))
+    args = {"command": "append"}
+    event.listen(Operation, "after_update", interrupt)
+    try:
+        with pytest.raises(RuntimeError, match="receipt unavailable"):
+            await invoke(manager, token, "run_command", args, "second")
+    finally:
+        event.remove(Operation, "after_update", interrupt)
+    async with manager.db.sessions() as session:
+        binding = await session.get(SandboxBinding, (token.task_id, token.epoch))
+        assert binding.evidence["draft"] == previous
+    with pytest.raises(CallDeferred):
+        await invoke(manager, token, "run_command", args, "second")
+    assert guest.run.await_count == 2
+
+
+async def test_seal_can_retry_when_disk_fills_after_receipt(
+    workspace_call, monkeypatch
+):
+    manager, token, guest = workspace_call
+    guest.run.return_value = CommandResult(exit_code=7, stdout="", stderr="failed")
+    result = await invoke(manager, token, "run_command", {"command": "generate"})
+    assert result["exit_code"] == 7
+    sandbox = manager.sandboxes
+    monkeypatch.setattr(
+        sandbox.boxes, "stop", AsyncMock(return_value={"removed": True})
+    )
+    with monkeypatch.context() as disk:
+        disk.setattr(
+            workfiles, "install_blob", Mock(side_effect=OSError(errno.ENOSPC, "full"))
+        )
+        assert await sandbox.release(token.task_id, token, save=True) is None
+    saved = await sandbox.release(token.task_id, token, save=True)
+    with zipfile.ZipFile(
+        sandbox.data / "checkpoints" / (saved["checkpoint"] + ".zip")
+    ) as z:
+        assert z.read("file") == b"1234"
+    assert not list((sandbox.data / "drafts").iterdir())
 
 
 async def test_present_replays_without_recapturing_the_file(

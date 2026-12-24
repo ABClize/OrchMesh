@@ -45,11 +45,11 @@ class ModelProfile(BaseModel):
 
     @property
     def effort_ids(self) -> list[str]:
-        return (
-            list(self.reasoning_efforts)
-            if self.reasoning_efforts is not None
-            else self.supported_efforts
-        )
+        from .providers import provider_efforts
+
+        if self.reasoning_efforts is not None:
+            return list(self.reasoning_efforts)
+        return provider_efforts(self) or self.supported_efforts
 
     def snapshot(self, reasoning: str) -> dict:
         return {
@@ -93,6 +93,7 @@ class Settings(BaseSettings):
     models: list[ModelProfile] = Field(default_factory=list)
     default_model: str = ""
     model_base_url: str = ""
+    model_provider: str = "project"
     model_api: Literal[
         "openai-completions", "openai-responses", "anthropic-messages"
     ] = "openai-completions"
@@ -102,9 +103,10 @@ class Settings(BaseSettings):
     no_proxy: str = "localhost,127.0.0.1,::1"
     public_dns_url: str = ""
     mcp_trusted_origins: list[str] = Field(default_factory=list)
+    search_api: Literal["anthropic-messages", "dashscope"] = "anthropic-messages"
     search_api_key: SecretStr = SecretStr("")
-    search_base_url: str = "https://api.deepseek.com/anthropic/v1"
-    search_model: str = "deepseek-v4-flash"
+    search_base_url: str = ""
+    search_model: str = ""
     model_reasoning_efforts: dict[str, str | None] | None = None
     model_thinking_format: Literal["deepseek"] | None = None
     access_token_expire_minutes: int = Field(default=7 * 24 * 60, ge=1)
@@ -114,7 +116,8 @@ class Settings(BaseSettings):
         default=SecretStr(""), validation_alias="ORCHMESH_DATABASE_URL"
     )
     db_password: SecretStr = SecretStr("")
-    db_port: int = 5433
+    db_host: Literal["127.0.0.1", "db"] = "127.0.0.1"
+    db_port: int = Field(default=5433, ge=1, le=65535)
     sandbox_socket: Path | None = None
     sandbox_image_dir: Path | None = None
     sandbox_dependency_hosts: list[str] = Field(default_factory=list)
@@ -133,6 +136,30 @@ class Settings(BaseSettings):
 
     run_timeout: int = Field(default=1800, ge=1)
     web_dir: Path = ROOT / "apps/web/dist"
+
+    @field_validator("database_dsn")
+    @classmethod
+    def validate_database_url(cls, value: SecretStr) -> SecretStr:
+        from sqlalchemy.engine import make_url
+        from sqlalchemy.exc import ArgumentError
+
+        raw = value.get_secret_value()
+        if not raw:
+            return value
+        try:
+            url = make_url(raw)
+            if url.get_backend_name() == "sqlite":  # offline tests and imports
+                return value
+            if (
+                url.drivername
+                in ("postgresql", "postgresql+psycopg", "postgresql+asyncpg")
+                and (url.host or url.database)
+                and (url.port is None or 1 <= url.port <= 65535)
+            ):
+                return value
+        except (ArgumentError, ValueError):
+            pass
+        raise ValueError("ORCHMESH_DATABASE_URL 需要有效的 PostgreSQL 连接地址")
 
     @field_validator("mcp_receipt_tools")
     @classmethod
@@ -194,36 +221,36 @@ class Settings(BaseSettings):
                 raise ValueError("Explicit package registry domains only")
         return sorted(set(values))
 
-    def model_profiles(self) -> list[ModelProfile]:
+    def model_catalog(self) -> tuple[list[ModelProfile], str, str]:
         from .model_registry import stored_catalog
 
         stored = stored_catalog(self)
         if stored is not None:
-            return stored[0]
-        if self.models:
-            return self.models
-        if not self.model_id:
-            return []
-        return [
-            ModelProfile(
-                key="default",
-                name=self.model_id,
-                id=self.model_id,
-                base_url=self.model_base_url,
-                api_key=self.model_api_key,
-                api=self.model_api,
-                reasoning_efforts=self.model_reasoning_efforts,
-                thinking_format=self.model_thinking_format,
-            )
-        ]
+            return stored
+        profiles = self.models
+        if not profiles and self.model_id:
+            profiles = [
+                ModelProfile(
+                    key="default",
+                    name=self.model_id,
+                    id=self.model_id,
+                    base_url=self.model_base_url,
+                    api_key=self.model_api_key,
+                    api=self.model_api,
+                    provider=self.model_provider,
+                    reasoning_efforts=self.model_reasoning_efforts,
+                    thinking_format=self.model_thinking_format,
+                )
+            ]
+        default = (self.default_model or profiles[0].key) if profiles else ""
+        return profiles, default, "environment"
+
+    def model_profiles(self) -> list[ModelProfile]:
+        return self.model_catalog()[0]
 
     def resolve_model(self, key: str | None = None) -> ModelProfile:
-        profiles = self.model_profiles()
-        from .model_registry import stored_catalog
-
-        stored = stored_catalog(self)
-        default = stored[1] if stored else self.default_model
-        selected = key or default or (profiles[0].key if profiles else "")
+        profiles, default, _ = self.model_catalog()
+        selected = key or default
         for profile in profiles:
             if profile.key == selected:
                 return profile
@@ -239,7 +266,7 @@ class Settings(BaseSettings):
             password = quote(self.db_password.get_secret_value(), safe="")
             return (
                 f"postgresql+psycopg://orchmesh:{password}"
-                f"@127.0.0.1:{self.db_port}/orchmesh"
+                f"@{self.db_host}:{self.db_port}/orchmesh"
             )
         return f"sqlite+aiosqlite:///{self.data_dir}/platform.sqlite3"
 

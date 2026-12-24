@@ -9,7 +9,7 @@ from test_models import profiles
 from test_skill_authoring import content, create
 from test_skills import bundle
 
-from orchmesh.platform.mcp import decrypt, encrypt
+from orchmesh.platform.mcp_config import decrypt, encrypt
 from orchmesh.storage import (
     Conversation,
     McpServer,

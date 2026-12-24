@@ -11,8 +11,8 @@ from scenarios import complete, configure, start
 from test_agent_mcp import connection
 from test_task_coordination import published
 
-from orchmesh.platform.admission import delegable_files
 from orchmesh.platform.coordination import delegate
+from orchmesh.platform.sharing import delegable_files
 from orchmesh.platform.turn import prepare
 from orchmesh.storage import Conversation, Task
 

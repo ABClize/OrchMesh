@@ -12,10 +12,8 @@ from .admission import (
     DelegatedSubmission,
     ShareTitle,
     create_task,
-    delegable_files,
     owned_conversation,
 )
-from .artifacts import current_shares, revoked_root_files
 from .delivery import Delivery, original, requirement
 from .operations import (
     OperationConflict,
@@ -27,6 +25,7 @@ from .operations import (
     unconfirmed_tasks,
 )
 from .result_pages import result_page
+from .sharing import current_shares, delegable_files, revoked_root_files, shared_titles
 from .skills import require_skills
 from .tool_errors import PlatformToolError
 from .views import file_summary
@@ -42,7 +41,9 @@ class ResultUnavailable(PlatformToolError):
     def __init__(self):
         super().__init__(
             "TASK_UNAVAILABLE",
-            "请用 list_agent_tasks 核对编号。仅可领取已委派或已复用且仍获授权的结果。",
+            "请用 list_agent_tasks 核对编号和 next_tool。"
+            "仅当 can_reuse 为真、范围匹配且无需独立复核时，"
+            "先用 reuse_agent_task 加入再领取。领取仍需授权。",
         )
         self.args = ()  # DBOS replays this no-argument constructor.
 
@@ -218,28 +219,6 @@ async def _tree(session: AsyncSession, actor: Task) -> dict[str, Task]:
     return {task.id: task for task in rows}
 
 
-async def _shared(
-    session: AsyncSession, actor: Task, targets: list[Task]
-) -> dict[str, str]:
-    """Only expose opted-in titles for current versions with identical input grants."""
-    offered = {t.id: t for t in targets if t.inputs.request_body.get("share_as")}
-    if not offered:
-        return {}
-    valid = await current_shares(session, offered.keys())
-    tasks = [offered[tid] for tid in valid]
-    available = await delegable_files(
-        session,
-        actor,
-        {key for t in tasks for key in t.inputs.request_body["input_ids"]},
-    )
-    return {
-        t.id: t.inputs.request_body["share_as"]
-        for t in tasks
-        if [available.get(key) for key in t.inputs.request_body["input_ids"]]
-        == t.inputs.execution_spec["grants"]
-    }
-
-
 def _joinable(task: Task) -> bool:
     return not task.stop_requested_at and task.outcome in (None, "succeeded")
 
@@ -248,7 +227,7 @@ async def _offers(
     session: AsyncSession, actor: Task, tree: dict[str, Task]
 ) -> dict[str, str]:
     excluded = ancestors(actor, tree) | {actor.id}
-    return await _shared(
+    return await shared_titles(
         session, actor, [t for t in tree.values() if t.id not in excluded]
     )
 
@@ -263,6 +242,17 @@ async def task_statuses(service, token: Claim) -> list[dict]:
             select(Delegation).where(Delegation.caller_id == actor.id)
         )
         assigned = {row.target_id: row for row in rows}
+
+        def next_tool(target: Task) -> str | None:
+            # A prior join survives revocation. A failed task can still be
+            # collected by existing callers even though it accepts no new ones.
+            if target.id in assigned:
+                if target.parent_id == actor.id or target.id in offers:
+                    return "get_task_result"
+            elif target.id in shared:
+                return "reuse_agent_task"
+            return None
+
         return [
             {
                 **status(t),
@@ -272,20 +262,26 @@ async def task_statuses(service, token: Claim) -> list[dict]:
                 "collected": t.id in assigned
                 and assigned[t.id].collected_at is not None,
                 "can_reuse": t.id in shared and t.id not in assigned,
+                "next_tool": next_tool(t),
                 **({"share_as": shared[t.id]} if t.id in shared else {}),
             }
             for t in tree.values()
         ]
 
 
-def _match(tree, shared, request, retry_of, reviewed):
+def _match(
+    tree: dict[str, Task],
+    shared: dict[str, str],
+    request: DelegatedSubmission,
+    retry_of: str | None,
+) -> str | None:
     """Only identical assignments auto-join. Titles are public hints, never keys."""
-    candidates = []
-    for tid, title in shared.items():
+    for tid in shared:
         t = tree[tid]
         body = t.inputs.request_body
         if (
             t.agent_id != request.agent_id
+            or t.prompt != request.prompt
             or (request.version_id and request.version_id != t.version_id)
             or t.inputs.retry_of != retry_of
             or body["input_ids"] != request.input_ids
@@ -293,16 +289,13 @@ def _match(tree, shared, request, retry_of, reviewed):
             or identity(body.get("result_schema")) != identity(request.result_schema)
         ):
             continue
-        if t.prompt == request.prompt:
-            if not _joinable(t):
-                raise HTTPException(
-                    409,
-                    "相同共享任务已停止或未成功。请由创建方核实后用 retry_of 重做。",
-                )
-            return tid, []
-        if _joinable(t) and tid not in reviewed:
-            candidates.append({"task_id": tid, "share_as": title, "status": t.status})
-    return None, candidates
+        if not _joinable(t):
+            raise HTTPException(
+                409,
+                "相同共享任务已停止或未成功。请由创建方核实后用 retry_of 重做。",
+            )
+        return tid
+    return None
 
 
 async def _create(session, service, conv, actor, tree, request, retry_of):
@@ -338,15 +331,10 @@ async def _assign(
     target_id: str | None = None,
     request: DelegatedSubmission | None = None,
     retry_of: str | None = None,
-    reviewed: list[str] | None = None,
 ) -> dict:
     name = "start_agent_task" if request else "reuse_agent_task"
     args = (
-        {
-            **request.model_dump(mode="json"),
-            "retry_of": retry_of,
-            "reviewed_task_ids": reviewed,
-        }
+        {**request.model_dump(mode="json"), "retry_of": retry_of}
         if request
         else {"task_id": target_id}
     )
@@ -376,17 +364,7 @@ async def _assign(
             if actor.sharing_closed_at is not None:
                 raise HTTPException(409, "本任务包含私有答复，不能再发起共享委派。")
             shared = await _offers(session, actor, tree)
-            selected, candidates = _match(
-                tree, shared, request, retry_of, reviewed or []
-            )
-            if candidates:
-                return {
-                    "candidates": candidates,
-                    "message": (
-                        "尚未创建任务。合适时调用 reuse_agent_task，"
-                        "否则将排除的编号放入 reviewed_task_ids 后再次委派。"
-                    ),
-                }
+            selected = _match(tree, shared, request, retry_of)
 
         if selected:
             target = tree[selected]
@@ -417,7 +395,6 @@ async def _assign(
         }
 
     # Conversation, root and caller stay locked through enqueue and receipt.
-    # A candidates-only response must replay even when the offers change.
     async with service.db.sessions.begin() as session:
         conv = await owned_conversation(session, token.owner, token.conversation_id)
         actor = await authorized(session, token, collaboration=True)
@@ -444,7 +421,6 @@ async def delegate(
     version_id: str | None = None,
     retry_of: str | None = None,
     share_as: ShareTitle | None = None,
-    reviewed_task_ids: list[str] | None = None,
 ) -> dict:
     if not task.strip() or len(task) > 32000:
         raise HTTPException(422, "任务内容无效")
@@ -459,14 +435,7 @@ async def delegate(
         version_id=version_id,
         share_as=share_as,
     )
-    return await _assign(
-        service,
-        token,
-        call_id,
-        request=request,
-        retry_of=retry_of,
-        reviewed=sorted(set(reviewed_task_ids or [])),
-    )
+    return await _assign(service, token, call_id, request=request, retry_of=retry_of)
 
 
 async def task_result(service, token: Claim, task_id: str, **selectors) -> dict:
@@ -503,7 +472,7 @@ async def collect_result(
     if not task or not assignment:
         raise ResultUnavailable
     borrowed = task.parent_id != actor.id
-    if borrowed and task.id not in await _shared(session, actor, [task]):
+    if borrowed and task.id not in await shared_titles(session, actor, [task]):
         raise ResultUnavailable
     # First collection grants access to the attached files. Already granted
     # reads and progress checks stay available during an unresolved write.
@@ -550,7 +519,6 @@ async def collect_result(
                 line=line,
                 query=query,
                 json_path=json_path,
-                prompt=actor.prompt,
                 source=source,
             )
         )
@@ -564,6 +532,16 @@ async def collect_result(
         if await session.scalar(unconfirmed_tasks(actor).where(Task.id == task.id)):
             data["unconfirmed_operations"] = True
             data["warning"] = "存在结果未知的外部操作。请先核实，不能自动重做。"
+        elif task.outcome == "failed":
+            data["unavailable"] = data.get("unavailable", "") + (
+                "若要求独立复核，旧结果仅供对照。"
+                "可在授权范围内另取新证据，否则说明原因并告知复核未完成。"
+            )
+            if data["delivery"] == "structured":
+                data["unavailable"] += (
+                    "若来源只有普通文本且用户仅需文字结论，另行委派可选 report。"
+                    "要求原件或字段校验时不得降级。"
+                )
         data["artifacts"] = []
     if task.outcome == "succeeded":
         if not assignment.collected_at:

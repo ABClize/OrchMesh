@@ -22,6 +22,23 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/settings/search": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    /** Update Search */
+    put: operations["update_search_api_settings_search_put"];
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/settings/models/probe": {
     parameters: {
       query?: never;
@@ -1009,6 +1026,23 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/ready": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** Ready */
+    get: operations["ready_api_ready_get"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/me": {
     parameters: {
       query?: never;
@@ -1055,6 +1089,23 @@ export interface paths {
     put?: never;
     /** Create Conversation */
     post: operations["create_conversation_api_conversations_post"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/conversations/search": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Search Conversations */
+    post: operations["search_conversations_api_conversations_search_post"];
     delete?: never;
     options?: never;
     head?: never;
@@ -1237,6 +1288,11 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
   schemas: {
+    /** APIError */
+    APIError: {
+      /** Detail */
+      detail: string;
+    };
     /** Acknowledgement */
     Acknowledgement: {
       /**
@@ -1602,6 +1658,16 @@ export interface components {
       history_notice?: string | null;
       /** Created At */
       created_at: string;
+    };
+    /** ConversationSearch */
+    ConversationSearch: {
+      /** Query */
+      query: string;
+      /**
+       * Archived
+       * @default false
+       */
+      archived: boolean;
     };
     /** ConversationUpdate */
     ConversationUpdate: {
@@ -2097,6 +2163,28 @@ export interface components {
       /** Items */
       items: components["schemas"]["RuntimeDiagnostic"][];
     };
+    /** SearchConfig */
+    SearchConfig: {
+      /**
+       * Api
+       * @enum {string}
+       */
+      api: "anthropic-messages" | "dashscope";
+      /** Model */
+      model: string;
+      /** Base Url */
+      base_url: string;
+      /**
+       * Api Key
+       * Format: password
+       * @default
+       */
+      api_key: string;
+      /** Enabled */
+      enabled: boolean;
+      /** Revision */
+      revision: string;
+    };
     /** SessionTrace */
     SessionTrace: {
       /** Session Id */
@@ -2526,6 +2614,41 @@ export interface operations {
     requestBody: {
       content: {
         "application/json": components["schemas"]["ModelWrite"];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": {
+            [key: string]: unknown;
+          };
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["HTTPValidationError"];
+        };
+      };
+    };
+  };
+  update_search_api_settings_search_put: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["SearchConfig"];
       };
     };
     responses: {
@@ -5055,6 +5178,37 @@ export interface operations {
       };
     };
   };
+  ready_api_ready_get: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": {
+            [key: string]: string;
+          };
+        };
+      };
+      /** @description Service Unavailable */
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["APIError"];
+        };
+      };
+    };
+  };
   me_api_me_get: {
     parameters: {
       query?: never;
@@ -5135,6 +5289,39 @@ export interface operations {
         };
         content: {
           "application/json": components["schemas"]["ConversationRead"];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["HTTPValidationError"];
+        };
+      };
+    };
+  };
+  search_conversations_api_conversations_search_post: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["ConversationSearch"];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": string[];
         };
       };
       /** @description Validation Error */

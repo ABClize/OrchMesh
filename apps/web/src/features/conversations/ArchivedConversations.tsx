@@ -4,7 +4,7 @@ import { Archive, ArchiveRestore, RefreshCw, Trash2 } from "lucide-react";
 import type { components } from "@/lib/api-schema";
 import { platformRequest } from "@/lib/platform";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
+import { useConversationSearch } from "./useConversationSearch";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { LoadingNotice } from "@/components/loading-notice";
 import {
@@ -35,6 +35,7 @@ import {
 type Conversation = components["schemas"]["ConversationRead"];
 
 export type ArchivedConversationsProps = {
+  ownerId: string;
   conversations: Conversation[];
   loading: boolean;
   failed: boolean;
@@ -44,6 +45,7 @@ export type ArchivedConversationsProps = {
 };
 
 export function ArchivedConversations({
+  ownerId,
   conversations,
   loading,
   failed,
@@ -52,7 +54,6 @@ export function ArchivedConversations({
   onDeleted,
 }: ArchivedConversationsProps) {
   const query = useQueryClient();
-  const [search, setSearch] = useState("");
   const [pending, setPending] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<Conversation | null>(null);
   const [error, setError] = useState("");
@@ -62,8 +63,11 @@ export function ArchivedConversations({
   const searchRef = useRef<HTMLInputElement>(null);
   const returnFocus = useRef<HTMLElement | null>(null);
   const archived = conversations.filter((row) => row.archived);
-  const rows = archived.filter((row) =>
-    row.title.toLocaleLowerCase().includes(search.trim().toLocaleLowerCase()),
+  const { search, rows, field, searching } = useConversationSearch(
+    ownerId,
+    archived,
+    true,
+    searchRef,
   );
 
   async function restore(row: Conversation) {
@@ -118,14 +122,7 @@ export function ArchivedConversations({
         </p>
       </div>
       <div className="flex flex-wrap items-center gap-2">
-        <Input
-          ref={searchRef}
-          aria-label="搜索已归档对话"
-          placeholder="搜索已归档对话…"
-          value={search}
-          onChange={(event) => setSearch(event.target.value)}
-          className="min-w-40 flex-1 sm:max-w-sm"
-        />
+        {field}
         <Button
           variant="outline"
           size="sm"
@@ -216,7 +213,7 @@ export function ArchivedConversations({
             </TableBody>
           </Table>
         </div>
-      ) : !failed ? (
+      ) : !failed && !searching ? (
         <Empty className="min-h-56 border">
           <EmptyHeader>
             <EmptyMedia variant="icon">

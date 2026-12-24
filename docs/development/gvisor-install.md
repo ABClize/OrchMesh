@@ -49,7 +49,7 @@ docker --context orbstack info --format '{{.OSType}}/{{.Architecture}}'
 }
 ```
 
-用非 root 账号检查默认运行时仍与安装前一致，`runsc` 的路径和参数与上方相符。以下验收在开发或测试机执行，需要 uv 和 make。构建会更新当前数据目录的镜像清单，生产部署请按[部署手册](../../deploy/README.md)指定独立数据目录。
+用非 root 账号检查默认运行时仍与安装前一致，`runsc` 的路径和参数与上方相符。以下验收在开发或测试机执行，需要 uv。构建会更新当前数据目录的镜像清单，生产部署请按[部署手册](../../deploy/README.md)指定独立数据目录。
 
 ```sh
 docker info --format '{{.DefaultRuntime}} {{with index .Runtimes "runsc"}}{{.Path}} {{.Args}}{{end}}'
@@ -58,12 +58,12 @@ uv run --directory apps/server --locked orchmesh build-image
 docker run --rm --pull never --runtime runsc --network none --cap-drop ALL \
   --read-only --user 10001:10001 --security-opt no-new-privileges \
   orchmesh-sandbox:local uname -r
-make test-sandbox test-restore
+./scripts/acceptance/sandbox.sh
 ```
 
-`uname -r` 应包含 `gvisor`。CI 的 `recovery` 作业使用同一台 Linux 引擎安装和验收。公网测试需手动执行 `make test-sandbox-network`，它分别只放行 PyPI 或 npm，读取公开元数据并验证另一站被拒绝、任务接管和资源回收。
+`uname -r` 应包含 `gvisor`。CI 的 `recovery` 作业使用同一台 Linux 引擎安装和验收。公网测试需手动执行 `uv run --directory apps/server --locked python ../../scripts/acceptance/sandbox_network.py`，它分别只放行 PyPI 或 npm，读取公开元数据并验证另一站被拒绝、任务接管和资源回收。
 
-若本机 DNS 返回代理的虚拟 IP，转发服务会拒绝非公网地址。可为这次测试指定可信的 DNS JSON 解析服务，例如 `ORCHMESH_PUBLIC_DNS_URL=https://dns.alidns.com/resolve make test-sandbox-network`。该服务会收到待解析的域名。域名白名单只检查 TLS 握手的明文 SNI 并固定上游公网 IPv4 和 443 端口，无法检查加密后的请求路径、请求头或上传内容。
+若本机 DNS 返回代理的虚拟 IP，转发服务会拒绝非公网地址。可为这次测试指定可信的 DNS JSON 解析服务，例如 `ORCHMESH_PUBLIC_DNS_URL=https://dns.alidns.com/resolve uv run --directory apps/server --locked python ../../scripts/acceptance/sandbox_network.py`。该服务会收到待解析的域名。域名白名单只检查 TLS 握手的明文 SNI 并固定上游公网 IPv4 和 443 端口，无法检查加密后的请求路径、请求头或上传内容。
 
 ## 回退与升级
 

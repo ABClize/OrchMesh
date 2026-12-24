@@ -2,13 +2,16 @@
 
 import asyncio
 import base64
+import errno
 import hashlib
 import re
 import shutil
+from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
 from weakref import WeakValueDictionary
 
+from pydantic_ai.workspaces import Workspace
 from sqlalchemy import func, select, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -16,7 +19,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ..logging import failure
 from ..storage import Artifact, SandboxBinding, Task, now_utc
 from . import boxes, workfiles
-from .artifacts import collected_outputs
 from .coordination import (
     Claim,
     NoLongerActive,
@@ -25,6 +27,7 @@ from .coordination import (
     require_resources,
 )
 from .operations import outstanding
+from .sharing import collected_outputs
 from .skills import bound_packages, safe_path
 from .tool_errors import PlatformToolError
 
@@ -43,6 +46,20 @@ async def latest(session: AsyncSession, tid: str):
         .order_by(SandboxBinding.generation.desc())
         .limit(1)
     )
+
+
+def checkpoint_path(base: Path, digest: str) -> Path:
+    if not re.fullmatch(r"[0-9a-f]{64}", digest):
+        raise ValueError("Invalid checkpoint")
+    return base / "checkpoints" / (digest + ".zip")
+
+
+def read_seed(seed: Path, limit: int) -> bytes:
+    data = seed.read_bytes()
+    if hashlib.sha256(data).hexdigest() != seed.stem:
+        raise ValueError("Checkpoint changed")
+    workfiles.validate_archive(data, limit)
+    return data
 
 
 def stage(
@@ -105,11 +122,7 @@ def stage(
             raise ValueError("Input changed")
         workfiles.install_blob(target, data)
     if seed:
-        data = seed.read_bytes()
-        if hashlib.sha256(data).hexdigest() != seed.stem:
-            raise ValueError("Checkpoint changed")
-        workfiles.validate_archive(data, limit)
-        workfiles.install_blob(root / "seed" / "workspace.zip", data)
+        workfiles.install_blob(root / "seed" / "workspace.zip", read_seed(seed, limit))
 
     # Some shared filesystems report host UIDs as root inside runsc. Only
     # staged copies below the private grants parent are sandbox-readable.
@@ -245,10 +258,12 @@ class Sandboxes:
             if fixed or not installed.issubset(available):
                 raise ValueError("Input no longer authorized")
         seed = None
-        if (first or reattach) and (ref := binding.checkpoint_ref):
-            if not re.fullmatch("[0-9a-f]{64}", ref):
-                raise ValueError("Invalid checkpoint")
-            seed = self.data / "checkpoints" / (ref + ".zip")
+        restored = binding.evidence.get("seed")
+        if (first or reattach) and (ref := restored or binding.checkpoint_ref):
+            base = (
+                self.data / "drafts" / binding.creation_key if restored else self.data
+            )
+            seed = checkpoint_path(base, ref)
         if first or reattach or available != installed:
             await asyncio.to_thread(
                 stage,
@@ -267,13 +282,44 @@ class Sandboxes:
         config = binding.evidence["policy"]
         if config != boxes.policy(self.settings):
             raise ValueError("VM configuration changed")
-        installed = await self.prepare(
-            token, binding, root, reattach=name not in self.boxes.handles
-        )
-        attached = await self.boxes.acquire(
-            name, binding.instance_id, root, config, binding.evidence.get("process")
-        )
-        if not binding.instance_id and binding.checkpoint_ref:
+
+        async def attach(row: SandboxBinding):
+            inputs = await self.prepare(
+                token, row, root, reattach=name not in self.boxes.handles
+            )
+            guest = await self.boxes.acquire(
+                name, row.instance_id, root, config, row.evidence.get("process")
+            )
+            return guest, inputs
+
+        try:
+            if binding.evidence.get("inactive"):
+                # A previous worker confirmed exit before removing the instance.
+                raise boxes.GuestExited("Interrupted replacement")
+            attached, installed = await attach(binding)
+        except boxes.GuestExited:
+            if not (binding.evidence.get("draft") or binding.checkpoint_ref):
+                raise
+            if not await self._remove(binding):
+                raise
+            async with self.db.sessions.begin() as session:
+                task = await authorized(session, token)
+                row = await latest(session, task.id)
+                if not row or row.creation_key != name or row.released_at:
+                    raise NoLongerActive
+                # Keep the same writer and capacity slot. Freeze the seed for
+                # this instance even if later writes advance the draft.
+                evidence = dict(row.evidence)
+                evidence.pop("process")
+                evidence.pop("inactive")
+                evidence["seed"] = evidence.get("draft")
+                row.instance_id = None
+                row.evidence = evidence
+                binding = row
+            attached, installed = await attach(binding)
+        if not binding.instance_id and (
+            binding.checkpoint_ref or binding.evidence.get("seed")
+        ):
             await workfiles.restore(attached.workspace)
         async with self.db.sessions.begin() as session:
             # Also remember a newly started sandbox if stop raced with startup.
@@ -315,7 +361,47 @@ class Sandboxes:
                 ) from None
             yield workspace
 
+    async def stage_draft(
+        self, token: Claim, workspace: Workspace
+    ) -> Callable[[AsyncSession, Task], Awaitable[None]]:
+        """Stage private files now and bind them in the receipt transaction."""
+        async with self.db.sessions() as session:
+            binding = await session.get(SandboxBinding, (token.task_id, token.epoch))
+            if not binding or binding.released_at:
+                raise NoLongerActive
+        base = self.data / "drafts" / binding.creation_key
+        keep = {binding.evidence.get(key) for key in ("draft", "seed")}
+        data, skipped = await workfiles.pack(workspace, ".", self.limit)
+
+        def save():
+            # The task gate excludes another save or release. Never prune
+            # shared checkpoints or a file the current transaction may need.
+            for path in (base / "checkpoints").glob("*.zip"):
+                if path.stem not in keep:
+                    path.unlink()
+            return workfiles.checkpoint(base, data, self.limit)
+
+        digest = await asyncio.to_thread(save)
+
+        async def attach(session: AsyncSession, task: Task) -> None:
+            token.verify(task)
+            row = await session.get(SandboxBinding, (task.id, token.epoch))
+            if not row or row.released_at or row.evidence.get("closing"):
+                raise ValueError("Workspace already closed")
+            row.evidence = {**row.evidence, "draft": digest, "skipped": skipped}
+
+        return attach
+
     async def snapshot(self, token: Claim, binding: SandboxBinding) -> dict:
+        if digest := binding.evidence.get("draft"):
+            base = self.data / "drafts" / binding.creation_key
+            data = await asyncio.to_thread(
+                read_seed, checkpoint_path(base, digest), self.limit
+            )
+            await asyncio.to_thread(
+                workfiles.install_blob, checkpoint_path(self.data, digest), data
+            )
+            return {"candidate": digest}
         # DBOS can resume here after the last tool. The archive command must
         # pass the same grant and instance checks as any other guest command.
         workspace = await self.open(token, binding)
@@ -337,6 +423,30 @@ class Sandboxes:
                 state["skipped_files"] = skipped
         return state
 
+    async def _remove(self, binding: SandboxBinding) -> dict | None:
+        tid, name = binding.task_id, binding.creation_key
+        root = self.data / "grants" / name
+
+        async def remember(instance_id: str, process: dict | None) -> None:
+            async with self.db.sessions.begin() as session:
+                await locked_task(session, tid)
+                row = await latest(session, tid)
+                if not row or row.creation_key != name or row.released_at:
+                    raise NoLongerActive
+                row.instance_id = instance_id
+                row.evidence = {
+                    **row.evidence,
+                    "process": process,
+                    "inactive": True,
+                }
+
+        proof = await self.boxes.stop(
+            name, binding.instance_id, binding.evidence, remember
+        )
+        if proof and root.exists():
+            await asyncio.to_thread(shutil.rmtree, root)
+        return proof
+
     async def release(
         self, tid: str, token: Claim | None = None, *, save: bool = False
     ) -> dict | None:
@@ -353,21 +463,26 @@ class Sandboxes:
                     return self.result(binding)
                 pending = await outstanding(session, tid)
             name = binding.creation_key
-            root = self.data / "grants" / name
             # A crash after shutdown must not boot a fresh guest or overwrite the
             # candidate. Persist the decision before issuing any stop request.
             if not binding.evidence.get("closing"):
                 change = {}
-                if (
-                    save
-                    and token
-                    and binding.instance_id
-                    and pending not in ("write", "edit", "run_command")
-                ):
+                can_pack = binding.instance_id and pending not in (
+                    "write",
+                    "edit",
+                    "run_command",
+                )
+                if save and token and (binding.evidence.get("draft") or can_pack):
                     try:
                         change = await self.snapshot(token, binding)
                     except Exception as exc:
                         failure("workspace.seal", exc, task_id=tid)
+                        if isinstance(exc, OSError) and exc.errno in (
+                            errno.ENOSPC,
+                            errno.EDQUOT,
+                        ):
+                            # Keep the last acknowledged copy for the seal retry.
+                            return None
                         change = {"error": True}
                 async with self.db.sessions.begin() as session:
                     await locked_task(session, tid)
@@ -376,26 +491,12 @@ class Sandboxes:
                         return self.result(binding)
                     binding.evidence = {**binding.evidence, **change, "closing": True}
 
-            async def remember(instance_id: str, process: dict | None) -> None:
-                async with self.db.sessions.begin() as session:
-                    await locked_task(session, tid)
-                    row = await latest(session, tid)
-                    if not row or row.creation_key != name or row.released_at:
-                        raise NoLongerActive
-                    row.instance_id = instance_id
-                    row.evidence = {
-                        **row.evidence,
-                        "process": process,
-                        "inactive": True,
-                    }
-
-            proof = await self.boxes.stop(
-                name, binding.instance_id, binding.evidence, remember
-            )
+            proof = await self._remove(binding)
             if proof is None:
                 return None
-            if root.exists():
-                await asyncio.to_thread(shutil.rmtree, root)
+            drafts = self.data / "drafts" / name
+            if drafts.exists():
+                await asyncio.to_thread(shutil.rmtree, drafts)
             async with self.db.sessions.begin() as session:
                 task = await locked_task(session, tid)
                 row = await latest(session, tid)
@@ -404,6 +505,8 @@ class Sandboxes:
                 if not row.released_at:
                     row.released_at = now_utc()
                     evidence = {**row.evidence, "stop": proof}
+                    evidence.pop("draft", None)
+                    evidence.pop("seed", None)
                     candidate = evidence.pop("candidate", None)
                     # Cancellation can race the archive or a later stop retry.
                     # Only a still-authorized writer may advance the seed.

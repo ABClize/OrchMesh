@@ -1,0 +1,5 @@
+services:
+  app:
+    environment:
+      ORCHMESH_DATABASE_URL: ${ORCHMESH_DATABASE_URL:?Set the external PostgreSQL URL}
+      ORCHMESH_DB_PASSWORD: ""

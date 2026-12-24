@@ -15,11 +15,17 @@ import { platformRequest } from "@/lib/platform";
 vi.mock("@/lib/platform", () => ({ platformRequest: vi.fn() }));
 vi.mock("@/features/workspace/ThemeToggle", () => ({
   initializeTheme: vi.fn(),
+  ThemeToggle: () => null,
+}));
+const account = vi.hoisted(() => ({
+  id: "alice",
+  email: "alice@example.com",
+  is_superuser: false,
 }));
 vi.mock("@/features/auth/useAuth", () => ({
   useAuth: () => ({
     me: {
-      data: { id: "alice", email: "alice@example.com", is_superuser: false },
+      data: account,
     },
     signIn: { isPending: false },
   }),
@@ -80,9 +86,13 @@ vi.mock("@/features/chat/Chat", () => ({
   ),
 }));
 import App from "./App";
+import { LeaveConfirmation } from "@/components/LeaveConfirmation";
 
 afterEach(() => {
   cleanup();
+  history.replaceState(null, "", "/");
+  account.id = "alice";
+  account.is_superuser = false;
   localStorage.clear();
   vi.clearAllMocks();
   vi.restoreAllMocks();
@@ -297,4 +307,140 @@ test("opening an obsolete sidebar trial offers a fresh trial of the author's cur
     trial_revision: 2,
   });
   expect(screen.queryByText(/当前草稿已变更/)).toBeNull();
+});
+
+test("a bookmarked settings section survives reload and preserves the selected conversation", async () => {
+  const rows = [{ id: "saved", title: "已选会话", archived: false }];
+  account.id = "bookmark";
+  localStorage.setItem("orchmesh:conversation:bookmark", "saved");
+  vi.spyOn(api, "GET").mockResolvedValue({
+    data: rows,
+    response: new Response(),
+  } as never);
+  history.replaceState(null, "", "/#/settings/archived");
+  const original = render(<App />);
+  expect(
+    await screen.findByRole("region", { name: "已归档对话管理" }),
+  ).toBeVisible();
+  fireEvent.mouseDown(screen.getByRole("tab", { name: "常规" }), {
+    button: 0,
+    ctrlKey: false,
+  });
+  expect(location.hash).toBe("#/settings");
+  original.unmount();
+  render(<App />);
+  expect(await screen.findByText("外观")).toBeVisible();
+  history.back();
+  expect(
+    await screen.findByRole("region", { name: "已归档对话管理" }),
+  ).toBeVisible();
+  history.forward();
+  expect(await screen.findByText("外观")).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "返回" }));
+  expect(await screen.findByText("已有会话")).toBeVisible();
+});
+
+function adminAccount(id: string) {
+  account.id = id;
+  account.is_superuser = true;
+  vi.spyOn(api, "GET").mockImplementation(
+    async () =>
+      ({
+        data: [
+          {
+            id: account.id + "-chat",
+            title: account.id + " 的对话",
+            archived: false,
+          },
+        ],
+        response: new Response(),
+      }) as never,
+  );
+  vi.mocked(platformRequest).mockImplementation(async (path) => {
+    if (path === "/settings/prompts") {
+      const prompts = { assistant: "默认助手内容", platform: "通用内容" };
+      return { prompts, defaults: prompts, revision: 1 };
+    }
+    if (path === "/settings/models") return { models: [], default: null };
+    if (path === "/admin/overview")
+      return { counts: { agents: 0, users: 0, skills: 0 } };
+    return { items: [], total: 0 };
+  });
+}
+
+test("administrators can bookmark a section and use the browser history across sections", async () => {
+  adminAccount("admin");
+  history.replaceState(null, "", "/#/admin/users");
+  const original = render(<App />);
+  expect(await screen.findByRole("heading", { name: "用户" })).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "智能体" }));
+  expect(location.hash).toBe("#/admin/agents");
+  original.unmount();
+  render(<App />);
+  expect(await screen.findByRole("heading", { name: "智能体" })).toBeVisible();
+  history.back();
+  expect(await screen.findByRole("heading", { name: "用户" })).toBeVisible();
+  history.forward();
+  expect(await screen.findByRole("heading", { name: "智能体" })).toBeVisible();
+});
+
+test("switching to a regular account on an admin URL falls back to that account's own chat", async () => {
+  adminAccount("privileged");
+  history.replaceState(null, "", "/#/admin/users");
+  const view = render(<App />);
+  expect(await screen.findByRole("heading", { name: "用户" })).toBeVisible();
+  account.id = "regular";
+  account.is_superuser = false;
+  localStorage.setItem("orchmesh:conversation:regular", "regular-chat");
+  vi.mocked(platformRequest).mockClear();
+  view.rerender(<App />);
+  expect(await screen.findByText("regular 的对话")).toBeVisible();
+  expect(screen.queryByRole("navigation", { name: "管理后台" })).toBeNull();
+  expect(location.hash).not.toContain("admin");
+  expect(
+    vi
+      .mocked(platformRequest)
+      .mock.calls.some(([path]) => path.startsWith("/admin")),
+  ).toBe(false);
+});
+
+test("browser back lets an administrator keep a dirty prompt or discard it and go back once", async () => {
+  adminAccount("editor");
+  history.replaceState(null, "", "/#/admin/users");
+  render(
+    <>
+      <App />
+      <LeaveConfirmation />
+    </>,
+  );
+  fireEvent.click(await screen.findByRole("button", { name: "提示词" }));
+  const textarea = await screen.findByDisplayValue("默认助手内容");
+  fireEvent.change(textarea, { target: { value: "尚未保存" } });
+  history.back();
+  fireEvent.click(await screen.findByRole("button", { name: "继续编辑" }));
+  await waitFor(() => expect(location.hash).toBe("#/admin/prompts"));
+  expect(screen.getByDisplayValue("尚未保存")).toBeVisible();
+  history.back();
+  fireEvent.click(
+    await screen.findByRole("button", { name: "放弃修改并离开" }),
+  );
+  expect(await screen.findByRole("heading", { name: "用户" })).toBeVisible();
+  expect(location.hash).toBe("#/admin/users");
+  history.forward();
+  expect(await screen.findByDisplayValue("默认助手内容")).toBeVisible();
+});
+
+test("a direct model settings link supports header return across admin sections", async () => {
+  adminAccount("setup");
+  render(<App />);
+  expect(await screen.findByText("普通对话")).toBeVisible();
+  location.hash = "#/admin/models";
+  expect(
+    await screen.findByRole("heading", { name: "模型设置" }),
+  ).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "用户" }));
+  expect(location.hash).toBe("#/admin/users");
+  fireEvent.click(screen.getByRole("button", { name: "返回" }));
+  expect(await screen.findByText("普通对话")).toBeVisible();
+  expect(location.hash).toBe("");
 });

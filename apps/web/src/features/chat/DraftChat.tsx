@@ -6,9 +6,11 @@ import {
 } from "./capabilities";
 import { addSkill } from "./CapabilityPicker";
 import { skillDirective, skillSegments } from "./skillTokens";
+import { useChatModels } from "./useChatModels";
 import { ReasoningSettings } from "./ReasoningSettings";
 import { useComposerDraft } from "./useComposerDraft";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useFirstMessage } from "./useFirstMessage";
+import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   AssistantRuntimeProvider,
@@ -17,9 +19,11 @@ import {
 } from "@assistant-ui/react";
 import { Thread } from "@/components/assistant-ui/elements/thread.aui";
 import { Alert, AlertDescription } from "@/components/ui/alert";
-import { createDraftSender } from "./commands";
+import { Button } from "@/components/ui/button";
 import { Welcome, suggestions } from "./Welcome";
 import { McpAccess } from "@/features/platform/McpAccess";
+import { AddTaskFiles } from "@/features/platform/TaskInputs";
+import { useTaskUploads } from "@/features/platform/TaskUploads";
 import type { AgentChatTarget } from "@/features/platform/catalog";
 
 const messages: ThreadMessage[] = [];
@@ -73,9 +77,28 @@ export function DraftChat({
     ownerId,
     scope,
   );
-  // Retain the newly created conversation if sending fails: retry must not
-  // create another empty conversation. Sending is only triggered by the user.
-  const sender = useRef(createDraftSender(projectId, agent ?? undefined));
+  const first = useFirstMessage(ownerId, scope, projectId, agent ?? undefined);
+  const { modelId, reasoning } = first;
+  const sending = !!first.pending;
+  // A return to this draft may overlap the original submission. Only the
+  // currently visible composer should follow it into the new conversation.
+  const [resuming] = useState(first.pending);
+  const showConversation = useEffectEvent(onStarted);
+  useEffect(() => {
+    if (!resuming) return;
+    let here = true;
+    resuming.then(
+      (id) => {
+        if (here) showConversation(id);
+      },
+      (error: Error) => {
+        if (here) setError(error.message);
+      },
+    );
+    return () => {
+      here = false;
+    };
+  }, [resuming]);
   const mounted = useRef(true);
   const query = useQueryClient();
   useEffect(() => {
@@ -85,17 +108,21 @@ export function DraftChat({
       onBusyChange(false);
     };
   }, [onBusyChange]);
-  const [modelId, setModelId] = useState<string>();
-  const [reasoning, setReasoning] = useState("default");
-  const [sending, setSending] = useState(false);
+  const uploads = useTaskUploads({
+    draftFiles: first.draftFiles,
+    disabled: sending,
+    onRemove: () => setError(""),
+  });
   const [creatorReady, setCreatorReady] = useState(!creatorSkill);
   const creator = capabilities.data?.skills.find(
     (skill) => skill.name === creatorSkill && skill.kind === "published",
   );
+  const catalog = useChatModels(modelId);
   const runtime = useExternalStoreRuntime({
     messages,
     suggestions: agent ? [] : suggestions,
     isDisabled: sending || !creatorReady,
+    isSendDisabled: uploads.blocked || !catalog.selected,
     onNew: async (message) => {
       const text = message.content
         .filter((p) => p.type === "text")
@@ -103,16 +130,16 @@ export function DraftChat({
         .join("\n");
       setError("");
       onBusyChange(true);
-      setSending(true);
       try {
         const id = await draft.send(text, () =>
-          sender.current(
+          first.send(
             text,
             reasoning,
             modelId,
             selectedCapabilities(text, {
               skills: skillSelection,
             }),
+            uploads.uploadPending,
           ),
         );
         setSkillSelection([]);
@@ -124,10 +151,7 @@ export function DraftChat({
         if (mounted.current) setError((cause as Error).message);
         throw cause;
       } finally {
-        if (mounted.current) {
-          onBusyChange(false);
-          setSending(false);
-        }
+        if (mounted.current) onBusyChange(false);
       }
     },
   });
@@ -193,14 +217,43 @@ export function DraftChat({
         )}
         <Thread
           components={components}
+          composerHeader={
+            uploads.header && (
+              <>
+                {uploads.header}
+                {!sending && uploads.hasStoredInputs && (
+                  <div className="flex flex-wrap items-center gap-x-2 px-2 text-xs text-muted-foreground">
+                    重选不会删除原对话里的文件。
+                    <Button
+                      type="button"
+                      variant="link"
+                      size="sm"
+                      onClick={() => {
+                        first.resetAttachments();
+                        setError("");
+                      }}
+                    >
+                      换新对话，重选附件
+                    </Button>
+                  </div>
+                )}
+              </>
+            )
+          }
           composerActions={
-            <ReasoningSettings
-              value={reasoning}
-              modelId={modelId}
-              onModelChange={setModelId}
-              onChange={setReasoning}
-              running={sending}
-            />
+            <>
+              <AddTaskFiles
+                disabled={sending || !creatorReady}
+                onSelect={uploads.select}
+              />
+              <ReasoningSettings
+                value={reasoning}
+                catalog={catalog}
+                onModelChange={first.setModelId}
+                onChange={first.setReasoning}
+                running={sending}
+              />
+            </>
           }
         />
       </AssistantRuntimeProvider>

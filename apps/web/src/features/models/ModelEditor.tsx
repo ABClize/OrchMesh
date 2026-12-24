@@ -52,16 +52,36 @@ export function ModelEditor({
       ? ""
       : JSON.stringify(saved.model.reasoning_efforts, null, 2);
   const [mapping, setMapping] = useState(initialMapping);
-  const [result, setResult] = useState<Probe | null>(null);
   const dirty =
     JSON.stringify(form) !== JSON.stringify(saved.model) ||
     secret !== "" ||
     makeDefault !== (saved.default === saved.model.key) ||
     mapping !== initialMapping;
   useUnsavedChanges(dirty);
+  const keepKey =
+    !creating &&
+    saved.model.has_key &&
+    form.provider === saved.model.provider &&
+    form.api === saved.model.api &&
+    form.base_url === saved.model.base_url;
   const update = (key: keyof Profile, value: string | number | null) => {
+    if (key === "base_url" || key === "api") setSecret("");
     setForm((prev) => ({ ...prev, [key]: value }));
-    setResult(null);
+    action.reset();
+  };
+  const chooseProvider = (key: string) => {
+    const preset = catalog.providers?.find((p) => p.key === key);
+    if (!preset) return;
+    setForm({
+      ...form,
+      provider: preset.key,
+      base_url: preset.base_url,
+      api: preset.api,
+      thinking_format: null,
+      supported_efforts: [],
+    });
+    setMapping("");
+    setSecret("");
     action.reset();
   };
   const action = useMutation({
@@ -75,8 +95,15 @@ export function ModelEditor({
         }
       }
       const payload = {
-        ...form,
-        has_key: undefined,
+        key: form.key,
+        id: form.id,
+        name: form.name,
+        provider: form.provider,
+        base_url: form.base_url,
+        api: form.api,
+        thinking_format: form.thinking_format,
+        context_window: form.context_window,
+        max_output_tokens: form.max_output_tokens,
         api_key: secret,
         reasoning_efforts: efforts,
         revision: saved.revision,
@@ -86,15 +113,14 @@ export function ModelEditor({
       if (mode === "save") {
         await request("/settings/models", "PUT", payload);
         await onSaved();
-      } else
-        setResult(
-          (await request(
-            `/settings/models/probe?test=${mode === "test"}`,
-            "POST",
-            payload,
-          )) as Probe,
-        );
-      return mode;
+        return;
+      }
+      const probe = await request<Probe>(
+        `/settings/models/probe?test=${mode === "test"}`,
+        "POST",
+        payload,
+      );
+      return { ...probe, revision: saved.revision };
     },
   });
   const busy = action.isPending;
@@ -113,7 +139,6 @@ export function ModelEditor({
         ? ""
         : JSON.stringify(model.reasoning_efforts, null, 2),
     );
-    setResult(null);
   }
   const close = () => {
     if (busy) return;
@@ -131,7 +156,7 @@ export function ModelEditor({
         <DialogHeader>
           <DialogTitle>{creating ? "添加模型" : "编辑模型"}</DialogTitle>
           <DialogDescription>
-            填写模型服务的连接信息。测试连接只发送一条测试消息，不包含你的对话。
+            检查配置仅在本地校验。测试连接会向服务商发送一条测试消息，可能产生费用，不包含你的对话。
           </DialogDescription>
         </DialogHeader>
         <form
@@ -140,28 +165,73 @@ export function ModelEditor({
             action.mutate("save");
           }}
         >
-          <fieldset disabled={busy}>
+          <fieldset disabled={busy} className="min-w-0">
             <FieldGroup>
-              <Field>
-                <FieldLabel htmlFor="model-name">显示名称</FieldLabel>
-                <Input
-                  id="model-name"
-                  required
-                  value={form.name}
-                  onChange={(e) => update("name", e.target.value)}
-                  placeholder="例如：DeepSeek Pro"
-                />
-              </Field>
-              <Field>
-                <FieldLabel htmlFor="model-id">模型 ID</FieldLabel>
-                <Input
-                  id="model-id"
-                  required
-                  value={form.id}
-                  onChange={(e) => update("id", e.target.value)}
-                  placeholder="供应商提供的模型 ID"
-                />
-              </Field>
+              <div className="grid gap-4 sm:grid-cols-2">
+                <Field>
+                  <FieldLabel htmlFor="model-provider">模型所属厂商</FieldLabel>
+                  <NativeSelect
+                    id="model-provider"
+                    value={form.provider}
+                    onChange={(e) => chooseProvider(e.target.value)}
+                  >
+                    {!catalog.providers?.some(
+                      (p) => p.key === form.provider,
+                    ) && (
+                      <NativeSelectOption value={form.provider}>
+                        {form.provider === "project"
+                          ? "自动识别"
+                          : form.provider}
+                      </NativeSelectOption>
+                    )}
+                    {catalog.providers?.map((p) => (
+                      <NativeSelectOption key={p.key} value={p.key}>
+                        {p.name}
+                      </NativeSelectOption>
+                    ))}
+                  </NativeSelect>
+                </Field>
+                <Field>
+                  <FieldLabel htmlFor="model-protocol">接口协议</FieldLabel>
+                  <NativeSelect
+                    id="model-protocol"
+                    value={form.api}
+                    onChange={(e) => update("api", e.target.value)}
+                  >
+                    <NativeSelectOption value="openai-completions">
+                      OpenAI Chat Completions
+                    </NativeSelectOption>
+                    <NativeSelectOption value="openai-responses">
+                      OpenAI Responses
+                    </NativeSelectOption>
+                    <NativeSelectOption value="anthropic-messages">
+                      Anthropic Messages
+                    </NativeSelectOption>
+                  </NativeSelect>
+                </Field>
+              </div>
+              <div className="grid gap-4 sm:grid-cols-2">
+                <Field>
+                  <FieldLabel htmlFor="model-name">显示名称</FieldLabel>
+                  <Input
+                    id="model-name"
+                    required
+                    value={form.name}
+                    onChange={(e) => update("name", e.target.value)}
+                    placeholder="对话中显示的名称"
+                  />
+                </Field>
+                <Field>
+                  <FieldLabel htmlFor="model-id">模型 ID</FieldLabel>
+                  <Input
+                    id="model-id"
+                    required
+                    value={form.id}
+                    onChange={(e) => update("id", e.target.value)}
+                    placeholder="供应商提供的模型 ID"
+                  />
+                </Field>
+              </div>
               <Field>
                 <FieldLabel htmlFor="model-url">API 地址</FieldLabel>
                 <Input
@@ -172,8 +242,11 @@ export function ModelEditor({
                   onChange={(e) => update("base_url", e.target.value)}
                   placeholder="https://api.example.com/v1"
                 />
-                <FieldDescription>
-                  填写 API 基础地址，不添加 /chat/completions。
+                <FieldDescription className="wrap-anywhere">
+                  {form.provider === "alibaba" &&
+                  form.api === "openai-completions"
+                    ? "填写百炼业务空间地址，例如 https://{WorkspaceId}.cn-beijing.maas.aliyuncs.com/compatible-mode/v1"
+                    : "填写服务商的基础地址，系统会自动追加请求路径。"}
                 </FieldDescription>
               </Field>
               <Field>
@@ -182,58 +255,20 @@ export function ModelEditor({
                   id="model-secret"
                   type="password"
                   autoComplete="new-password"
-                  required={creating}
+                  required={!keepKey}
                   value={secret}
                   onChange={(e) => {
                     setSecret(e.target.value);
-                    setResult(null);
+                    action.reset();
                   }}
                   placeholder={
-                    model.has_key ? "已保存，留空保持不变" : "输入密钥"
+                    keepKey ? "已配置，留空保持不变" : "请输入当前服务的密钥"
                   }
                 />
               </Field>
-              <Field>
-                <FieldLabel htmlFor="model-protocol">接口协议</FieldLabel>
-                <NativeSelect
-                  id="model-protocol"
-                  value={form.api}
-                  onChange={(e) => update("api", e.target.value)}
-                >
-                  <NativeSelectOption value="openai-completions">
-                    OpenAI Chat Completions
-                  </NativeSelectOption>
-                  <NativeSelectOption value="openai-responses">
-                    OpenAI Responses
-                  </NativeSelectOption>
-                  <NativeSelectOption value="anthropic-messages">
-                    Anthropic Messages
-                  </NativeSelectOption>
-                </NativeSelect>
-              </Field>
-              <Field>
-                <FieldLabel htmlFor="model-provider">模型所属厂商</FieldLabel>
-                <NativeSelect
-                  id="model-provider"
-                  value={form.provider}
-                  onChange={(e) => update("provider", e.target.value)}
-                >
-                  {["project", "deepseek", "openai", "anthropic", "google"].map(
-                    (p) => (
-                      <NativeSelectOption key={p} value={p}>
-                        {p === "project" ? "自定义 / 兼容接口" : p}
-                      </NativeSelectOption>
-                    ),
-                  )}
-                </NativeSelect>
-                <FieldDescription>
-                  用于自动识别模型支持的思考强度。实际连接地址仍使用上面填写的
-                  API 地址。
-                </FieldDescription>
-              </Field>
               <details>
                 <summary className="cursor-pointer text-sm text-muted-foreground">
-                  高级设置：思考强度与上下文
+                  高级设置 · 思考强度与上下文
                 </summary>
                 <FieldGroup className="mt-4">
                   {(
@@ -274,14 +309,13 @@ export function ModelEditor({
                       value={mapping}
                       onChange={(e) => {
                         setMapping(e.target.value);
-                        setResult(null);
+                        action.reset();
                       }}
-                      placeholder={
-                        '留空自动识别；{} 关闭思考；例如 {"off":null,"high":"high"}'
-                      }
+                      placeholder={'例如 {"off":null,"high":"high"}'}
                     />
                     <FieldDescription>
-                      通常无需填写。仅当服务商要求的参数与自动识别结果不同时修改。
+                      留空自动识别。填写 <code>{"{}"}</code>{" "}
+                      可隐藏强度选项，模型仍按服务商默认设置运行。
                     </FieldDescription>
                   </Field>
                   <Field>
@@ -327,17 +361,17 @@ export function ModelEditor({
               <AlertDescription>{action.error.message}</AlertDescription>
             </Alert>
           )}
-          {result && (
+          {action.data?.revision === saved.revision && (
             <Alert className="mt-4">
               <CheckCircle2 />
               <AlertDescription>
-                {action.data === "test"
+                {action.variables === "test"
                   ? "连接成功。"
-                  : "已识别模型支持的设置。"}
-                思考强度：
-                {result.efforts
-                  .map((e) => effortNames[e.id] ?? e.name)
-                  .join(" / ") || "不支持调整思考强度"}
+                  : "配置检查通过，未连接服务商。"}
+                思考强度 ·
+                {action.data.efforts
+                  .map((e) => effortNames[e.id] ?? e.label)
+                  .join(" / ") || "使用服务商默认设置"}
               </AlertDescription>
             </Alert>
           )}
@@ -350,14 +384,23 @@ export function ModelEditor({
             >
               取消
             </Button>
-            <Button
-              type="button"
-              variant="outline"
-              disabled={busy}
-              onClick={() => action.mutate("test")}
-            >
-              {busy && <LoaderCircle className="animate-spin" />}测试连接
-            </Button>
+            {(["capabilities", "test"] as const).map((mode) => (
+              <Button
+                key={mode}
+                type="button"
+                variant="outline"
+                disabled={busy}
+                onClick={(event) => {
+                  if (event.currentTarget.form?.reportValidity())
+                    action.mutate(mode);
+                }}
+              >
+                {busy && action.variables === mode && (
+                  <LoaderCircle className="animate-spin" />
+                )}
+                {mode === "test" ? "测试连接" : "检查配置"}
+              </Button>
+            ))}
             <Button type="submit" disabled={busy}>
               保存模型
             </Button>

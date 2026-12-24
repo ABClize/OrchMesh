@@ -23,6 +23,10 @@ from ..config import Settings
 from .tool_errors import PlatformToolError
 
 
+class GuestExited(WorkspaceUnavailableError):
+    """The runner positively identified the stopped instance."""
+
+
 def image_path(settings: Settings) -> Path:
     root = settings.sandbox_image_dir or settings.data_dir / "images/current"
     if not (root / "runtime.json").is_file():
@@ -108,7 +112,6 @@ class Runner:
                         "sandbox_dependency_hosts",
                         "sandbox_memory_mib",
                         "public_dns_url",
-                        "max_active_sandboxes",
                     },
                 )
                 config.update(
@@ -150,6 +153,8 @@ class Runner:
                 writer.close()
                 await writer.wait_closed()
         match response.get("error"):
+            case "exited":
+                raise GuestExited("Sandbox exited")
             case "timeout":
                 raise WorkspaceTimeoutError("Sandbox command timed out")
             case "storage":

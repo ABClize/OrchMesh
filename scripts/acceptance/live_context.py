@@ -241,7 +241,10 @@ class Experiment:
             trial = self.conversation(agent_id=agent, trial_revision=draft["revision"])
         else:
             trial = self.conversation(agent_id="draft:" + agent)
-        reply, _ = self.turn(trial, "trial", "试运行，只回复 READY。", count=False)
+        # Admission keys are unique across every conversation owned by the user.
+        reply, _ = self.turn(
+            trial, f"trial-{trial}", "试运行，只回复 READY。", count=False
+        )
         assert "READY" in reply
         if "revision" in draft:
             (task,) = self.app.tasks(trial)

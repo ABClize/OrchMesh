@@ -49,12 +49,30 @@ const merge = (before: NativeEvent[], after: NativeEvent[]) =>
     ).values(),
   ].sort((a, b) => a.seq - b.seq);
 
+export async function readSessionPage(
+  taskId: string,
+  signal: AbortSignal,
+  after = -1,
+  limit = 100,
+) {
+  const page = await platformRequest<SessionHistory>(
+    `/tasks/${encodeURIComponent(taskId)}/session-history?after=${after}&limit=${limit}`,
+    "GET",
+    undefined,
+    signal,
+  );
+  if (page.has_more && page.next_after <= after)
+    throw new Error("暂时无法继续加载，请重试。");
+  return page;
+}
+
 /** Read the selected native window first; older context is explicitly requested. */
 export function useSessionTrace(
   taskId: string | null,
   enabled: boolean,
   live: boolean,
   targetSeq?: number,
+  firstPage?: SessionHistory,
 ) {
   const [feed, setFeed] = useState<Feed>(() => empty(taskId));
   const [attempt, setAttempt] = useState(0);
@@ -82,17 +100,8 @@ export function useSessionTrace(
     let current = cache.current.get(taskId);
     let busy = false;
     let contextBusy = false;
-    const request = async (after: number, limit = 200) => {
-      const page = await platformRequest<SessionHistory>(
-        `/tasks/${encodeURIComponent(taskId)}/session-history?after=${after}&limit=${limit}`,
-        "GET",
-        undefined,
-        controller.signal,
-      );
-      if (page.has_more && page.next_after <= after)
-        throw new Error("暂时无法继续加载，请重试。");
-      return page;
-    };
+    const request = (after: number) =>
+      readSessionPage(taskId, controller.signal, after, 200);
     const publish = (changes: Partial<Feed> = {}) => {
       if (controller.signal.aborted) return;
       if (current) cache.current.set(taskId, current);
@@ -178,7 +187,11 @@ export function useSessionTrace(
       publish({ loading: true });
       try {
         if (initial) {
-          const meta = await request(-1, 100);
+          // Only seed a new window. A cached window needs fresh task boundaries.
+          const meta =
+            firstPage && !current
+              ? firstPage
+              : await readSessionPage(taskId, controller.signal);
           if (controller.signal.aborted) return;
           const task = meta.tasks.find((item) => item.id === taskId);
           if (!task) {
@@ -309,7 +322,7 @@ export function useSessionTrace(
       clearTimeout(timer);
       actions.current = {};
     };
-  }, [taskId, enabled, live, attempt]);
+  }, [taskId, enabled, live, attempt, firstPage]);
   const selectedFeed = feed.taskId === taskId ? feed : empty(taskId);
   return {
     ...selectedFeed,

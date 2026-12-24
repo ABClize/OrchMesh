@@ -11,9 +11,11 @@ from pydantic_ai import Conversation, RunContext
 from pydantic_ai.messages import (
     ModelRequest,
     ModelResponse,
+    SystemPromptPart,
     TextPart,
     ThinkingPart,
     ToolReturnPart,
+    UserPromptPart,
 )
 from pydantic_ai.models import ModelRequestContext, ModelRequestParameters
 from pydantic_ai.models.test import TestModel as StubModel
@@ -163,16 +165,32 @@ async def test_prompt_has_scoped_enabled_preferences_and_never_reveals_model_sec
         prepared = await read()
         from orchmesh.platform.context_model import ContextModel
 
-        async def sent(turn):
+        async def sent(turn, *, after_load=False):
             params = ModelRequestParameters()
             model = ContextModel(StubModel(), RunDeps(service, turn))
             original = [ModelRequest.user_text_prompt(turn.prompt)]
+            if after_load:
+                # Capability loading can prepend a framework note to the prompt
+                # and append user-channel instructions to the tool result.
+                original[0].parts.insert(0, SystemPromptPart("framework note"))
+                original.append(
+                    ModelRequest(
+                        parts=[
+                            ToolReturnPart("load_capability", "ok", "team"),
+                            UserPromptPart("tool instructions"),
+                        ]
+                    )
+                )
             view = await model._messages(original, None, params)
             assert "my-style" not in str(original)
+            if after_load:
+                assert "my-style" not in str(view[-1])
+                assert "framework note" in str(view[0])
             return str(view)
 
         assert "my-style" not in str(prepared)
         assert "my-style" in await sent(prepared)
+        assert "my-style" in await sent(prepared, after_load=True)
         visible = await sent(prepared)
         assert "orchmesh.preferences" in visible
         assert not any(
@@ -188,6 +206,7 @@ async def test_prompt_has_scoped_enabled_preferences_and_never_reveals_model_sec
         refreshed = await read()
         assert "my-style" not in str(refreshed)
         assert "my-style" not in await sent(prepared)
+        assert "my-style" not in await sent(prepared, after_load=True)
         assert "remember_preference" not in toolset(refreshed).tools
 
 

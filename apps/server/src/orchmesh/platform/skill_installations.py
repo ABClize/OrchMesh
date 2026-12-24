@@ -8,6 +8,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..storage import AgentDefinition, AgentVersion, Skill, SkillInstallation, User
+from .skills import BUILTIN_PROTECTED
 
 
 async def install_defaults(session: AsyncSession, user: User) -> None:
@@ -132,9 +133,7 @@ def router(auth, db):
         async with db.sessions.begin() as session:
             skill = await session.get(Skill, identifier)
             if skill and skill.builtin:
-                from .builtin_skills import PROTECTED
-
-                raise HTTPException(409, PROTECTED)
+                raise HTTPException(409, BUILTIN_PROTECTED)
             entry = await session.get(
                 SkillInstallation, (user.id, identifier), with_for_update=True
             )

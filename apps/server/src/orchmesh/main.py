@@ -3,23 +3,25 @@ import time
 import uuid
 from collections.abc import AsyncIterable
 from contextlib import asynccontextmanager
+from datetime import datetime
 from typing import Annotated
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.sse import EventSourceResponse, ServerSentEvent
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import select
+from sqlalchemy import func, select
+from sqlalchemy.orm import defer
 
 from .accounts import UserRead
 from .auth import Auth, bearer
 from .config import Settings
 from .logging import failure, logger
 from .platform.capabilities import MAX_EXPLICIT_SKILLS, ExplicitSkill
-from .platform.chat import Snapshot, snapshot_for
+from .platform.chat import Snapshot, search_conversations_for, snapshot_for
 from .platform.interactions import ActionAnswer
 from .platform.publication import Revision, active_agent, check_revision, live_version
 from .projects import ProjectRead
-from .storage import Conversation, Database, User
+from .storage import Conversation, Database, User, utc
 from .workspace import router as workspace_router
 
 
@@ -65,6 +67,11 @@ class ConversationUpdate(BaseModel):
     title: str | None = Field(default=None, min_length=1, max_length=120, pattern=r"\S")
     pinned: bool | None = None
     archived: bool | None = None
+
+
+class ConversationSearch(BaseModel, extra="forbid"):
+    query: str = Field(min_length=1, max_length=256, pattern=r"\S")
+    archived: bool = False
 
 
 class ConversationFork(BaseModel):
@@ -225,6 +232,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def health() -> dict[str, str]:
         return {"status": "ok"}
 
+    @app.get("/api/ready", responses={503: {"model": APIError}})
+    async def ready() -> dict[str, str]:
+        try:
+            async with asyncio.timeout(2), db.engine.connect() as connection:
+                await connection.execute(select(1))
+        except Exception:
+            # Driver failures can include credentials or hostnames.
+            raise HTTPException(503, "数据库暂不可用") from None
+        return {"status": "ok"}
+
     @app.get("/api/me", response_model=UserRead)
     async def me(user: Annotated[User, Depends(auth.current_user)]):
         return user
@@ -242,15 +259,40 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/api/conversations", response_model=list[ConversationRead])
     async def conversations(user: Annotated[User, Depends(auth.current_user)]):
+        latest = (
+            select(Task.conversation_id, func.max(Task.created_at).label("requested"))
+            .where(Task.owner_id == user.id, Task.parent_id.is_(None))
+            .group_by(Task.conversation_id)
+            .subquery()
+        )
         async with db.sessions() as session:
-            rows = (
-                await session.scalars(
-                    select(Conversation)
-                    .where(Conversation.user_id == user.id)
-                    .order_by(Conversation.created_at.desc())
-                )
-            ).all()
-        return [read(row) for row in rows]
+            rows = await session.execute(
+                select(Conversation, latest.c.requested)
+                .options(defer(Conversation.legacy_messages))
+                .outerjoin(latest, latest.c.conversation_id == Conversation.id)
+                .where(Conversation.user_id == user.id)
+            )
+
+        # Empty conversations and newly forked histories have no request yet.
+        def recency(row):
+            chat, requested = row
+            try:
+                stamp = utc(requested or datetime.fromisoformat(chat.created_at))
+            except ValueError:
+                stamp = utc(datetime.min)
+            return stamp, chat.id
+
+        return [read(chat) for chat, _ in sorted(rows, key=recency, reverse=True)]
+
+    @app.post("/api/conversations/search")
+    async def search_conversations(
+        body: ConversationSearch,
+        user: Annotated[User, Depends(auth.current_user)],
+        request: Request,
+    ) -> list[str]:
+        return await search_conversations_for(
+            manager, user.id, body.query, body.archived, request.is_disconnected
+        )
 
     @app.post("/api/conversations", response_model=ConversationRead, status_code=201)
     async def create_conversation(
@@ -414,10 +456,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/api/model")
     async def model(user: Annotated[User, Depends(auth.current_user)]) -> dict:
-        profiles = settings.model_profiles()
-        default = settings.resolve_model().key if profiles else None
+        profiles, default, _ = settings.model_catalog()
         return {
-            "default_model": default,
+            "default_model": default if profiles else None,
             "models": [
                 {
                     "id": p.key,

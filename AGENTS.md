@@ -19,7 +19,7 @@ FastAPI owns authentication, versions, task ownership, delegation, answers, and 
 
 Run `make setup` to install locked dependencies and prepare PostgreSQL and the sandbox image. Configure `.env`, then use `make dev` for hot reload or `make run` for a built single-service application. Ctrl+C stops the application; PostgreSQL remains running. `docker compose stop db` stops it without deleting data.
 
-Run `make check` for lint, types, formatting, and API drift. Run `make test` for builds, pytest, and Vitest. Use `make test-platform-recovery` with disposable PostgreSQL and `make test-sandbox` with a local Docker engine configured for runsc. Live model targets incur provider charges. Regenerate contracts with `./scripts/generate-api.sh` after API changes.
+Run `./scripts/check.sh` for static checks and API drift, then `./scripts/test.sh` for builds and deterministic tests. After API changes run `./scripts/generate-api.sh`. Use `./scripts/acceptance/recovery.sh` for disposable PostgreSQL and DBOS recovery or `./scripts/acceptance/sandbox.sh` for gVisor and restore. For other scenarios see `scripts/acceptance/README.md`. Live model checks incur provider charges.
 
 ## Coding & Testing
 

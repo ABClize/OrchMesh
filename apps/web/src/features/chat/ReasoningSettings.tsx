@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Check, ChevronDown, LoaderCircle, Zap } from "lucide-react";
 import { EntityIcon } from "@/components/entity-icon";
 import { Button } from "@/components/ui/button";
@@ -14,13 +14,9 @@ import {
   DropdownMenuRadioItem,
   DropdownMenuSeparator,
 } from "@/components/ui/dropdown-menu";
+import type { useChatModels } from "./useChatModels";
 import { api } from "@/lib/api";
 
-type ModelInfo = {
-  id: string;
-  name: string;
-  efforts: { id: string; label: string }[];
-};
 const labels: Record<string, string> = {
   default: "自动",
   off: "关闭",
@@ -33,22 +29,27 @@ const labels: Record<string, string> = {
 };
 const descriptions: Record<string, string> = {
   default: "使用模型默认策略",
-  off: "直接回答，减少等待",
+  off: "直接回答，适合日常对话",
+  minimal: "少量推理，适合改写或提取信息",
+  low: "适合简单归纳和比较",
+  medium: "兼顾分析深度和响应速度",
   high: "深入分析复杂任务",
+  xhigh: "适合多步推理，可能需要更长时间",
+  max: "使用最高推理强度，可能增加用量",
 };
 
 /** Composer controls share the model capability query; only configured efforts are actionable. */
 export function ReasoningSettings({
   id,
   value,
-  modelId,
+  catalog,
   onModelChange,
   running,
   onChange,
 }: {
   id?: string;
   value: string;
-  modelId?: string | null;
+  catalog: ReturnType<typeof useChatModels>;
   onModelChange?: (value: string) => void;
   running: boolean;
   onChange?: (value: string) => void;
@@ -56,19 +57,7 @@ export function ReasoningSettings({
   const [modelOpen, setModelOpen] = useState(false);
   const [open, setOpen] = useState(false);
   const query = useQueryClient();
-  const info = useQuery({
-    queryKey: ["model"],
-    staleTime: 60000,
-    refetchOnWindowFocus: true,
-    refetchInterval: 30000,
-    retry: 2,
-    retryDelay: 1500,
-    queryFn: async () => {
-      const { data, error } = await api.GET("/api/model");
-      if (error || !data) throw new Error("模型能力暂不可用");
-      return data as { default_model: string | null; models: ModelInfo[] };
-    },
-  });
+  const { info, selected } = catalog;
   const change = useMutation({
     mutationKey: ["model-preference", id ?? "draft"],
     mutationFn: async (preference: {
@@ -98,9 +87,26 @@ export function ReasoningSettings({
       setModelOpen(false);
     },
   });
-  const selected = info.data?.models.find(
-    (m) => m.id === (modelId || info.data.default_model),
-  );
+  if (info.data?.models.length === 0) {
+    const admin = query.getQueryData<{ is_superuser: boolean }>([
+      "me",
+    ])?.is_superuser;
+    return (
+      <span role="status" className="text-sm text-muted-foreground">
+        尚未配置模型，
+        {admin ? (
+          <a
+            className="text-foreground underline underline-offset-4"
+            href="#/admin/models"
+          >
+            添加模型
+          </a>
+        ) : (
+          "请联系管理员。"
+        )}
+      </span>
+    );
+  }
   const efforts = [
     { id: "default", label: "自动" },
     ...(selected?.efforts ?? []).filter((e) => e.id !== "default"),

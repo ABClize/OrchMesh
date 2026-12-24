@@ -91,7 +91,7 @@ test.each(["agent-creator", "skill-creator"])(
     const builtin = {
       ...draft,
       kind: "published" as const,
-      id: `builtin:${name}`,
+      id: name === "skill-creator" ? "catalog-uuid" : `builtin:${name}`,
       revision: "published-version",
       description: "Built-in creator",
     };
@@ -103,9 +103,10 @@ test.each(["agent-creator", "skill-creator"])(
       target: { value: "/", selectionStart: 1, selectionEnd: 1 },
     });
     fireEvent.select(input);
-    fireEvent.click(
-      await screen.findByRole("option", { name: /Built-in creator/ }),
-    );
+    expect(await screen.findByText(skill.description)).toBeVisible();
+    const label =
+      name === "skill-creator" ? /创建或改进技能/ : /Built-in creator/;
+    fireEvent.click(await screen.findByRole("option", { name: label }));
     expect(selected).toHaveBeenCalledWith(builtin);
     expect(nativeSkillText(input.value)).toBe(`/${name} `);
     expect(

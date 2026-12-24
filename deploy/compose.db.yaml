@@ -1,0 +1,39 @@
+services:
+  db:
+    image: postgres:16.10
+    runtime: runc
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: orchmesh
+      POSTGRES_PASSWORD: &password ${ORCHMESH_DB_PASSWORD:?Set ORCHMESH_DB_PASSWORD or ORCHMESH_DATABASE_URL}
+    configs:
+      - source: initial_roles
+        target: /docker-entrypoint-initdb.d/01-roles.sql
+    volumes:
+      - postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "orchmesh", "-d", "orchmesh"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  app:
+    depends_on:
+      db: {condition: service_healthy}
+    environment:
+      ORCHMESH_DATABASE_URL: ""
+      ORCHMESH_DB_HOST: db
+      ORCHMESH_DB_PORT: 5432
+      ORCHMESH_DB_PASSWORD: *password
+
+configs:
+  # Only on the first start of a fresh PG volume. Administration stays local.
+  initial_roles:
+    content: |
+      \getenv password POSTGRES_PASSWORD
+      CREATE ROLE orchmesh LOGIN PASSWORD :'password';
+      ALTER DATABASE orchmesh OWNER TO orchmesh;
+      ALTER ROLE postgres PASSWORD NULL;
+
+volumes:
+  postgres:

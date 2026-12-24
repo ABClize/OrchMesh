@@ -1,14 +1,10 @@
 """Owner-scoped MCP configuration and read-only connection tests."""
 
-import base64
-import hashlib
-import json
 import re
 import uuid
 from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
-from cryptography.fernet import Fernet
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
 from sqlalchemy import select
@@ -17,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..config import Settings
 from ..storage import AgentMcpAccess, McpServer, User
+from .mcp_config import cipher, decrypt, encrypt
 from .mcp_grants import connection_grant, owned_servers, reviewed_servers
 
 ConnectionId = Annotated[str, Field(min_length=1, max_length=64)]
@@ -65,22 +62,6 @@ class McpWrite(BaseModel):
 
 class McpState(McpBinding):
     enabled: bool
-
-
-def cipher(settings):
-    key = hashlib.sha256((settings.secret() + ":mcp-config-v1").encode()).digest()
-    return Fernet(base64.urlsafe_b64encode(key))
-
-
-def encrypt(settings, config):
-    return cipher(settings).encrypt(json.dumps(config).encode()).decode()
-
-
-def decrypt(settings, item):
-    config = json.loads(cipher(settings).decrypt(item.encrypted_config.encode()))
-    config.setdefault("transport", "streamable-http")
-    config.setdefault("toolLoading", "eager")
-    return config
 
 
 def revoke_personal_access(access: AgentMcpAccess) -> None:

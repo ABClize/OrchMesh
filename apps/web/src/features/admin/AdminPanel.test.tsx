@@ -14,7 +14,8 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import type { components } from "@/lib/api-schema";
 import { platformRequest } from "@/lib/platform";
-import { AdminPanel } from "./AdminPanel";
+import { useState } from "react";
+import { AdminPanel, type AdminSection } from "./AdminPanel";
 import type { Row } from "./types";
 
 vi.mock("@/lib/platform", () => ({ platformRequest: vi.fn() }));
@@ -158,6 +159,10 @@ afterEach(() => {
   vi.resetAllMocks();
   HTMLElement.prototype.scrollIntoView = originalScrollIntoView;
 });
+function ControlledPanel() {
+  const [section, setSection] = useState<AdminSection>("overview");
+  return <AdminPanel section={section} onSectionChange={setSection} />;
+}
 function mount() {
   const query = new QueryClient({
     defaultOptions: { queries: { retry: false } },
@@ -166,7 +171,7 @@ function mount() {
   render(
     <QueryClientProvider client={query}>
       <TooltipProvider>
-        <AdminPanel />
+        <ControlledPanel />
       </TooltipProvider>
     </QueryClientProvider>,
   );

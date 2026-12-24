@@ -86,10 +86,12 @@ vi.mock("@/components/assistant-ui/elements/thread.aui", async () => {
     Thread: ({
       components,
       composerActions,
+      composerHeader,
       readOnly,
     }: {
       components: { AssistantMessageFooter?: Footer };
       composerActions: React.ReactNode;
+      composerHeader: React.ReactNode;
       readOnly: boolean;
     }) => {
       useEffect(() => {
@@ -102,6 +104,7 @@ vi.mock("@/components/assistant-ui/elements/thread.aui", async () => {
           </ThreadPrimitive.Messages>
           {!readOnly && (
             <ComposerPrimitive.Root>
+              {composerHeader}
               {composerActions}
               <QuoteForTest />
               <ComposerPrimitive.Quote>
@@ -205,6 +208,10 @@ function page(
 ) {
   const query = new QueryClient({
     defaultOptions: { queries: { retry: false } },
+  });
+  query.setQueryData(["model"], {
+    default_model: "fast",
+    models: [{ id: "fast", name: "Fast", efforts: [] }],
   });
   clients.push(query);
   function Layout() {
@@ -504,6 +511,113 @@ test("upload refreshes the list without granting access and selections stay in t
     await screen.findByRole("checkbox", { name: /报价.csv/ }),
   ).not.toBeChecked();
 });
+
+test("closing the attachment menu cannot submit a draft by button or Enter during upload", async () => {
+  snapshot = { ...snapshot, status: "succeeded" };
+  let finish!: () => void;
+  const upload = new Promise((resolve) => {
+    finish = () => resolve({ id: "invoice", name: "发票.pdf" });
+  });
+  vi.mocked(platformRequest).mockImplementation(async (path, method) => {
+    if (method === "POST") return upload;
+    return path.includes("/inputs") ? [] : { skills: [] };
+  });
+  page();
+  await screen.findByText("历史回复");
+  const input = screen.getByRole("textbox", { name: "草稿" });
+  const button = screen.getByRole("button", { name: "发送测试" });
+  fireEvent.change(input, { target: { value: "分析发票" } });
+  expect(button).toBeEnabled();
+  fireEvent.click(screen.getByRole("button", { name: "添加附件" }));
+  const picker = await screen.findByLabelText(/上传任务附件/);
+  fireEvent.change(picker, {
+    target: { files: [new File(["42"], "发票.pdf")] },
+  });
+  expect(screen.getByLabelText("任务附件")).toHaveTextContent(/正在上传/);
+  fireEvent.keyDown(picker, { key: "Escape" });
+  expect(screen.queryByLabelText("任务附件")).toBeNull();
+  expect(button).toBeDisabled();
+  expect(screen.getByText("发票.pdf")).toBeVisible();
+  expect(screen.getByText(/正在上传/)).toBeVisible();
+  fireEvent.click(button);
+  fireEvent.keyDown(input, { key: "Enter" });
+  expect(send).not.toHaveBeenCalled();
+  expect(input).toHaveValue("分析发票");
+  await act(async () => finish());
+  expect(screen.getByText(/已上传/)).toBeVisible();
+  expect(button).toBeEnabled();
+  expect(send).not.toHaveBeenCalled();
+  fireEvent.keyDown(input, { key: "Enter" });
+  await waitFor(() => expect(send).toHaveBeenCalledOnce());
+  expect(send.mock.calls[0][5]).toEqual([]);
+  expect(screen.queryByText("发票.pdf")).toBeNull();
+});
+
+test("new uploads with the same name remain distinguishable and unselected for delegation", async () => {
+  snapshot = { ...snapshot, status: "succeeded" };
+  const uploaded: { id: string; name: string; size: number }[] = [];
+  vi.mocked(platformRequest).mockImplementation(async (path, method) => {
+    if (method === "POST") {
+      const file = { id: `file-${uploaded.length}`, name: "报价.csv", size: 2 };
+      uploaded.push(file);
+      return file;
+    }
+    return path.includes("/inputs") ? [...uploaded] : { skills: [] };
+  });
+  page();
+  await screen.findByText("历史回复");
+  fireEvent.click(screen.getByRole("button", { name: "添加附件" }));
+  fireEvent.change(await screen.findByLabelText(/上传任务附件/), {
+    target: {
+      files: [new File(["10"], "报价.csv"), new File(["20"], "报价.csv")],
+    },
+  });
+  await waitFor(() => expect(screen.getAllByRole("checkbox")).toHaveLength(2));
+  for (const id of ["file-0", "file-1"]) {
+    expect(
+      screen.getByRole("checkbox", { name: new RegExp(`报价.csv.*#${id}`) }),
+    ).not.toBeChecked();
+  }
+});
+
+test.each(["retry", "remove"])(
+  "an upload error keeps the prompt blocked until the user chooses to %s",
+  async (action) => {
+    snapshot = { ...snapshot, status: "succeeded" };
+    let attempts = 0;
+    vi.mocked(platformRequest).mockImplementation(async (path, method) => {
+      if (method === "POST") {
+        if (++attempts === 1) throw new Error("连接中断");
+        return { id: "invoice", name: "发票.pdf" };
+      }
+      return path.includes("/inputs") ? [] : { skills: [] };
+    });
+    page();
+    await screen.findByText("历史回复");
+    const input = screen.getByRole("textbox", { name: "草稿" });
+    const button = screen.getByRole("button", { name: "发送测试" });
+    fireEvent.change(input, { target: { value: "分析发票" } });
+    fireEvent.click(screen.getByRole("button", { name: "添加附件" }));
+    const picker = await screen.findByLabelText(/上传任务附件/);
+    fireEvent.change(picker, {
+      target: { files: [new File(["42"], "发票.pdf")] },
+    });
+    fireEvent.keyDown(picker, { key: "Escape" });
+    expect(await screen.findByText(/连接中断/)).toBeVisible();
+    expect(button).toBeDisabled();
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(input).toHaveValue("分析发票");
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: action === "retry" ? "重试上传 发票.pdf" : "移除 发票.pdf",
+      }),
+    );
+    await waitFor(() => expect(button).toBeEnabled());
+    expect(screen.queryByText(/连接中断/)).toBeNull();
+    expect(attempts).toBe(action === "retry" ? 2 : 1);
+    expect(send).not.toHaveBeenCalled();
+  },
+);
 
 test("assistants without collaboration only list uploads", async () => {
   snapshot = { ...snapshot, status: "succeeded" };

@@ -9,6 +9,7 @@ import {
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useState } from "react";
+import { useChatModels } from "./useChatModels";
 import { ReasoningSettings } from "./ReasoningSettings";
 import { api } from "@/lib/api";
 vi.mock("@/lib/api", () => ({ api: { GET: vi.fn(), PUT: vi.fn() } }));
@@ -54,7 +55,11 @@ afterEach(() => {
 const catalog = {
   default_model: "fast",
   models: [
-    { id: "fast", name: "Fast", efforts: [{ id: "high", label: "high" }] },
+    {
+      id: "fast",
+      name: "Fast",
+      efforts: ["off", "low", "high", "xhigh"].map((id) => ({ id, label: id })),
+    },
     { id: "plain", name: "Plain", efforts: [] },
   ],
 };
@@ -85,7 +90,7 @@ test("draft model switch resets unsupported effort and removes unavailable optio
     return (
       <ReasoningSettings
         value={effort}
-        modelId={model}
+        catalog={useChatModels(model)}
         onChange={setEffort}
         onModelChange={setModel}
         running={false}
@@ -93,6 +98,8 @@ test("draft model switch resets unsupported effort and removes unavailable optio
     );
   }
   setup(<Draft />);
+  expect(await screen.findByRole("button", { name: /^低.*简单/ })).toBeTruthy();
+  expect(screen.getByRole("button", { name: /^极高.*多步/ })).toBeTruthy();
   fireEvent.click(await screen.findByRole("button", { name: "Plain" }));
   await waitFor(() =>
     expect(
@@ -107,14 +114,17 @@ test("failed persisted model change retains current selection and reports failur
     error: { detail: "busy" },
     response: new Response(null, { status: 409 }),
   } as never);
-  setup(
-    <ReasoningSettings
-      id="conversation"
-      value="high"
-      modelId="fast"
-      running={false}
-    />,
-  );
+  function Existing() {
+    return (
+      <ReasoningSettings
+        id="conversation"
+        value="high"
+        catalog={useChatModels("fast")}
+        running={false}
+      />
+    );
+  }
+  setup(<Existing />);
   fireEvent.click(await screen.findByRole("button", { name: "Plain" }));
   await screen.findAllByRole("alert");
   expect(screen.getByLabelText("选择模型").textContent).toContain("Fast");
@@ -126,3 +136,34 @@ test("failed persisted model change retains current selection and reports failur
     },
   );
 });
+
+test.each([true, false])(
+  "without models, guide the signed-in role (admin=%s)",
+  async (admin) => {
+    const query = new QueryClient();
+    query.setQueryData(["me"], { is_superuser: admin });
+    query.setQueryData(["model"], { default_model: null, models: [] });
+    function Empty() {
+      return (
+        <ReasoningSettings
+          catalog={useChatModels()}
+          value="default"
+          running={false}
+        />
+      );
+    }
+    render(
+      <QueryClientProvider client={query}>
+        <Empty />
+      </QueryClientProvider>,
+    );
+    if (admin)
+      expect(
+        screen.getByRole("link", { name: "添加模型" }).getAttribute("href"),
+      ).toBe("#/admin/models");
+    else {
+      expect(screen.getByText(/联系管理员/)).toBeTruthy();
+      expect(screen.queryByRole("link")).toBeNull();
+    }
+  },
+);

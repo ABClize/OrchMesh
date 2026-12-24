@@ -21,11 +21,10 @@ class InputTooLarge(ValueError):
 
 
 def is_prompt(message: ModelMessage) -> bool:
-    """ToolReturn.content can add a UserPromptPart to a tool response."""
+    """Framework notes may precede the prompt and tool returns may carry user data."""
     return (
         isinstance(message, ModelRequest)
-        and bool(message.parts)
-        and isinstance(message.parts[0], UserPromptPart)
+        and any(isinstance(p, UserPromptPart) for p in message.parts)
         and not any(
             isinstance(p, (ToolReturnPart, RetryPromptPart)) for p in message.parts
         )

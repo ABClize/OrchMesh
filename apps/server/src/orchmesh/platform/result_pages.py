@@ -8,17 +8,6 @@ from pydantic import AliasPath
 from pydantic_ai import ModelRetry
 from pydantic_core import PydanticUndefined
 
-_ROW = re.compile(
-    r"第\s*([1-9]\d{0,5})\s*[行条项]|\b(?:row|line|item)\s*#?([1-9]\d{0,5})\b", re.I
-)
-
-
-def requested_line(prompt: str) -> int | None:
-    rows = list(_ROW.finditer(prompt))
-    if len(rows) != 1:
-        return None
-    return int(rows[0].group(1) or rows[0].group(2))
-
 
 def literal(query: str) -> re.Pattern[str]:
     """Keep a short numeric ID from matching a different, longer ID."""
@@ -117,7 +106,6 @@ def result_page(
     line: int | None = None,
     query: str | None = None,
     json_path: list[str | int] | None = None,
-    prompt: str = "",
     source: dict | None = None,
 ) -> dict:
     """Keep the archived answer intact. Offsets count original Unicode characters."""
@@ -155,34 +143,29 @@ def result_page(
         if len(json.dumps(value, ensure_ascii=False)) > (limit or 4096):
             raise ModelRetry("字段过大，请选择更具体的字段。")
         return {"found": True, "result": value, "json_path": json_path}
-    if offset is None:
-        inferred = requested_line(prompt) if not query else None
-        number = line or inferred
-        if number or query:
-            if number:
-                start = line_start(summary, number)
-            else:
-                match = literal(query or "").search(summary)
-                start = match.start() if match else None
-            if start is not None and start >= 0:
-                end = summary.find("\n", start)
-                end = total if end < 0 else end
-                if query:
-                    start = max(
-                        summary.rfind("\n", 0, start) + 1,
-                        start - (limit or RESULT_PAGE_CHARS) // 4,
-                    )
-                stop = min(end, start + (limit or RESULT_PAGE_CHARS))
-                return {
-                    "found": True,
-                    "result": summary[start:stop],
-                    "offset": start,
-                    "result_chars": total,
-                    "next_offset": stop if stop < end else None,
-                    **({"line": number} if number else {}),
-                }
-            if line or query or _LABEL.search(summary):
-                return {"found": False, "result": None, "result_chars": total}
+    if line is not None or query:
+        if line is not None:
+            start = line_start(summary, line)
+        else:
+            match = literal(query or "").search(summary)
+            start = match.start() if match else None
+        if start is None:
+            return {"found": False, "result": None, "result_chars": total}
+        size = limit or RESULT_PAGE_CHARS
+        end = summary.find("\n", start)
+        if end < 0:
+            end = total
+        if query:
+            start = max(summary.rfind("\n", 0, start) + 1, start - size // 4)
+        stop = min(end, start + size)
+        return {
+            "found": True,
+            "result": summary[start:stop],
+            "offset": start,
+            "result_chars": total,
+            "next_offset": stop if stop < end else None,
+            **({"line": line} if line is not None else {}),
+        }
     if offset is None and limit is None:
         if total <= RESULT_PAGE_CHARS:
             return {"result": summary}

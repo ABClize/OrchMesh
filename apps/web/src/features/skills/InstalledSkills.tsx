@@ -14,6 +14,7 @@ import {
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { LoadingNotice } from "@/components/loading-notice";
 import { DeleteSkillDialog } from "./DeleteSkillDialog";
+import { skillDescription } from "./catalog";
 
 export type InstalledSkill = {
   id: string;
@@ -89,7 +90,7 @@ export function InstalledSkills({ onView }: { onView?: (id: string) => void }) {
                   </Badge>
                 </CardTitle>
                 <CardDescription className="line-clamp-3">
-                  {item.description}
+                  {skillDescription(item)}
                 </CardDescription>
               </CardHeader>
               <CardContent className="mt-auto flex flex-col gap-3">

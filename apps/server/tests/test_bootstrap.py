@@ -28,6 +28,15 @@ async def configured(tmp_path):
     await db.engine.dispose()
 
 
+async def test_empty_install_needs_admin_only_on_first_start(configured):
+    settings, db = configured
+    blank = Settings(_env_file=None, data_dir=settings.data_dir)
+    with pytest.raises(ValueError, match="ORCHMESH_BOOTSTRAP_ADMIN_EMAIL.*PASSWORD"):
+        await bootstrap(db, blank)
+    await bootstrap(db, settings)
+    await bootstrap(db, blank)
+
+
 async def test_bootstrap_preserves_hash_and_does_not_write_user_model_keys(configured):
     settings, db = configured
     await bootstrap(db, settings)

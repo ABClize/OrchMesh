@@ -252,11 +252,30 @@ async def test_input_copy_requires_grant_and_preserves_bom_crlf_and_binary(
         assert await artifacts.verified_bytes(tmp_path, item) == content
 
 
+async def test_only_explicit_selectors_narrow_a_report(app):
+    async with aclosing(await authenticated(app)) as client:
+        service, root, child = await series(
+            app, client, 1, prompt="不要只看第 2 行，请核对整份报价。"
+        )
+        report = "报价\n上海 42\n广州 38"
+        async with service.db.sessions.begin() as session:
+            await finish(session, service, child, "succeeded", {"summary": report})
+        args = {"task_id": child.task_id}
+        full = await invoke(service, root, "get_task_result", args)
+        assert full["result"] == report
+        row = await invoke(service, root, "get_task_result", {**args, "line": 2})
+        assert row["result"] == "上海 42"
+        match = await invoke(
+            service, root, "get_task_result", {**args, "query": "广州"}
+        )
+        assert match["result"] == "广州 38"
+
+
 def test_targeted_pages_do_not_guess_missing_or_duplicate_labels():
     doc = "title\nLine 01 | A\nLine 03 | C\nLine 03 | D\nLine 04 | B-91\nLine 05 | B-9"
     for line in (2, 3, 6):
         assert not result_page(doc, None, None, line=line)["found"]
-    page = result_page(doc, None, 2000, prompt="请核实第 4 行编号")
+    page = result_page(doc, None, 2000, line=4)
     assert page["result"] == "Line 04 | B-91" and page["next_offset"] is None
     assert result_page(doc, None, None, query="B-9")["result"] == "Line 05 | B-9"
     assert result_page("a\n第3批\nc", None, None, line=3)["result"] == "c"

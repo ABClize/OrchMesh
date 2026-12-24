@@ -10,9 +10,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
 from ..storage import Task
-from .artifacts import borrowed_sources
 from .dispatch import Dispatch
 from .lifecycle import stop_tree
+from .sharing import borrowed_sources
 
 
 async def stop_affected(

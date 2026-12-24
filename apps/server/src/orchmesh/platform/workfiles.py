@@ -159,7 +159,7 @@ with open(path,'rb') as f:
 async def read_guest(ws: Workspace, path: str, limit: int) -> bytes:
     # Keep transfers below the command output cap. Bound the result even if the guest
     # lies about file size or replaces a file with an infinite stream.
-    chunk = 384 * 1024
+    chunk = 6 * 1024**2  # 8 MiB base64, below Harness's 10 MiB output cap.
     data = bytearray()
     size = None
     while size is None or len(data) < size:

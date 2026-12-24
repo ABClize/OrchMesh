@@ -51,7 +51,7 @@
 
 **从备份还原时**，请在服务关闭期间执行 [`orchmesh finalize-restore`](docs/development/task-runtime-v2.md#离线还原后重置-mcp-授权)，避免恢复备份后已经撤销的 MCP 权限。普通重启和原库故障接管保留授权，无需执行。
 
-准备 Python 3.12、uv、Node.js 24.x（见 [`.node-version`](.node-version)）、npm、Docker Compose、Buildx 和模型服务密钥。先按[安装指南](docs/development/gvisor-install.md)在 Linux Docker 或 Mac 的 OrbStack 引擎注册 `runsc`，使用非 root 账号运行。systrap 无需 KVM。纯聊天或查阅绑定的 Skill 不启动沙盒。
+准备 Python 3.12、uv、Node.js 24.x（见 [`.node-version`](.node-version)）、npm、Docker Compose 和 Buildx。先按[安装指南](docs/development/gvisor-install.md)在 Linux Docker 或 Mac 的 OrbStack 引擎注册 `runsc`，使用非 root 账号运行。systrap 无需 KVM。纯聊天或查阅绑定的 Skill 不启动沙盒。
 
 **1. 安装**
 
@@ -63,19 +63,16 @@ make setup
 
 `make setup` 会安装锁定依赖、生成私有 `.env`、启动本地 PostgreSQL 并构建沙盒镜像。要用外部 PostgreSQL，请先从 [`.env.example`](.env.example) 创建 `.env` 并填写 `ORCHMESH_DATABASE_URL`。
 
-**2. 配置模型和账号**
+**2. 创建首个管理员**
 
-打开项目根目录的 `.env`，填入自己的管理员账号和模型配置。
+首次安装只需在根目录的 `.env` 填写两项。密码至少 12 位，含空格或 `#` 时用引号包住。保留自动生成的数据库密码。
 
 ```dotenv
 ORCHMESH_BOOTSTRAP_ADMIN_EMAIL=you@example.com
 ORCHMESH_BOOTSTRAP_ADMIN_PASSWORD='use-a-unique-long-password'
-ORCHMESH_MODEL_BASE_URL=https://your-provider.example/v1
-ORCHMESH_MODEL_API_KEY='your-model-key'
-ORCHMESH_MODEL_ID=your-model-id
 ```
 
-管理员密码至少 12 位。模型地址填写 API 基址，不包含 `/chat/completions` 或 `/responses`。默认使用 Chat Completions 接口；如果模型使用 Responses 接口，添加 `ORCHMESH_MODEL_API=openai-responses`。
+运行 `make config` 预览下次启动配置。首次看到模型未配置时，可以继续启动。已有管理员的密码不会随 `.env` 改动。
 
 **3. 开始使用**
 
@@ -83,17 +80,23 @@ ORCHMESH_MODEL_ID=your-model-id
 make run
 ```
 
-打开 [http://127.0.0.1:8000](http://127.0.0.1:8000)，使用刚才配置的管理员账号登录。
+打开 [http://127.0.0.1:8000](http://127.0.0.1:8000)，使用管理员账号登录。在「管理后台 → 模型配置」添加模型，选厂商后核对协议和基址，填写显示名称、模型 ID 和密钥。百炼需填写自己的业务空间地址。「检查配置」在本地完成，「测试连接」会发送一条可能计费的请求。也可在启动前[通过环境变量配置模型](docs/development/task-runtime-v2.md#配置说明)。
 
-可以上传一份 Markdown 文档，试试下面的请求。
+新对话可以直接点「添加附件」选择一份 Markdown 文档，输入下面的请求，点击发送。文件上传完成后才会启动任务。在同一标签页去智能体库或技能库看看，再回到原草稿，附件、模型和思考强度都会保留。刷新整个页面后需要重新选择未发送的附件。
 
 > 阅读这份文档，整理出要点，保存成一份 Markdown 摘要供我下载。
+
+部分附件上传失败时，直接重发会跳过已确认上传的文件。若显示「上传结果未知」，直接重发可能重复上传。可以点「换新对话，重选附件」，输入的文字会保留，原对话里的文件不会带到新对话。
 
 接着在同一对话里让助手修改摘要，检查上一轮的文件是否能继续用。也可以试试创建智能体。
 
 > 帮我创建一个文档校对助手，检查错别字和语句不通顺的地方，尽量保留原来的表达。
 
 ## 💬 日常使用
+
+**查找对话**
+
+置顶对话在最前面，其余按最近发送时间排列。在最近对话或归档中输入关键词可即时筛选标题，按回车或点「搜正文」还能匹配提问、引用和助手的可见回复。
 
 **创建与分享**
 
@@ -145,7 +148,7 @@ Streamable HTTP 和 SSE 连接都默认加载全部工具。工具较多时，�
 
 **切换模型**
 
-管理员在「模型设置」中添加、编辑和测试模型，保存后即可在新任务中使用。在「提示词设置」中可以调整助手的默认指令。更多选项见 [`.env.example`](.env.example)。
+在「模型配置」中查看运行配置及来源，按需启用网页搜索。**模型与搜索分别保存，后台保存的各项优先于环境变量和 `.env`**。搜索默认关闭，使用独立密钥。模型和搜索默认跟随进程或系统的 HTTP(S) 代理，回环地址直连。数据库、代理、并发与沙盒参数见[配置说明](docs/development/task-runtime-v2.md#配置说明)。
 
 **添加用户**
 
@@ -159,22 +162,15 @@ OrchMesh 面向个人或小型可信团队，按单机、单业务进程部署�
 
 ## 🛠️ 开发
 
-继续 V2 重构前，先看[当前进度、剩余待办与 macOS 兼容性评估](docs/development/runtime-refactor-handoff.md)。
+在仓库根目录运行 `make` 可随时查看常用命令。
 
-```bash
-make dev      # 启动前后端开发服务
-make check    # 检查代码风格、类型和 API 定义
-make test     # 构建并运行测试
-make test-platform-recovery  # 临时数据库、事务、协作与故障恢复
-make test-sandbox             # gVisor 沙盒、退出证明与跨任务文件
-make test-restore             # 离线还原、MCP 重新授权与新沙盒续用文件
-make test-live-access         # 双账号授权与委派隔离，产生真实模型用量
-make benchmark-reuse          # 自主复用与共享边界对照，产生真实模型用量
-make benchmark-history        # 52 轮模拟对话的 DBOS 存储量
-```
+| 命令 | 用途 |
+| --- | --- |
+| `make setup` | 首次安装或升级依赖，准备数据库与沙盒镜像 |
+| `make config` | 离线检查配置来源和待补项 |
+| `make dev` | 热更新开发，打开终端提示的开发页面，默认 [5173](http://127.0.0.1:5173) |
+| `make run` | 构建并运行单服务，默认 [8000](http://127.0.0.1:8000) |
 
-开发模式访问 [http://127.0.0.1:5173](http://127.0.0.1:5173)。修改 API 后，运行 `./scripts/generate-api.sh` 更新前端类型。
+按 Ctrl+C 停止应用。本地数据库可用 `docker compose stop db` 停止，下次启动应用会自动拉起。已配置外部数据库时，应用只连接该库。若已有本地数据但丢失配置，请恢复原数据库密码。
 
-按 Ctrl+C 停止应用。数据库独立运行，需要时用 `docker compose stop db` 停止。
-
-开发前请阅读[当前架构](docs/architecture/agent-platform-v2.md)、[术语表](GLOSSARY.md)和[运行与验收记录](docs/development/task-runtime-v2.md)。[真实模型协作对照](docs/development/live-reuse-20261222.md)记录了任务发现、复用和私有回答的实测表现。
+修改代码前参考[架构](docs/architecture/agent-platform-v2.md)和[术语表](GLOSSARY.md)。修改 API 后运行 `./scripts/generate-api.sh`。自动检查见[验收脚本](scripts/acceptance/README.md)，升级与故障处理见[运行手册](docs/development/task-runtime-v2.md)，重构进度见[交接记录](docs/development/runtime-refactor-handoff.md)。

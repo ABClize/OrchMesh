@@ -277,6 +277,7 @@ async def record_evidence(
     mcp_wrapped: bool = False,
     verify: Callable[[AsyncSession, Task], Awaitable[dict]] | None = None,
     via_lookup: bool = False,
+    apply_write: Callable[[AsyncSession, Task], Awaitable[None]] | None = None,
 ):
     """A late receipt may close its review. It cannot resurrect a revoked writer."""
 
@@ -311,6 +312,9 @@ async def record_evidence(
         if op.receipt is not None:
             assert saved is not None
             return saved["result"]
+        # Only a new, unacknowledged result may advance state with its receipt.
+        if apply_write and saved is None and not task.stop_requested_at:
+            await apply_write(session, task)
         op.receipt = {
             "result": result,
             **({"via_lookup": True} if via_lookup else {}),

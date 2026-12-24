@@ -431,3 +431,23 @@ test.each(["network", "server", "rejected"])(
     expect(post).toHaveBeenCalledTimes(2);
   },
 );
+
+test("first send rejects an oversized prompt before creating an empty chat", async () => {
+  const post = vi
+    .spyOn(api, "POST")
+    .mockRejectedValue(new Error("unexpected request"));
+  await expect(createDraftSender()("字".repeat(32001))).rejects.toThrow(
+    /消息.*32,000/,
+  );
+  expect(post).not.toHaveBeenCalled();
+});
+
+test("the server can identify an oversized quote without blaming the network", async () => {
+  vi.spyOn(api, "POST").mockResolvedValue({
+    error: { detail: [{ loc: ["body", "quote"], type: "string_too_long" }] },
+    response: new Response(null, { status: 422 }),
+  } as never);
+  await expect(
+    sendPrompt("chat", "解释", { skills: [] }, "引用"),
+  ).rejects.toThrow(/引用.*32,000/);
+});

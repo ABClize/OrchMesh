@@ -37,6 +37,7 @@ test("built-in creator skills are visible without removal controls", async () =>
     </QueryClientProvider>,
   );
   expect(await screen.findByText("agent-creator")).toBeVisible();
+  expect(screen.getByText(/创建或改进技能/)).toBeVisible();
   expect(screen.getAllByText("系统内置")).toHaveLength(2);
   expect(screen.queryByRole("button", { name: "移除" })).toBeNull();
   expect(screen.getAllByRole("button", { name: "查看" })).toHaveLength(2);

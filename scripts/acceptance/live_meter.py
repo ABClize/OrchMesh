@@ -10,7 +10,8 @@ import uvicorn
 from fastapi import FastAPI, Request, Response
 from postgres import until
 
-from orchmesh.models import http_client, is_deepseek
+from orchmesh.models import http_client
+from orchmesh.providers import vendor
 
 
 def emit(event, **values):
@@ -122,8 +123,8 @@ def meter(settings, profile, requests):
         try:
             until(lambda: server.started, "meter startup")
             spec = profile.model_dump(mode="json", exclude={"api_key"})
-            if is_deepseek(profile):
-                spec["thinking_format"] = "deepseek"
+            # The loopback meter hides the original service hostname.
+            spec["provider"] = vendor(profile)
             yield (
                 port,
                 {**spec, "base_url": f"http://127.0.0.1:{port}/v1", "api_key": token},

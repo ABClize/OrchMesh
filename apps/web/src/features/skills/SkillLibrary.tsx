@@ -37,7 +37,13 @@ import {
 import { MoreHorizontal, Pencil, RefreshCw, Trash2 } from "lucide-react";
 import { EntityIcon } from "@/components/entity-icon";
 import { SkillPage } from "./SkillPage";
-import { decode, useSkills, type Detail, type Skill } from "./catalog";
+import {
+  decode,
+  skillDescription,
+  useSkills,
+  type Detail,
+  type Skill,
+} from "./catalog";
 import { DeleteSkillDialog } from "./DeleteSkillDialog";
 import {
   EmergencyStop,
@@ -442,7 +448,7 @@ function SkillCatalogCard({
           {!skill.enabled && <Badge variant="secondary">已停用</Badge>}
         </CardTitle>
         <CardDescription className="skill-catalog-description">
-          {skill.description}
+          {skillDescription(skill)}
         </CardDescription>
       </CardHeader>
       <CardFooter className="skill-catalog-footer">
@@ -595,7 +601,7 @@ function SkillDetail({
           {item.name}{" "}
           {item.builtin && <Badge variant="outline">系统内置</Badge>}
         </CardTitle>
-        <CardDescription>{item.description}</CardDescription>
+        <CardDescription>{skillDescription(item)}</CardDescription>
       </CardHeader>
       <CardContent className="flex flex-col gap-4">
         <FieldGroup>

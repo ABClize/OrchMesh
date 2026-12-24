@@ -22,14 +22,13 @@ async def bootstrap(db: Database, settings: Settings) -> None:
             )
         )
         if not email and user is None:
-            if password or settings.model_id:
-                raise ValueError(
-                    "Configure BOOTSTRAP_ADMIN_EMAIL to create the first administrator"
-                )
-            return
+            raise ValueError(
+                "尚无管理员，请在环境配置中填写 ORCHMESH_BOOTSTRAP_ADMIN_EMAIL "
+                "和 ORCHMESH_BOOTSTRAP_ADMIN_PASSWORD（至少 12 位），然后重新启动。"
+            )
         if user is None:
             if len(password) < 12:
-                raise ValueError("Initial administrator password needs 12+ characters")
+                raise ValueError("ORCHMESH_BOOTSTRAP_ADMIN_PASSWORD 至少需要 12 位。")
             if await session.scalar(
                 select(User).where(User.__table__.c.is_superuser.is_(True))
             ):
@@ -39,7 +38,9 @@ async def bootstrap(db: Database, settings: Settings) -> None:
             try:
                 payload = UserCreate(email=email, password=password, is_superuser=True)
             except ValidationError:
-                raise ValueError("Invalid bootstrap administrator email") from None
+                raise ValueError(
+                    "请检查 ORCHMESH_BOOTSTRAP_ADMIN_EMAIL 邮箱格式。"
+                ) from None
             user = await create_account(session, payload)
         elif not user.is_superuser:
             raise ValueError(

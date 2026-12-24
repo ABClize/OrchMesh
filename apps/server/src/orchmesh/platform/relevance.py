@@ -5,7 +5,7 @@ from dataclasses import dataclass
 
 from .evidence import Branch
 from .recall import excerpt
-from .result_pages import line_start, literal, requested_line
+from .result_pages import line_start, literal
 
 # Split a Han run into overlapping phrases. The upstream BM25 tokenizer keeps
 # the entire run as one word. Never split a business identifier into its digits.
@@ -29,6 +29,18 @@ _STOP = frozenset(
         "not please give only previous earlier before"
     ).split()
 )
+
+
+_ROW = re.compile(
+    r"第\s*([1-9]\d{0,5})\s*[行条项]|\b(?:row|line|item)\s*#?([1-9]\d{0,5})\b", re.I
+)
+
+
+def _requested_line(prompt: str) -> int | None:
+    rows = list(_ROW.finditer(prompt))
+    if len(rows) != 1:
+        return None
+    return int(rows[0].group(1) or rows[0].group(2))
 
 
 def terms(query: str) -> dict[str, int]:
@@ -75,7 +87,7 @@ def select(data: Branch, prompt: str, visible: set[str]) -> list[dict]:
         if len(query) > 320:
             return []
     back = bool(_BACK.search(query))
-    number = requested_line(query)
+    number = _requested_line(query)
     words = terms(query)
     if not words and not (number or back):
         return []

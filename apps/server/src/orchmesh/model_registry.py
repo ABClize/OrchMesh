@@ -3,9 +3,38 @@
 import json
 import os
 import tempfile
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from .config import ModelProfile, Settings
+
+if TYPE_CHECKING:
+    from .storage import Database
+
+
+@asynccontextmanager
+async def model_transaction(
+    settings: Settings, db: "Database", *, editing: bool = False
+) -> AsyncIterator[AsyncSession]:
+    """Hold the catalog revision through task commit or the entire edit."""
+    if db.engine.dialect.name != "postgresql":
+        # SQLite tests have no advisory locks.
+        async with settings._model_lock, db.sessions.begin() as session:
+            yield session
+        return
+    async with db.sessions.begin() as session:
+        lock = (
+            func.pg_advisory_xact_lock if editing else func.pg_advisory_xact_lock_shared
+        )
+        await session.execute(
+            select(lock(func.hashtextextended("orchmesh.model-catalog", 0)))
+        )
+        yield session
 
 
 def catalog_path(settings: Settings) -> Path:
@@ -28,7 +57,7 @@ def write_catalog(
     settings: Settings, models: list[ModelProfile], default: str, revision: str
 ) -> None:
     # Same-directory replacement makes reads see either complete revision. Only
-    # the single API owner writes; its router serializes and checks revisions.
+    # the single API owner writes, under the catalog's exclusive lock.
     path = catalog_path(settings)
     data = {
         "default": default,
@@ -38,7 +67,11 @@ def write_catalog(
             for p in models
         ],
     }
-    fd, temporary = tempfile.mkstemp(prefix=".models-", dir=path.parent)
+    write_private(path, data)
+
+
+def write_private(path: Path, data: dict) -> None:
+    fd, temporary = tempfile.mkstemp(prefix=".config-", dir=path.parent)
     try:
         with os.fdopen(fd, "w") as stream:
             json.dump(data, stream)

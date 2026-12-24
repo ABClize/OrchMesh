@@ -483,6 +483,31 @@ def main(data, pg, image):
                 "PASS same box ID, exactly one append after worker takeover", flush=True
             )
             print("PASS rollback after removal reuses the sealed checkpoint")
+            scenario.committed.clear()
+            scenario.release.clear()
+            cid, tid = app.start("recover-disk", "lost-guest")
+            assert scenario.committed.wait(30)
+            original = db.execute(
+                "SELECT evidence FROM sandbox_binding WHERE task_id=%s", (tid,)
+            ).fetchone()["evidence"]["process"]
+            # The model already saw the append receipt. Lose the tmpfs before
+            # the next tool call, without stopping the shared Docker engine.
+            try:
+                subprocess.run(
+                    ["docker", "kill", original["id"]], check=True, capture_output=True
+                )
+            finally:
+                scenario.release.set()
+            assert app.wait(cid, tid)["result"] == "reattached"
+            replaced = guest(db, tid)
+            assert replaced["instance_id"] != original["id"]
+            assert_removed(original)
+            with zipfile.ZipFile(
+                data / "checkpoints" / (replaced["checkpoint_ref"] + ".zip")
+            ) as seed:
+                assert seed.read("count") == b"once\n"
+            assert model.actions.count("commit") == 2
+            print("PASS confirmed append survives loss of the guest before sealing")
             assert app.wait(chat, paused, "waiting")["actions"] == [question]
             app(
                 f"tasks/{paused}/answers",

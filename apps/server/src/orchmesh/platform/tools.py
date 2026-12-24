@@ -102,10 +102,8 @@ def _deferred(group: Group, description: str, instructions: str):
             if "agent-creator" not in turn.creators:
                 return None
             guide = creator_guide(turn.creators["agent-creator"])
-        elif group == "skill_authoring":
-            if "skill-creator" not in turn.creators:
-                return None
-            guide = "先用 read 阅读 /skills/skill-creator/SKILL.md。" + instructions
+        elif group == "skill_authoring" and "skill-creator" not in turn.creators:
+            return None
 
         return Capability(
             id=group,
@@ -142,26 +140,32 @@ def capabilities() -> list[AbstractCapability[RunDeps]]:
         _deferred(
             "skill_authoring",
             "创建或修改 Skill，保存私有草稿。",
-            "用 workspace 在 /workspace 编写技能目录，"
+            "先用 read 阅读 /skills/skill-creator/SKILL.md。/skills 只读，"
+            "技能目录和输出放在 /workspace。使用 python3，网页评审用 --static。"
+            "沙盒没有 Claude Code，子任务也不共享当前工作区。"
             "用 save_skill_draft 校验并存稿，核对 draft_id。提交审核由用户操作。",
         ),
         _deferred(
             "collaboration",
-            "查找已发布的智能体，委派任务、等待和领取结果。",
-            "用 list_agent_tasks 查分工，合适且 can_reuse 可用 reuse_agent_task 加入。"
+            "查看已有分工，查找已发布的智能体，委派、加入和领取结果。",
+            "委派前先用 list_agent_tasks，看完分工再决定。"
+            "按 next_tool 操作，空值只看进度。"
+            "assigned 为真且仍获授权可直接用 get_task_result 领取。"
+            "can_reuse 为真且范围、交付要求一致时，先用 reuse_agent_task 加入再领取。"
             "用 discover_agents 查助手，start_agent_task 委派。默认独立，"
             "所有已发布助手均可使用，shareable 仅控制任务复用。"
+            "仅在缺少必要业务信息时提问，不重复索要私有答复或让用户查内部编号。"
             "仅允许复用和分享全部成果时填 share_as。"
-            "按交付要求选 delivery，文件或原文用 original，"
-            "JSON 数据用 structured，分析、总结或撰写用 report。"
-            "结构化时按用户的字段名和规则传 result_schema。例如数量为非负整数，"
-            '{"type":"object","properties":{"quantity":{"type":"integer","minimum":0}}}。'
+            "独立复核须另行委派，在 task 写明另取新证据，不填 share_as，不复用旧结果。"
+            "按用户交付要求选 delivery。分析、撰写或文字结论用 report，"
+            "保留数字或凭证编号也适用。文件或原文用 original。"
+            "仅当确需且来源能提供按字段校验的 JSON 用 structured。"
+            "结构化时按用户的字段名和规则传 result_schema。"
             "只传必要的 input_ids。对话文件仅可转交标有 can_delegate=true 的文件，"
             "不得将其他文件原文、文件名或内容写入委派说明、共享标题或另存后转交。"
             "标有 private_to_caller 的结果只沿原委派链返回，不得转发给其他协作者。"
             "get_task_result 自动等待并领取，可直接传 line、query 或 json_path。"
-            "只需多项进度时用 wait_for_tasks。"
-            "目标行已校验时直接使用，无需打开工作区或再次翻页。",
+            "只需多项进度时用 wait_for_tasks。",
         ),
         _deferred(
             "workspace",

@@ -7,6 +7,8 @@ import {
   Card,
   CardHeader,
   CardTitle,
+  CardDescription,
+  CardAction,
   CardContent,
   CardFooter,
 } from "@/components/ui/card";
@@ -14,9 +16,15 @@ import { Alert, AlertDescription } from "@/components/ui/alert";
 import { LoadingNotice } from "@/components/loading-notice";
 import { platformRequest as request } from "@/lib/platform";
 import { ModelEditor } from "./ModelEditor";
-import { effortNames, type Profile, type Catalog } from "./types";
+import { SearchEditor } from "./SearchEditor";
+import { effortNames, type Profile, type Catalog, type Search } from "./types";
 
 function describeEfforts(profile: Profile) {
+  if (
+    profile.reasoning_efforts &&
+    !Object.keys(profile.reasoning_efforts).length
+  )
+    return "已隐藏选项，使用模型默认设置";
   const levels = profile.supported_efforts.length
     ? profile.supported_efforts
     : Object.keys(profile.reasoning_efforts ?? {});
@@ -27,6 +35,7 @@ function describeEfforts(profile: Profile) {
 export function ModelSettings() {
   const query = useQueryClient();
   const [editing, setEditing] = useState<Profile | null>(null);
+  const [editingSearch, setEditingSearch] = useState<Search | null>(null);
   const [creating, setCreating] = useState(false);
   const [notice, setNotice] = useState("");
   const catalog = useQuery({
@@ -34,6 +43,7 @@ export function ModelSettings() {
     queryFn: ({ signal }) =>
       request<Catalog>("/settings/models", "GET", undefined, signal),
   });
+  const search = catalog.data?.search;
   const fresh = () => ({
     key: crypto.randomUUID(),
     name: "",
@@ -54,9 +64,13 @@ export function ModelSettings() {
               <EntityIcon kind="model" />
               模型设置
             </h1>
-            <p className="mt-2 text-sm text-muted-foreground">
-              添加模型后，即可在对话输入框中切换。
-            </p>
+            {catalog.data && catalog.data.models.length > 0 && (
+              <p className="mt-2 text-sm text-muted-foreground">
+                {catalog.data.revision === "environment"
+                  ? "当前使用环境变量或 .env 中的模型。首次保存后，模型列表和默认模型将由管理后台维护。"
+                  : "当前使用管理后台保存的模型。修改 .env 中的模型配置不会覆盖此列表。"}
+              </p>
+            )}
           </div>
           <Button
             disabled={!catalog.data}
@@ -91,11 +105,14 @@ export function ModelSettings() {
         )}
         {catalog.data?.models.length === 0 && (
           <p className="text-sm text-muted-foreground">
-            尚未配置模型，添加后即可开始对话。
+            尚未配置模型。点击「添加模型」即可开始配置，无需编辑 .env。
           </p>
         )}
         {catalog.data?.models.map((model) => (
-          <Card key={model.key} className="model-settings-card">
+          <Card
+            key={model.key}
+            className="model-settings-card max-sm:grid-cols-1!"
+          >
             <CardHeader>
               <CardTitle className="flex items-center gap-2">
                 <EntityIcon kind="model" />
@@ -106,11 +123,17 @@ export function ModelSettings() {
                   </span>
                 )}
               </CardTitle>
+              <CardDescription>
+                {catalog.data.providers?.find(
+                  (p) => p.key === (model.resolved_provider ?? model.provider),
+                )?.name ?? model.api}
+                {model.id !== model.name && ` · ${model.id}`}
+              </CardDescription>
             </CardHeader>
             <CardContent>
-              <p className="mt-2 text-sm">思考：{describeEfforts(model)}</p>
+              <p className="text-sm">思考强度 · {describeEfforts(model)}</p>
             </CardContent>
-            <CardFooter className="justify-between">
+            <CardFooter className="justify-between max-sm:flex-row! max-sm:items-center!">
               <span className="text-xs text-muted-foreground">
                 {model.has_key ? "已配置 · 可测试连接" : "待配置密钥"}
               </span>
@@ -129,6 +152,73 @@ export function ModelSettings() {
             </CardFooter>
           </Card>
         ))}
+        {search && (
+          <Card>
+            <CardHeader>
+              <CardTitle>
+                <h2>网页搜索</h2>
+              </CardTitle>
+              <CardDescription className="wrap-anywhere">
+                <span>{search.status}</span>
+                {search.enabled && ` · ${search.model}`}
+                {" · "}
+                <span>
+                  {search.revision === "environment" ? "环境配置" : "管理后台"}
+                </span>
+              </CardDescription>
+              <CardAction>
+                <Button
+                  variant="outline"
+                  onClick={() => {
+                    setEditingSearch(search);
+                    setNotice("");
+                  }}
+                >
+                  配置搜索
+                </Button>
+              </CardAction>
+            </CardHeader>
+          </Card>
+        )}
+        {editingSearch && (
+          <SearchEditor
+            search={editingSearch}
+            onClose={() => setEditingSearch(null)}
+            onSaved={async () => {
+              await query.invalidateQueries({ queryKey: ["model-settings"] });
+              setEditingSearch(null);
+              setNotice("搜索设置已保存。");
+            }}
+          />
+        )}
+        {!!catalog.data?.runtime?.length && (
+          <Card>
+            <CardHeader>
+              <CardTitle>
+                <h2>运行配置</h2>
+              </CardTitle>
+              <CardDescription>
+                当前服务使用的设置及其来源。修改环境变量或 .env 后需重启应用。
+              </CardDescription>
+            </CardHeader>
+            <CardContent>
+              <dl className="divide-y text-sm">
+                {catalog.data.runtime.map(({ label, value, source }) => (
+                  <div
+                    key={label}
+                    className="grid gap-1 py-2 first:pt-0 last:pb-0 sm:grid-cols-[1fr_2fr_2fr] sm:items-baseline sm:gap-4"
+                  >
+                    <dt className="font-medium">{label}</dt>
+                    <dd className="wrap-anywhere">{value}</dd>
+                    <dd className="wrap-anywhere text-xs text-muted-foreground">
+                      {source}
+                    </dd>
+                  </div>
+                ))}
+              </dl>
+            </CardContent>
+          </Card>
+        )}
         {editing && catalog.data && (
           <ModelEditor
             key={editing.key}

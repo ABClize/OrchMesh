@@ -63,7 +63,14 @@ class Model(BaseHTTPRequestHandler):
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         messages = body["messages"]
-        user = " ".join(str(m["content"]) for m in messages if m["role"] == "user")
+        # Pydantic AI also sends tool notices as <system> blocks on the user
+        # channel. Route fixtures by the real requests, retaining the full
+        # payload below for assertions about context, tools and permissions.
+        user = " ".join(
+            str(m["content"])
+            for m in messages
+            if m["role"] == "user" and not str(m["content"]).startswith("<system>")
+        )
         returns = {
             m["tool_call_id"]: m["content"] for m in messages if m["role"] == "tool"
         }
