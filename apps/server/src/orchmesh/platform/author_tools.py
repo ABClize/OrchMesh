@@ -68,7 +68,7 @@ async def author_session(
         if not agent_author(task, conversation):
             raise PlatformToolError(
                 "AUTHORING_UNAVAILABLE",
-                "Draft authoring unavailable. Use your default OrchMesh conversation.",
+                "Draft authoring unavailable. Chat with the default assistant.",
             )
         yield session, task
 

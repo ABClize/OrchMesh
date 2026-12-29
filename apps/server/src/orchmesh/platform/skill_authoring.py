@@ -184,7 +184,7 @@ async def draft_author(session, token):
     if not skill_author(saved, conversation):
         raise PlatformToolError(
             "SKILL_AUTHORING_UNAVAILABLE",
-            "仅本人默认 OrchMesh 任务可以保存技能草稿。",
+            "请在你与默认助手的对话中保存技能草稿。",
         )
     return saved
 

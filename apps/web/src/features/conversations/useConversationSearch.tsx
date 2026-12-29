@@ -22,19 +22,30 @@ export function useConversationSearch(
     enabled: !!submitted,
     gcTime: 0,
     queryFn: ({ signal }) =>
-      platformRequest<string[]>(
+      platformRequest<Record<string, string | null>>(
         "/conversations/search",
         "POST",
-        { query: submitted, archived },
+        { query: submitted, archived, include_snippets: true },
         signal,
       ),
   });
-  const matches = new Set(results.data);
+  const matches = new Map(
+    Object.entries(results.isError ? {} : (results.data ?? {})),
+  );
+  const emptyMessage = !submitted
+    ? "标题无匹配，回车搜正文"
+    : results.isError
+      ? null
+      : archived
+        ? "没有匹配的归档对话"
+        : "没有匹配的对话";
   const title = search.toLocaleLowerCase();
   const rows = conversations.filter(
     (row) =>
       row.archived === archived &&
-      (row.title.toLocaleLowerCase().includes(title) || matches.has(row.id)),
+      (row.title.toLocaleLowerCase().includes(title) ||
+        row.trial_name?.toLocaleLowerCase().includes(title) ||
+        matches.has(row.id)),
   );
   const field = (
     <form
@@ -54,7 +65,8 @@ export function useConversationSearch(
       <Input
         ref={inputRef}
         aria-label={archived ? "搜索已归档对话" : "搜索对话"}
-        placeholder="搜索标题，回车搜正文"
+        placeholder="搜索对话"
+        title="搜索标题，回车搜正文"
         value={value}
         maxLength={256}
         className={search ? "pr-16" : undefined}
@@ -81,5 +93,12 @@ export function useConversationSearch(
       )}
     </form>
   );
-  return { search, rows, field, searching: results.isFetching };
+  return {
+    search,
+    rows,
+    field,
+    searching: results.isFetching,
+    matches,
+    emptyMessage,
+  };
 }

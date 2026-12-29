@@ -4647,10 +4647,27 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "items": {
-                    "type": "string"
-                  },
-                  "type": "array",
+                  "anyOf": [
+                    {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    {
+                      "additionalProperties": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "type": "object"
+                    }
+                  ],
                   "title": "Response Search Conversations Api Conversations Search Post"
                 }
               }
@@ -6003,6 +6020,17 @@
               }
             ],
             "title": "Request Id"
+          },
+          "uploads": {
+            "items": {
+              "$ref": "#/components/schemas/ConversationFile"
+            },
+            "type": "array",
+            "title": "Uploads"
+          },
+          "stopped": {
+            "type": "boolean",
+            "title": "Stopped"
           }
         },
         "type": "object",
@@ -6281,6 +6309,11 @@
             "type": "boolean",
             "title": "Pinned"
           },
+          "is_branch": {
+            "type": "boolean",
+            "title": "Is Branch",
+            "default": false
+          },
           "archived": {
             "type": "boolean",
             "title": "Archived"
@@ -6329,6 +6362,38 @@
               }
             ],
             "title": "Trial Card Id"
+          },
+          "trial_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trial Name"
+          },
+          "trial_status": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "accepted",
+                  "running",
+                  "waiting",
+                  "cancelling",
+                  "succeeded",
+                  "failed",
+                  "cancelled",
+                  "expired"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trial Status"
           },
           "read_only": {
             "type": "boolean",
@@ -6379,6 +6444,11 @@
           "archived": {
             "type": "boolean",
             "title": "Archived",
+            "default": false
+          },
+          "include_snippets": {
+            "type": "boolean",
+            "title": "Include Snippets",
             "default": false
           }
         },

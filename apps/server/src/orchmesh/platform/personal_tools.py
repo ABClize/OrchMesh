@@ -33,7 +33,7 @@ async def remember_preference(
         str, Field(min_length=1, max_length=preferences.MAX_ENTRY_CHARS)
     ],
 ) -> dict:
-    """Save a stable user preference for this agent or globally in OrchMesh.
+    """Save a stable user preference for this agent or across the workspace.
 
     Only store explicitly expressed preferences. Never store task results or secrets.
     """

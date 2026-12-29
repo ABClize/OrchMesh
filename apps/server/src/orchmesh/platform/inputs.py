@@ -25,6 +25,14 @@ class ConversationFile(BaseModel):
     source: Literal["upload", "delivery"]
     created_at: str
 
+    @classmethod
+    def from_artifact(cls, row: Artifact) -> "ConversationFile":
+        return cls(
+            **file_summary(row),
+            source="upload" if row.task_id == "input" else "delivery",
+            created_at=row.created_at,
+        )
+
 
 def router(auth, db, settings):
     api = APIRouter(prefix="/api/conversations", tags=["platform"])
@@ -63,11 +71,7 @@ def router(auth, db, settings):
                 ).all()
         # Display order is independent of the stable grant order used at admission.
         return [
-            ConversationFile(
-                **file_summary(row),
-                source="upload" if row.task_id == "input" else "delivery",
-                created_at=row.created_at,
-            )
+            ConversationFile.from_artifact(row)
             for row in sorted(
                 rows, key=lambda row: (row.created_at, row.id), reverse=True
             )

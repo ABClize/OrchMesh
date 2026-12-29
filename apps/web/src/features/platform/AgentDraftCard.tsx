@@ -1,9 +1,9 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useAui } from "@assistant-ui/react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCapabilities } from "@/features/chat/capabilities";
 import { toolResult } from "@/features/chat/toolResult";
-import { record } from "@/features/observation/model";
+import { isActive, record } from "@/features/observation/model";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import {
@@ -150,6 +150,21 @@ function DraftActions({ saved, ownerId }: { saved: Receipt; ownerId: string }) {
       chat.trial_revision != null,
   );
   const tasks = useTrialTasks(trial?.id);
+  // Inline trials have their own task stream, separate from the parent chat.
+  const listedStatus = trial?.trial_status;
+  const taskStatus = tasks.root?.status;
+  useEffect(() => {
+    if (
+      listedStatus &&
+      isActive(listedStatus) &&
+      taskStatus &&
+      taskStatus !== listedStatus
+    )
+      void query.invalidateQueries({
+        queryKey: ["conversations", ownerId],
+        exact: true,
+      });
+  }, [listedStatus, taskStatus, ownerId, query]);
   const prompt = edited ?? tasks.root?.prompt ?? saved.example;
   const start = useMutation({
     mutationFn: (body: components["schemas"]["TrialRequest"]) =>

@@ -42,6 +42,28 @@ SAMPLE = {
 }
 
 
+@pytest.mark.parametrize("mode", ["original", "structured", "report"])
+async def test_report_instructions_only_apply_to_delegated_reports(app, mode):
+    async with aclosing(await authenticated(app)) as client:
+        service, root, child = await series(
+            app,
+            client,
+            count=1,
+            delivery=mode,
+            result_schema=SAMPLE if mode == "structured" else None,
+        )
+        async with service.db.sessions.begin() as session:
+            for token in (root, child):
+                task = await session.get(Task, token.task_id)
+                turn = await prepare(session, task, token)
+                assert ("分析报告" in turn.instructions) == (
+                    token is child and mode == "report"
+                )
+                assert ("说清楚你实际核实了什么" in turn.instructions) == (
+                    token is child and mode == "report"
+                )
+
+
 async def test_report_only_agent_refuses_impossible_delegations_before_enqueue(app):
     async with aclosing(await authenticated(app)) as client:
         service, root, child = await series(app, client, count=1)

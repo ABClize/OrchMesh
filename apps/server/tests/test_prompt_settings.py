@@ -66,6 +66,8 @@ async def test_prompt_admission_snapshot(app):
         async with app.state.db.sessions.begin() as session:
             task = await session.get(Task, before)
             assert task.definition["instructions"] == DEFAULTS.assistant
+            assert DEFAULTS.assistant.startswith("你是 OrchMesh，直接对接用户。")
+            assert "对照用户最初的需求和后来的补充" in DEFAULTS.assistant
             assert task.inputs.execution_spec["platform_prompt"] == DEFAULTS.platform
         await complete(manager, before)
         after = await manager.admit(owner, cid, "after", "after")

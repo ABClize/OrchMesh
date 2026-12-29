@@ -35,6 +35,7 @@ function conversation(
     title,
     archived,
     read_only: false,
+    is_branch: false,
     pinned: false,
     reasoning: "default",
     project_id: null,
@@ -132,6 +133,21 @@ async function openArchive() {
   await screen.findByRole("table", { name: "已归档对话" });
 }
 
+test("creation times distinguish same-title conversations seconds apart", async () => {
+  rows[1] = {
+    ...conversation("first", "你好", true),
+    created_at: new Date(2026, 11, 25, 10, 21, 3).toISOString(),
+  };
+  rows[2] = {
+    ...conversation("second", "你好", true),
+    created_at: new Date(2026, 11, 25, 10, 21, 9).toISOString(),
+  };
+  await openArchive();
+  const table = screen.getByRole("table", { name: "已归档对话" });
+  expect(table).toHaveTextContent("2026/12/25 10:21:03");
+  expect(table).toHaveTextContent("2026/12/25 10:21:09");
+});
+
 test("archive management lives in settings and opens history without restoring it", async () => {
   await openArchive();
   const table = screen.getByRole("table", { name: "已归档对话" });
@@ -211,7 +227,7 @@ test("permanent deletion needs confirmation, keeps context on failure and refres
   expect(screen.getByRole("textbox", { name: "搜索已归档对话" })).toHaveValue(
     "研究",
   );
-  expect(screen.getByText("没有匹配的归档对话")).toBeTruthy();
+  expect(screen.getByText("标题无匹配，回车搜正文")).toBeTruthy();
   expect(screen.getByRole("textbox", { name: "搜索已归档对话" })).toHaveFocus();
 });
 
@@ -225,6 +241,7 @@ test("title filtering is instant, full text search opens only matches in its own
   const input = recent.getByRole("textbox");
   fireEvent.change(input, { target: { value: keyword } });
   expect(recent.queryByText("正在阅读的对话")).toBeNull();
+  expect(recent.getByText("标题无匹配，回车搜正文")).toBeVisible();
   expect(
     vi
       .mocked(platformRequest)
@@ -233,8 +250,11 @@ test("title filtering is instant, full text search opens only matches in its own
   vi.mocked(platformRequest).mockImplementation(async (path, method, body) => {
     if (path === "/conversations/search" && method === "POST") {
       const search = body as { query: string; archived: boolean };
+      expect(body).toMatchObject({ include_snippets: true });
       if (search.query === keyword)
-        return search.archived ? ["other"] : ["active"];
+        return {
+          [search.archived ? "other" : "active"]: "…只有正文出现的核对词",
+        };
     }
     throw new Error("unexpected search");
   });
@@ -244,6 +264,7 @@ test("title filtering is instant, full text search opens only matches in its own
   ] as const) {
     fireEvent.change(list.getByRole("textbox"), { target: { value: keyword } });
     fireEvent.click(list.getByRole("button", { name: "搜正文" }));
+    expect(await list.findByText("…只有正文出现的核对词")).toBeVisible();
     fireEvent.click(await list.findByRole("button", { name: title }));
     expect(onOpen).toHaveBeenLastCalledWith(expect.objectContaining({ title }));
   }
@@ -251,6 +272,7 @@ test("title filtering is instant, full text search opens only matches in its own
   fireEvent.change(archived.getByRole("textbox"), {
     target: { value: "研究" },
   });
+  expect(archived.queryByText("…只有正文出现的核对词")).toBeNull();
   expect(archived.getByText("历史研究")).toBeVisible();
   expect(archived.queryByText("归档计划")).toBeNull();
 });

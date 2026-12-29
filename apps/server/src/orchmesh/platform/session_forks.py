@@ -4,7 +4,7 @@ from fastapi import HTTPException
 from sqlalchemy import or_, select
 
 from ..storage import Artifact, Conversation, Task
-from .chat import task_messages
+from .chat import ChatUser, first_uploads, task_messages
 from .sharing import collected_outputs, revoked_root_files
 
 
@@ -53,11 +53,13 @@ async def freeze_fork(settings, session, source: Conversation, task_id: str | No
         )
     )
     messages = list(source.legacy_messages)
+    uploads = await first_uploads(session, source, rows)
     for task in rows:
-        messages.extend(
-            message.model_dump(exclude={"id", "task_id", "request_id"})
-            for message in await task_messages(session, task)
-        )
+        for message in await task_messages(session, task):
+            row = message.model_dump(exclude={"id", "task_id", "request_id", "uploads"})
+            if isinstance(message, ChatUser) and task.id in uploads:
+                row["upload_ids"] = [file.id for file in uploads[task.id]]
+            messages.append(row)
     binding = {"input_ids": ids, "source_task_id": selected.id if selected else None}
     if not source.legacy:
         binding.update(

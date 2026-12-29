@@ -545,6 +545,11 @@
   font-weight: 400;
   font-size: 13px;
 }
+.conversation-row > .conversation-title[data-snippet="true"] {
+  height: auto;
+  padding-block: 7px;
+  gap: 2px;
+}
 .conversation-row > button:last-child {
   opacity: 0;
   transition: opacity 140ms;

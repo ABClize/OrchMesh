@@ -34,6 +34,14 @@ import {
 
 type Conversation = components["schemas"]["ConversationRead"];
 
+function CreatedAt({ value }: { value: string }) {
+  return (
+    <time dateTime={value} className="tabular-nums">
+      {new Date(value).toLocaleString("zh-CN")}
+    </time>
+  );
+}
+
 export type ArchivedConversationsProps = {
   ownerId: string;
   conversations: Conversation[];
@@ -63,12 +71,8 @@ export function ArchivedConversations({
   const searchRef = useRef<HTMLInputElement>(null);
   const returnFocus = useRef<HTMLElement | null>(null);
   const archived = conversations.filter((row) => row.archived);
-  const { search, rows, field, searching } = useConversationSearch(
-    ownerId,
-    archived,
-    true,
-    searchRef,
-  );
+  const { search, rows, field, searching, matches, emptyMessage } =
+    useConversationSearch(ownerId, archived, true, searchRef);
 
   async function restore(row: Conversation) {
     if (pending) return;
@@ -172,13 +176,32 @@ export function ArchivedConversations({
                       disabled={!!pending}
                       onClick={() => onOpen(row)}
                     >
+                      {row.is_branch && (
+                        <span className="shrink-0 text-xs text-muted-foreground">
+                          分支
+                        </span>
+                      )}
                       <span className="line-clamp-2 break-words">
+                        {row.trial_name && (
+                          <>
+                            {row.trial_name} · 修订 {row.trial_revision}
+                            <br />
+                          </>
+                        )}
                         {row.title}
                       </span>
                     </Button>
+                    {matches.get(row.id) && (
+                      <div className="mt-1 line-clamp-1 text-xs text-muted-foreground wrap-anywhere">
+                        {matches.get(row.id)}
+                      </div>
+                    )}
+                    <div className="mt-1 text-xs text-muted-foreground sm:hidden">
+                      <CreatedAt value={row.created_at} />
+                    </div>
                   </TableCell>
                   <TableCell className="hidden text-center text-muted-foreground sm:table-cell">
-                    {new Date(row.created_at).toLocaleDateString()}
+                    <CreatedAt value={row.created_at} />
                   </TableCell>
                   <TableCell>
                     <div className="flex items-center justify-end gap-2">
@@ -213,19 +236,15 @@ export function ArchivedConversations({
             </TableBody>
           </Table>
         </div>
-      ) : !failed && !searching ? (
+      ) : !failed && !searching && (!search || emptyMessage) ? (
         <Empty className="min-h-56 border">
           <EmptyHeader>
             <EmptyMedia variant="icon">
               <Archive />
             </EmptyMedia>
-            <EmptyTitle>
-              {search ? "没有匹配的归档对话" : "暂无归档对话"}
-            </EmptyTitle>
+            <EmptyTitle>{search ? emptyMessage : "暂无归档对话"}</EmptyTitle>
             <EmptyDescription>
-              {search
-                ? "试试其他关键词。"
-                : "在对话的更多菜单中选择“归档”后，可以在这里找回。"}
+              {!search && "在对话的更多菜单中选择“归档”后，可以在这里找回。"}
             </EmptyDescription>
           </EmptyHeader>
         </Empty>

@@ -99,9 +99,12 @@ export function convertMessage(message: Message): ThreadMessageLike {
       role: "user",
       content: message.content,
       metadata: {
-        custom: message.quote
-          ? { ...custom, quote: { text: message.quote } }
-          : custom,
+        custom: {
+          ...custom,
+          ...(message.stopped && { stopped: true }),
+          ...(message.quote && { quote: { text: message.quote } }),
+          ...(message.uploads?.length && { uploads: message.uploads }),
+        },
       },
     };
   }

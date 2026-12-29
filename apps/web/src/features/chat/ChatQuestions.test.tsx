@@ -53,7 +53,6 @@ vi.mock("@/lib/events", () => ({
 }));
 vi.mock("@/lib/platform", () => ({ platformRequest: vi.fn() }));
 vi.mock("./ReasoningSettings", () => ({ ReasoningSettings: () => null }));
-vi.mock("../platform/TaskInputs", () => ({ TaskInputs: () => null }));
 vi.mock("@/features/observation/hooks", () => ({
   useAgentGraph: () => ({
     data: {

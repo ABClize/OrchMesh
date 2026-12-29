@@ -104,6 +104,8 @@ const reasoningDuration = (timing: ThreadGroupPart["timing"]) =>
  * tool group; without it they render like any other tool call.
  */
 export type ThreadComponents = {
+  UserMessageHeader?: ComponentType | undefined;
+  UserMessageFooter?: ComponentType | undefined;
   AssistantMessage?: ComponentType | undefined;
   /** Renders inside each assistant message's scope, alongside its existing actions. */
   AssistantMessageHeader?: ComponentType | undefined;
@@ -901,6 +903,9 @@ const UserImagePart: ImageMessagePartComponent = (part) => (
 );
 
 const UserMessage: FC = () => {
+  const { UserMessageHeader, UserMessageFooter } = useContext(
+    ThreadComponentsContext,
+  );
   return (
     <MessagePrimitive.Root
       data-slot="aui_user-message-root"
@@ -908,6 +913,7 @@ const UserMessage: FC = () => {
       data-role="user"
     >
       <UserMessageAttachments />
+      {UserMessageHeader && <UserMessageHeader />}
 
       <div className="aui-user-message-content-wrapper relative col-start-2 min-w-0">
         <div className="aui-user-message-content peer bg-muted text-foreground rounded-[18px] px-[17px] py-[11px] wrap-break-word empty:hidden">
@@ -925,6 +931,7 @@ const UserMessage: FC = () => {
         </div>
       </div>
 
+      {UserMessageFooter && <UserMessageFooter />}
       <BranchPicker
         data-slot="aui_user-branch-picker"
         className="col-span-full col-start-1 -me-1 justify-end"

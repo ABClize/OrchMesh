@@ -16,8 +16,10 @@ import {
 } from "@assistant-ui/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { CapabilityContext } from "@/features/chat/capabilities";
+import { Navigation } from "@/features/conversations/Navigation";
 import { platformRequest } from "@/lib/platform";
 import { AgentDraftCard, savedAgent } from "./AgentDraftCard";
+import { useTrialConversations } from "./catalog";
 
 vi.mock("@/lib/platform", () => ({ platformRequest: vi.fn() }));
 
@@ -121,6 +123,51 @@ function View({
     </QueryClientProvider>
   );
 }
+
+test("the sidebar catches up when an inline trial finishes without another chat message", async () => {
+  let finished = false;
+  request.mockImplementation(async (path) => {
+    if (path === "/agents/invoice") return candidate;
+    if (path === "/conversations")
+      return [
+        {
+          ...trial,
+          title: root.prompt,
+          trial_name: root.name,
+          trial_status: finished ? "succeeded" : "running",
+          pinned: true,
+          archived: false,
+        },
+      ];
+    if (path === "/conversations/trial/tasks") {
+      finished = true;
+      return [root];
+    }
+    throw new Error(path);
+  });
+  function History() {
+    const conversations = useTrialConversations("owner");
+    return (
+      <Navigation
+        ownerId="owner"
+        conversations={conversations.data ?? []}
+        id={null}
+        onSelect={vi.fn()}
+        onArchive={vi.fn()}
+      />
+    );
+  }
+  render(
+    <QueryClientProvider client={client}>
+      <History />
+      <View />
+    </QueryClientProvider>,
+  );
+  expect(await screen.findByText(/试运行已完成/)).toBeVisible();
+  expect(
+    await screen.findByRole("button", { name: "核对助手 · 修订 4 · 已完成" }),
+  ).toBeVisible();
+});
 
 test("the owner edits the sample and answers the separate trial, then confirms the precise task", async () => {
   let started = false;

@@ -62,6 +62,26 @@ async def test_only_authorized_capabilities_are_discoverable():
     assert end - start == {"glob", "grep"}
 
 
+async def test_handoff_guidance_is_scoped_to_loaded_collaboration():
+    turn = plan(collaboration=True)
+    _, [(basic, catalog), (loaded, guidance)] = await request(turn, "collaboration")
+    assert "start_agent_task" in loaded - basic
+    for detail in (
+        "can_delegate=true",
+        "核对完整原文",
+        "核对分工",
+        "助手名称和分工",
+        "内部任务编号",
+    ):
+        assert detail not in catalog and detail in guidance
+    definitions = {
+        t.name: t.tool_def for t in tools.functions("collaboration", turn.builtin)
+    }
+    schema = definitions["start_agent_task"].parameters_json_schema
+    task = schema["properties"]["task"]["description"]
+    assert "no parent conversation" in task and "deliverable" in task
+
+
 async def test_independent_review_requires_a_fresh_assignment_and_evidence():
     _, [_, (_, guidance)] = await request(plan(collaboration=True), "collaboration")
     assert "独立复核" in guidance and "新证据" in guidance
@@ -79,7 +99,9 @@ async def test_check_scope_and_join_before_requesting_an_existing_result():
 async def test_numbers_alone_do_not_require_a_structured_delivery():
     _, [_, (_, guidance)] = await request(plan(collaboration=True), "collaboration")
     assert "数字" in guidance and "文字结论用 report" in guidance
-    assert "原文用 original" in guidance and "校验的 JSON 用 structured" in guidance
+    assert "原文用 original" in guidance
+    assert "检查 JSON 字段" in guidance and "才用 structured" in guidance
+    assert "result_schema" in guidance
     assert "来源能提供" in guidance and "凭证编号" in guidance
 
 
@@ -88,8 +110,8 @@ async def test_discovery_is_visible_before_asking_for_missing_information():
         plan(collaboration=True), "collaboration"
     )
     assert "已有分工" in catalog and "查找" in catalog
-    assert "缺少必要" in guidance and "不重复索要" in guidance
-    assert "私有答复" in guidance and "private_to_caller" in guidance
+    assert "缺少必要" in guidance and "别重复询问" in guidance
+    assert "私下回答" in guidance and "private_to_caller" in guidance
 
 
 async def test_loaded_tools_survive_resume_but_do_not_follow_the_next_task():
@@ -131,6 +153,8 @@ async def test_trial_and_publication_are_discoverable_without_a_slash_command(ap
 
     _, [(initial, catalog), (loaded, guidance)] = await request(turn, "authoring")
     assert "单独加载 authoring" in turn.instructions
+    assert "指定了资料来源" not in turn.instructions + catalog
+    assert "指定了资料来源" in guidance and "保存草稿" in guidance
     assert "试运行" in catalog and "发布确认" in catalog
     assert "save_agent_draft" not in initial and "expected_revision" not in catalog
     assert loaded - initial == {

@@ -35,13 +35,21 @@ async def test_fork_freezes_selected_prefix_files_without_mutating_source(app):
         first = await service.admit(owner, cid, "v1", "one", delegable_file_ids=[grant])
         assert (await client.post(source + "/fork")).status_code == 409
         await complete(service, first)
-        second_grant = await upload(client, cid, "after.txt")
+        second_grant = await upload(client, cid)
         second = await service.admit(owner, cid, "v2", "two")
         await complete(service, second)
         assert (
             await client.post(source + "/fork", json={"source_task_id": "unknown"})
         ).status_code == 404
+        unsent = await upload(client, cid)
         previous = (await client.get(source)).json()
+        first_message, second_message = previous["messages"]
+        assert [f["id"] for f in first_message["uploads"]] == [grant]
+        assert [f["id"] for f in second_message["uploads"]] == [second_grant]
+        original = first_message["uploads"][0]
+        assert original["source"] == "upload"
+        assert original["path"] == f"@artifacts/{grant}/plan.txt"
+        assert unsent not in str(previous)
         fork = (
             await client.post(source + "/fork", json={"source_task_id": first})
         ).json()["id"]
@@ -49,6 +57,8 @@ async def test_fork_freezes_selected_prefix_files_without_mutating_source(app):
         snapshot = (await client.get(dest)).json()
         assert len(snapshot["messages"]) == 1 and snapshot["history_notice"]
         assert snapshot["messages"][0]["task_id"] is None
+        assert snapshot["messages"][0]["uploads"] == [original]
+        assert second_grant not in str(snapshot)
         assert (await client.get(source)).json() == previous
         nested = (await client.post(dest + "/fork")).json()["id"]
         for branch in (fork, nested):

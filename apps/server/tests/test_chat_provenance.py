@@ -10,7 +10,7 @@ from scenarios import task_row
 
 from orchmesh.platform.coordination import Claim
 from orchmesh.platform.lifecycle import finish
-from orchmesh.storage import Conversation, Task, now_utc
+from orchmesh.storage import Artifact, Conversation, Task, now_utc
 
 
 def reply(text):
@@ -53,6 +53,41 @@ async def test_chat_snapshot_provenance_is_owner_scoped_and_display_only(app):
             assert (await session.get(Conversation, cid)).legacy_messages == inherited
 
 
+async def test_chat_only_projects_matching_uploads_in_scope(app):
+    async with aclosing(await authenticated(app)) as client:
+        owner = uuid.UUID((await client.get("/api/me")).json()["id"])
+        cid, other = [
+            (await client.post("/api/conversations")).json()["id"] for _ in range(2)
+        ]
+        async with app.state.db.sessions.begin() as session:
+
+            def file(key, user=owner, conversation=cid, task="input"):
+                row = Artifact(
+                    id=key,
+                    owner_id=user,
+                    conversation_id=conversation,
+                    task_id=task,
+                    name=f"{key}.csv",
+                    path="/private",
+                    size=1,
+                    digest="verified",
+                )
+                session.add(row)
+                return row.grant
+
+            grants = [
+                file("original"),
+                file("foreign", user=uuid.uuid4()),
+                file("elsewhere", conversation=other),
+                file("delivery", task="previous"),
+                {**file("changed"), "digest": "old"},
+            ]
+            session.add(task_row(owner, cid, grants=grants))
+        (message,) = (await client.get(f"/api/conversations/{cid}")).json()["messages"]
+        assert [f["id"] for f in message["uploads"]] == ["original"]
+        assert "/private" not in str(message)
+
+
 async def test_chat_live_sse_and_completed_snapshot_keep_actual_task_origin(
     app, monkeypatch
 ):
@@ -62,8 +97,16 @@ async def test_chat_live_sse_and_completed_snapshot_keep_actual_task_origin(
         owner = uuid.UUID((await client.get("/api/me")).json()["id"])
         live = [{**reply("live partial"), "task_id": "untrusted-origin"}]
         original = deepcopy(live)
+        upload = await client.post(
+            f"/api/conversations/{cid}/inputs",
+            files={"file": ("stock.csv", b"sku,count")},
+        )
+        file_id = upload.json()["id"]
         async with app.state.db.sessions.begin() as session:
-            current = task_row(owner, cid, tid="live-task", outcome=None)
+            artifact = await session.get(Artifact, file_id)
+            current = task_row(
+                owner, cid, tid="live-task", outcome=None, grants=[artifact.grant]
+            )
             session.add(current)
         app.state.manager.live["live-task"] = live
         snapshot = (await client.get(f"/api/conversations/{cid}")).json()
@@ -73,11 +116,16 @@ async def test_chat_live_sse_and_completed_snapshot_keep_actual_task_origin(
         assert message["task_id"] == "live-task" and message["status"] == "running"
         assert message["content"] == live[0]["content"]
         assert "untrusted-origin" not in str(snapshot)
-        # End this finite HTTP stream after its first live snapshot, while still
-        # exercising the real SSE display boundary and normal bearer dependency.
-        monkeypatch.setattr(
-            app.state.auth, "valid_token", AsyncMock(side_effect=[True, False])
-        )
+        assert [f["id"] for f in user["uploads"]] == [file_id]
+
+        # Advance the preview after the initial snapshot, then end this HTTP stream.
+        async def advance(token):
+            if app.state.manager.live["live-task"] is not live:
+                return False
+            app.state.manager.live["live-task"] = [reply("more text")]
+            return True
+
+        monkeypatch.setattr(app.state.auth, "valid_token", advance)
         stream = await client.get(f"/api/conversations/{cid}/events")
         assert stream.status_code == 200
         updates = [
@@ -86,6 +134,9 @@ async def test_chat_live_sse_and_completed_snapshot_keep_actual_task_origin(
             if line.startswith("data: ")
         ]
         assert updates[0] == {"type": "snapshot", **snapshot}
+        assert updates[1]["type"] == "task"
+        assert updates[1]["messages"][0] == user
+        assert updates[1]["messages"][1]["content"] == reply("more text")["content"]
         assert live == original
         async with app.state.db.sessions.begin() as session:
             persisted = await session.get(Task, "live-task")
@@ -98,7 +149,7 @@ async def test_chat_live_sse_and_completed_snapshot_keep_actual_task_origin(
             )
         # A delayed stream frame cannot supersede a committed result.
         completed = (await client.get(f"/api/conversations/{cid}")).json()
-        assert completed["messages"][0]["task_id"] == "live-task"
+        assert completed["messages"][0] == user
         assert "live partial" not in str(completed)
         assert completed["status"] == "succeeded"
 
@@ -185,3 +236,79 @@ def test_imported_calls_never_consume_another_turns_receipt():
     assert user["request_id"] is None
     assert last["content"][0]["result"] == "here"
     assert last["content"][1]["text"] == "complete"
+
+
+async def test_stopped_question_survives_later_turn_and_fork_without_a_reply(app):
+    async with aclosing(await authenticated(app)) as client:
+        cid = (await client.post("/api/conversations")).json()["id"]
+        owner = uuid.UUID((await client.get("/api/me")).json()["id"])
+        at = now_utc()
+        async with app.state.db.sessions.begin() as session:
+            session.add_all(
+                [
+                    task_row(
+                        owner, cid, prompt="核对", created=at, outcome="cancelled"
+                    ),
+                    task_row(
+                        owner, cid, prompt="核对", created=at + timedelta(seconds=1)
+                    ),
+                ]
+            )
+        url = f"/api/conversations/{cid}"
+        state = (await client.get(url)).json()
+        assert state["status"] == "succeeded"
+        assert [m["stopped"] for m in state["messages"]] == [True, False]
+        branch = (await client.post(url + "/fork")).json()["id"]
+        copied = (await client.get(f"/api/conversations/{branch}")).json()["messages"]
+        assert [m["stopped"] for m in copied] == [True, False]
+        assert all(m["task_id"] is None for m in copied)
+
+
+def test_older_fork_requires_evidence_of_a_stopped_turn():
+    from orchmesh.platform.chat import archived_messages
+
+    messages = archived_messages(
+        [
+            {"role": "user", "content": "没有回复"},
+            {"role": "user", "content": "部分回复"},
+            {**reply("已写出一行"), "status": "cancelled"},
+            {"role": "user", "content": "新问题"},
+        ]
+    )
+    assert [m.stopped for m in messages if m.role == "user"] == [False, True, False]
+
+
+async def test_live_stop_updates_the_question_without_losing_uploads(app, monkeypatch):
+    from orchmesh.platform.lifecycle import confirm_stop
+
+    async with aclosing(await authenticated(app)) as client:
+        cid = (await client.post("/api/conversations")).json()["id"]
+        owner = uuid.UUID((await client.get("/api/me")).json()["id"])
+        url = f"/api/conversations/{cid}"
+        upload = await client.post(
+            url + "/inputs", files={"file": ("stock.csv", b"sku,count")}
+        )
+        async with app.state.db.sessions.begin() as session:
+            artifact = await session.get(Artifact, upload.json()["id"])
+            task = task_row(owner, cid, outcome=None, grants=[artifact.grant])
+            task.stop_requested_at = now_utc()
+            session.add(task)
+            tid = task.id
+
+        async def settle_after_initial_frame(token):
+            async with app.state.db.sessions.begin() as session:
+                await confirm_stop(session, app.state.manager, tid)
+            return True
+
+        monkeypatch.setattr(app.state.auth, "valid_token", settle_after_initial_frame)
+        stream = await client.get(url + "/events")
+        initial, final = [
+            json.loads(line.removeprefix("data: "))
+            for line in stream.text.splitlines()
+            if line.startswith("data: ")
+        ]
+        assert initial["status"] == "cancelling" and final["status"] == "cancelled"
+        (question,) = initial["messages"]
+        assert not question["stopped"] and question["uploads"]
+        assert final["messages"] == [{**question, "stopped": True}]
+        assert final["messages"] == (await client.get(url)).json()["messages"]

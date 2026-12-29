@@ -57,6 +57,7 @@ vi.mock("@/components/assistant-ui/elements/thread.aui", async () => {
     const aui = useAui();
     return (
       <button
+        type="button"
         onClick={() =>
           aui.thread
             .composer()
@@ -67,11 +68,20 @@ vi.mock("@/components/assistant-ui/elements/thread.aui", async () => {
       </button>
     );
   }
-  function Message({ Footer }: { Footer: Footer }) {
+  function Message({
+    Header,
+    Footer,
+    UserFooter,
+  }: {
+    Header: Footer;
+    Footer: Footer;
+    UserFooter: Footer;
+  }) {
     const role = useAuiState((state) => state.message.role);
     const content = useAuiState((state) => state.message.content);
     return (
-      <MessagePrimitive.Root>
+      <MessagePrimitive.Root data-test-message="">
+        {role === "user" && Header && <Header />}
         <p>
           {content
             .filter((part) => part.type === "text")
@@ -79,6 +89,7 @@ vi.mock("@/components/assistant-ui/elements/thread.aui", async () => {
             .join("")}
         </p>
         {role === "assistant" && Footer && <Footer />}
+        {role === "user" && UserFooter && <UserFooter />}
       </MessagePrimitive.Root>
     );
   }
@@ -89,7 +100,11 @@ vi.mock("@/components/assistant-ui/elements/thread.aui", async () => {
       composerHeader,
       readOnly,
     }: {
-      components: { AssistantMessageFooter?: Footer };
+      components: {
+        UserMessageHeader?: Footer;
+        UserMessageFooter?: Footer;
+        AssistantMessageFooter?: Footer;
+      };
       composerActions: React.ReactNode;
       composerHeader: React.ReactNode;
       readOnly: boolean;
@@ -100,7 +115,13 @@ vi.mock("@/components/assistant-ui/elements/thread.aui", async () => {
       return (
         <ThreadPrimitive.Root>
           <ThreadPrimitive.Messages>
-            {() => <Message Footer={components.AssistantMessageFooter} />}
+            {() => (
+              <Message
+                Header={components.UserMessageHeader}
+                Footer={components.AssistantMessageFooter}
+                UserFooter={components.UserMessageFooter}
+              />
+            )}
           </ThreadPrimitive.Messages>
           {!readOnly && (
             <ComposerPrimitive.Root>
@@ -436,6 +457,44 @@ test("a rejected stale version invalidates the market without replaying the prom
   expect(send).toHaveBeenCalledOnce();
 });
 
+test("a historical upload stays on its user message with download and scoped preview actions", async () => {
+  const first = snapshot.messages[0];
+  if (first.role !== "user") throw new Error("expected a user prompt");
+  first.uploads = [
+    {
+      id: "original",
+      name: "采购.csv",
+      size: 20,
+      source: "upload",
+      created_at: "2026-12-25T02:00:00Z",
+      path: "@artifacts/original/采购.csv",
+    },
+  ];
+  page();
+  const download = await screen.findByRole("button", {
+    name: /下载核对 采购.csv.*我上传的/,
+  });
+  expect(download).toBeVisible();
+  expect(screen.getByText("采购.csv")).toBeVisible();
+  expect(screen.getByText("我上传的")).toBeVisible();
+  const opener = screen.getByRole("button", { name: /预览原件 采购.csv/ });
+  get.mockResolvedValueOnce({ error: true, response: { status: 404 } });
+  fireEvent.click(opener);
+  expect(
+    await screen.findByRole("dialog", { name: "预览原件 采购.csv" }),
+  ).toBeVisible();
+  expect(get).toHaveBeenCalledWith(
+    "/api/workspace/file",
+    expect.objectContaining({
+      params: { query: { path: first.uploads[0].path, project_id: null } },
+    }),
+  );
+  expect(await screen.findByRole("alert")).toHaveTextContent("无法读取文件");
+  fireEvent.click(screen.getByRole("button", { name: "关闭" }));
+  expect(useDetails.getState().open).toBe(false);
+  expect(screen.queryByText("本轮可转交")).toBeNull();
+});
+
 test("a file grant survives a rejected send and resets on task admission", async () => {
   snapshot = { ...snapshot, status: "succeeded" };
   send.mockRejectedValueOnce(new Error("请重试"));
@@ -450,12 +509,16 @@ test("a file grant survives a rejected send and resets on task admission", async
   fireEvent.click(files[1]);
   expect(files[0]).not.toBeChecked();
   fireEvent.keyDown(files[1], { key: "Escape" });
+  const cancel = await screen.findByRole("button", {
+    name: /取消转交 报价.csv.*#second/,
+  });
   const button = () => screen.getByRole("button", { name: "发送测试" });
   fireEvent.change(screen.getByRole("textbox", { name: "草稿" }), {
     target: { value: "询价" },
   });
   fireEvent.click(button());
   await screen.findByText("请重试");
+  expect(cancel).toBeVisible();
   expect(
     screen.getByRole("button", { name: /本次可转交 1 个文件/ }),
   ).toBeVisible();
@@ -468,6 +531,7 @@ test("a file grant survives a rejected send and resets on task admission", async
   await waitFor(() =>
     expect(screen.getByRole("button", { name: "添加附件" })).toBeVisible(),
   );
+  expect(cancel).not.toBeInTheDocument();
 });
 
 test("the picker waits for fresh results and identifies same-name files by source and time", async () => {
@@ -512,6 +576,25 @@ test("the picker waits for fresh results and identifies same-name files by sourc
   expect(
     screen.getByRole("button", { name: /下载核对 采购.csv.*助手交付/ }),
   ).toBeVisible();
+  fireEvent.click(files[0]);
+  fireEvent.click(files[1]);
+  fireEvent.keyDown(files[1], { key: "Escape" });
+  const result = await screen.findByRole("button", {
+    name: /取消转交 采购.csv.*助手交付.*#revised/,
+  });
+  expect(screen.getAllByText("本轮可转交")).toHaveLength(2);
+  expect(screen.getAllByText("采购.csv")).toHaveLength(2);
+  fireEvent.click(result);
+  expect(result).not.toBeInTheDocument();
+  expect(
+    screen.getByRole("button", {
+      name: /取消转交 采购.csv.*我上传的.*#original/,
+    }),
+  ).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: /本次可转交 1 个文件/ }));
+  const remaining = await screen.findAllByRole("checkbox");
+  expect(remaining[0]).not.toBeChecked();
+  expect(remaining[1]).toBeChecked();
 });
 
 test("upload refreshes the list without granting access and selections stay in this chat only", async () => {
@@ -547,6 +630,15 @@ test("upload refreshes the list without granting access and selections stay in t
   fireEvent.click(screen.getByRole("button", { name: "清空" }));
   expect(file).not.toBeChecked();
   fireEvent.click(file);
+  fireEvent.keyDown(file, { key: "Escape" });
+  const cancel = await screen.findByRole("button", {
+    name: /取消转交 报价.csv 刚上传/,
+  });
+  expect(screen.getAllByText("报价.csv")).toHaveLength(1);
+  fireEvent.click(cancel);
+  expect(screen.getByText("已上传")).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "添加附件" }));
+  fireEvent.click(await screen.findByRole("checkbox", { name: /报价.csv/ }));
   cleanup();
   page();
   await screen.findByText("历史回复");
@@ -554,6 +646,42 @@ test("upload refreshes the list without granting access and selections stay in t
   expect(
     await screen.findByRole("checkbox", { name: /报价.csv/ }),
   ).not.toBeChecked();
+});
+
+test("a follow-up can keep an empty file without silently uploading it with other files", async () => {
+  snapshot = { ...snapshot, status: "succeeded" };
+  const uploads: File[] = [];
+  vi.mocked(platformRequest).mockImplementation(async (path, method, data) => {
+    if (method === "POST") {
+      const file = (data as FormData).get("file") as File;
+      uploads.push(file);
+      return { id: file.name, name: file.name };
+    }
+    return path.includes("/inputs") ? [] : { skills: [] };
+  });
+  page();
+  await screen.findByText("历史回复");
+  const input = screen.getByRole("textbox", { name: "草稿" });
+  const button = screen.getByRole("button", { name: "发送测试" });
+  fireEvent.change(input, { target: { value: "比较文件" } });
+  fireEvent.click(screen.getByRole("button", { name: "添加附件" }));
+  const empty = new File([], "空表.csv");
+  const normal = new File(["42"], "原表.csv");
+  fireEvent.change(await screen.findByLabelText(/上传任务附件/), {
+    target: { files: [empty, normal] },
+  });
+  await screen.findByText("已上传");
+  expect(screen.queryByLabelText("任务附件")).toBeNull();
+  expect(uploads.map((file) => file.name)).toEqual(["原表.csv"]);
+  expect(screen.getByText(/0 字节，可能选错/)).toBeVisible();
+  expect(button).toBeDisabled();
+  fireEvent.click(screen.getByRole("button", { name: "继续上传 空表.csv" }));
+  await waitFor(() => expect(button).toBeEnabled());
+  expect(uploads[1]).toBe(empty);
+  expect(send).not.toHaveBeenCalled();
+  fireEvent.click(button);
+  await waitFor(() => expect(send).toHaveBeenCalledOnce());
+  expect(send.mock.calls[0][5]).toEqual([]);
 });
 
 test("closing the attachment menu cannot submit a draft by button or Enter during upload", async () => {
@@ -991,4 +1119,90 @@ test("an unavailable read-back cannot hold a failed send indefinitely", async ()
   } finally {
     vi.useRealTimers();
   }
+});
+
+function stoppedHistory(partial = false, content = "列出 100 个用例") {
+  const [first, answer, next] = snapshot.messages;
+  if (first.role !== "user" || answer.role !== "assistant") throw new Error();
+  snapshot = {
+    status: "succeeded",
+    read_only: false,
+    task_id: next.task_id ?? null,
+    messages: [
+      { ...first, content, stopped: true, quote: "旧引用" },
+      ...(partial ? [{ ...answer, status: "cancelled" as const }] : []),
+      next,
+    ],
+  };
+}
+
+test("a stopped question without an answer restores only text and never sends it", async () => {
+  stoppedHistory();
+  page();
+  const marker = await screen.findByText("本轮已停止");
+  expect(marker.closest("[data-test-message]")).toHaveTextContent(
+    "列出 100 个用例",
+  );
+  expect(screen.getAllByText("本轮已停止")).toHaveLength(1);
+  fireEvent.click(screen.getByRole("button", { name: "放回输入框" }));
+  expect(screen.getByRole("textbox", { name: "草稿" })).toHaveValue(
+    "列出 100 个用例",
+  );
+  expect(screen.queryByText("旧引用")).toBeNull();
+  expect(localStorage.getItem(draftKey("owner", "conversation"))).toBe(
+    "列出 100 个用例",
+  );
+  expect(send).not.toHaveBeenCalled();
+});
+
+test("a partial answer stays visible and the stopped question appends once after an existing draft", async () => {
+  stoppedHistory(true);
+  page();
+  await screen.findByText("历史回复");
+  const input = screen.getByRole("textbox", { name: "草稿" });
+  fireEvent.change(input, { target: { value: "先保留这句" } });
+  fireEvent.click(screen.getByRole("button", { name: "引用历史回复" }));
+  fireEvent.click(await screen.findByRole("button", { name: "追加到草稿" }));
+  expect(input).toHaveValue("先保留这句\n\n列出 100 个用例");
+  expect(screen.getByText("引用原文")).toBeVisible();
+  expect(
+    await screen.findByRole("button", { name: "已放回输入框" }),
+  ).toBeDisabled();
+  expect(send).not.toHaveBeenCalled();
+});
+
+test("archived conversations show the stopped turn without a draft action", async () => {
+  stoppedHistory();
+  page(true);
+  expect(await screen.findByText("本轮已停止")).toBeVisible();
+  expect(screen.queryByRole("button", { name: "放回输入框" })).toBeNull();
+});
+
+test("only the final stopped task frame marks the question, even with identical prompts", async () => {
+  snapshot.messages = snapshot.messages.slice(0, 3);
+  page();
+  await screen.findByText("历史回复");
+  const current = snapshot.messages[2];
+  if (current.role !== "user") throw new Error();
+  const update = (status: "cancelling" | "cancelled") =>
+    act(() => {
+      subscription.update(
+        JSON.stringify({
+          type: "task",
+          task_id: current.task_id,
+          status,
+          messages: [{ ...current, stopped: status === "cancelled" }],
+        }),
+      );
+    });
+  update("cancelling");
+  expect(screen.queryByText("本轮已停止")).toBeNull();
+  update("cancelled");
+  expect(await screen.findByText(/本轮问题不会自动带入下一轮/)).toBeVisible();
+  const marker = await screen.findByText("本轮已停止");
+  const prompts = screen.getAllByText("重复的问题");
+  expect(prompts[0].closest("[data-test-message]")).not.toContainElement(
+    marker,
+  );
+  expect(prompts[1].closest("[data-test-message]")).toContainElement(marker);
 });

@@ -13,7 +13,12 @@ import {
   RequestTimingProvider,
 } from "./RequestTiming";
 import { useComposerDraft } from "./useComposerDraft";
-import { TaskInputs } from "../platform/TaskInputs";
+import {
+  TaskInputs,
+  UserUploads,
+  type SelectedFile,
+} from "../platform/TaskInputs";
+import { StoppedQuestion } from "./StoppedQuestion";
 import { useTaskUploads } from "../platform/TaskUploads";
 import { ChatRunIndicator } from "./ChatQuestions";
 import { TaskActions } from "@/features/observation/TaskActions";
@@ -42,6 +47,8 @@ const components = {
   ToolFallback: ChatTool,
   ToolGroup: ChatToolGroup,
   AssistantMessageIndicator: ChatRunIndicator,
+  UserMessageHeader: UserUploads,
+  UserMessageFooter: StoppedQuestion,
   AssistantMessageHeader: RequestAuthor,
   AssistantMessageFooter: RequestTiming,
 };
@@ -81,7 +88,7 @@ export function Chat({
 }) {
   const capabilities = useCapabilityChoices(id);
   const [skillSelection, setSkillSelection] = useSkillSelection(ownerId, id);
-  const [delegableIds, setDelegableIds] = useState<string[]>([]);
+  const [transfers, setTransfers] = useState<SelectedFile[]>([]);
   const { draft, storageError, setStorageError } = useComposerDraft(
     ownerId,
     id,
@@ -100,7 +107,13 @@ export function Chat({
   const [sendError, setSendError] = useState<string | null>(null);
   const ready = connection === "ready";
   const busy = chatBusy(state);
-  const uploads = useTaskUploads({ id, disabled: !ready || busy });
+  const uploads = useTaskUploads({
+    id,
+    disabled: !ready || busy,
+    transfers: canDelegate ? transfers : [],
+    onCancelTransfer: (fileId) =>
+      setTransfers((current) => current.filter((file) => file.id !== fileId)),
+  });
   const stopping = state.status === "cancelling";
   const notice =
     (typeof connection === "object" && connection.error) ||
@@ -109,7 +122,8 @@ export function Chat({
     state.error ||
     (stopping && "正在停止，等待任务清理完成。") ||
     (state.status === "expired" && "等待已超时。可发送新消息继续。") ||
-    (state.status === "cancelled" && "已停止。已经发生的外部操作无法撤销。");
+    (state.status === "cancelled" &&
+      "已停止。本轮问题不会自动带入下一轮。已发生的外部操作无法撤销。");
 
   const catalog = useChatModels(modelId, !readOnly);
   const runtime = useExternalStoreRuntime({
@@ -140,7 +154,7 @@ export function Chat({
             }),
             messageQuote(message.metadata),
             expectedVersion,
-            canDelegate ? delegableIds : [],
+            canDelegate ? transfers.map((file) => file.id) : [],
             () => {
               reloaded = true;
               return readBack();
@@ -162,7 +176,7 @@ export function Chat({
         setSkillSelection((current) =>
           current === skillSelection ? [] : current,
         );
-        setDelegableIds((current) => (current === delegableIds ? [] : current));
+        setTransfers((current) => (current === transfers ? [] : current));
         uploads.clear();
         if (trial) void query.invalidateQueries({ queryKey: ["agents"] });
         void query.invalidateQueries({ queryKey: ["conversations", ownerId] });
@@ -312,8 +326,8 @@ export function Chat({
                         uploading={uploads.uploading}
                         onUpload={uploads.select}
                         uploadedIds={uploads.uploadedIds}
-                        selected={canDelegate ? delegableIds : []}
-                        onSelect={canDelegate ? setDelegableIds : undefined}
+                        selected={canDelegate ? transfers : []}
+                        onSelect={canDelegate ? setTransfers : undefined}
                       />
                       <ReasoningSettings
                         id={id}

@@ -101,7 +101,9 @@ def _deferred(group: Group, description: str, instructions: str):
         elif group == "authoring":
             if "agent-creator" not in turn.creators:
                 return None
-            guide = creator_guide(turn.creators["agent-creator"])
+            guide = (
+                instructions + "\n\n" + creator_guide(turn.creators["agent-creator"])
+            )
         elif group == "skill_authoring" and "skill-creator" not in turn.creators:
             return None
 
@@ -135,7 +137,10 @@ def capabilities() -> list[AbstractCapability[RunDeps]]:
         _deferred(
             "authoring",
             "创建和修改助手、试运行和发布确认。含发布范围和任务复用说明。",
-            "",
+            "用户只想讨论时，直接回答问题。用户明确要创建助手，也说清楚了规则，"
+            "就保存草稿，准备好试运行的样例。"
+            "缺少必要的业务规则时，直接问用户。只有用户指定了资料来源，"
+            "才为此查资料、读文件或运行命令。",
         ),
         _deferred(
             "skill_authoring",
@@ -147,25 +152,31 @@ def capabilities() -> list[AbstractCapability[RunDeps]]:
         ),
         _deferred(
             "collaboration",
-            "查看已有分工，查找已发布的智能体，委派、加入和领取结果。",
-            "委派前先用 list_agent_tasks，看完分工再决定。"
-            "按 next_tool 操作，空值只看进度。"
-            "assigned 为真且仍获授权可直接用 get_task_result 领取。"
-            "can_reuse 为真且范围、交付要求一致时，先用 reuse_agent_task 加入再领取。"
-            "用 discover_agents 查助手，start_agent_task 委派。默认独立，"
-            "所有已发布助手均可使用，shareable 仅控制任务复用。"
-            "仅在缺少必要业务信息时提问，不重复索要私有答复或让用户查内部编号。"
-            "仅允许复用和分享全部成果时填 share_as。"
-            "独立复核须另行委派，在 task 写明另取新证据，不填 share_as，不复用旧结果。"
-            "按用户交付要求选 delivery。分析、撰写或文字结论用 report，"
-            "保留数字或凭证编号也适用。文件或原文用 original。"
-            "仅当确需且来源能提供按字段校验的 JSON 用 structured。"
-            "结构化时按用户的字段名和规则传 result_schema。"
-            "只传必要的 input_ids。对话文件仅可转交标有 can_delegate=true 的文件，"
-            "不得将其他文件原文、文件名或内容写入委派说明、共享标题或另存后转交。"
-            "标有 private_to_caller 的结果只沿原委派链返回，不得转发给其他协作者。"
-            "get_task_result 自动等待并领取，可直接传 line、query 或 json_path。"
-            "只需多项进度时用 wait_for_tasks。",
+            "查看已有分工，查找已发布的助手，安排任务或加入已有任务，查看结果。",
+            "先用 list_agent_tasks 看看谁在做什么。按 next_tool 的提示操作，"
+            "它为空时只看进度。assigned 为真且仍有权限时，直接用 get_task_result。"
+            "can_reuse 为真且任务范围和要求一致时，先用 reuse_agent_task 加入再取结果。"
+            "\n用 discover_agents 找到合适的助手，用返回的 ID 调用 start_agent_task。"
+            "用户没指定版本就省略 version_id。"
+            "只有任务允许复用、标题和全部成果都能分享时，才填 share_as。"
+            "\n对方看不到这段对话。在 task 里用用户的原话说明关键要求，"
+            "把已知情况和你的建议分开写。要对方独立评审时，只给问题和材料。"
+            "独立复核要另开任务，请对方找新证据，不填 share_as，也不复用旧结果。"
+            "\n按需要的结果选择 delivery。分析、撰写或文字结论用 report，"
+            "文中有数字或凭证编号也一样。文件或原文用 original。"
+            "只有需要逐项检查 JSON 字段且来源能提供这种数据时，才用 structured，"
+            "并把用户要求的字段名和规则写进 result_schema。"
+            "\ninput_ids 只填任务需要且标有 can_delegate=true 的文件 ID。"
+            "其他文件的名称和内容都不能写进任务说明或共享标题，也不能另存后转交。"
+            "标有 private_to_caller 的结果只能原路返回，不能转给其他助手。"
+            "缺少必要的业务信息时再问用户。别重复询问用户私下回答过的问题，"
+            "也别让用户查内部编号。"
+            "\n汇报进度时用助手名称和分工说明正在等谁。"
+            "内部任务编号留在工具记录里，用户明确索要时再提供。"
+            "\n只等进度用 wait_for_tasks，需要结果用 get_task_result。"
+            "读完报告再判断下一步能不能做。发现还有工作没做完，先核对分工和工具返回的结果，"
+            "确认没人处理且你有权安排，再请其他助手接手。"
+            "用户要求原样转达时，核对完整原文，不加开场白、引用标记或解释。",
         ),
         _deferred(
             "workspace",

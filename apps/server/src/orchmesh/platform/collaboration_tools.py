@@ -59,7 +59,8 @@ async def start_agent_task(
 
     Args:
         agent_id: Exact published id from discover_agents.
-        task: Assignment, necessary context and expected deliverable.
+        task: The agent sees no parent conversation. Describe the goal, include
+            only context you may share, and specify the deliverable.
         delivery: Use report for a written answer, even with figures or
             reference numbers. Use original for an exact file or receipt.
             Choose structured only when the caller needs validated JSON

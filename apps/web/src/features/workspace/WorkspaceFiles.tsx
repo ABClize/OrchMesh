@@ -17,7 +17,7 @@ export function isolatedHtml(text: string) {
   );
 }
 
-function Preview({ path }: { path: string }) {
+export function FilePreview({ path }: { path: string }) {
   const [resource, setResource] = useState<{
     url: string;
     text: string;
@@ -307,7 +307,7 @@ export function WorkspaceFiles({
               value={file}
               className="min-h-0 overflow-auto p-3"
             >
-              <Preview key={file} path={file} />
+              <FilePreview key={file} path={file} />
             </TabsContent>
           ))}
         </Tabs>

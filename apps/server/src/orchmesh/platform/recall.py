@@ -150,7 +150,7 @@ async def search_history(
     )
     if data.partial:
         return (
-            f"仅查最近 {MAX_ENTRIES} 条记录和可用证据，"
-            f"未搜索更早记录或超限原件。\n{result}"
+            f"这次最多查了最近 {MAX_ENTRIES} 条记录，未搜索更早记录。"
+            f"原件太多或内容太长时，部分原件也可能没查到。\n{result}"
         )
     return result

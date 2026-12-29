@@ -7,7 +7,8 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import joinedload, raiseload
 
-from ..storage import ACTIVE, Conversation, Task
+from ..storage import ACTIVE, Artifact, Conversation, Task
+from .inputs import ConversationFile
 from .interactions import OperationNotice, TaskActions
 from .transcript import ChatTool, milliseconds, task_steps
 from .views import human_actions, open_actions, operation_notices
@@ -40,6 +41,9 @@ class ChatUser(ChatMessage):
     content: str
     quote: str | None = None
     request_id: str | None = None
+    uploads: list[ConversationFile] = Field(default_factory=list)
+    # A task stopped before its first token has no assistant bubble.
+    stopped: bool = Field(default_factory=bool)
 
 
 class ChatAssistant(ChatMessage):
@@ -68,6 +72,37 @@ def _text(content: str | list) -> str:
     return "\n".join(p["text"] for p in content if p.get("type") == "text")
 
 
+async def first_uploads(session, conversation: Conversation, tasks: list[Task]):
+    """Uploads belong to a conversation. Display them once, at first admission."""
+    if not any(t.inputs.execution_spec.get("grants") for t in tasks):
+        return {}
+    rows = await session.scalars(
+        select(Artifact)
+        .where(
+            Artifact.owner_id == conversation.user_id,
+            Artifact.conversation_id == conversation.id,
+            Artifact.task_id == "input",
+        )
+        .order_by(Artifact.created_at, Artifact.id)
+    )
+    remaining = {row.id: row for row in rows}
+    result: dict[str, list[ConversationFile]] = {}
+    for task in tasks:
+        if not remaining:
+            break
+        if task.legacy:
+            continue
+        grants = task.frozen_grants
+        matched = [
+            key for key, row in remaining.items() if grants.get(key) == row.grant
+        ]
+        if matched:
+            result[task.id] = [
+                ConversationFile.from_artifact(remaining.pop(key)) for key in matched
+            ]
+    return result
+
+
 async def task_messages(session, task: Task, live=None) -> list[Message]:
     """One admitted user request and at most one assistant reply per root task."""
     steps = await task_steps(session, task, live)
@@ -82,6 +117,7 @@ async def task_messages(session, task: Task, live=None) -> list[Message]:
         content=task.prompt,
         quote=task.inputs.request_body.get("quote"),
         request_id=task.request_key,
+        stopped=task.outcome == "cancelled",
     )
     responses = [step for step in steps if step["role"] == "assistant"]
     if not responses:
@@ -96,9 +132,15 @@ async def task_messages(session, task: Task, live=None) -> list[Message]:
     return [user, reply]
 
 
-def archived_messages(rows: list[dict], task_id: str | None = None) -> list[Message]:
+def archived_messages(
+    rows: list[dict],
+    task_id: str | None = None,
+    *,
+    inherited: dict[str, ConversationFile] | None = None,
+) -> list[Message]:
     """Read frozen bubbles and pre-platform imports. Never inherit navigation IDs."""
     messages: list[Message] = []
+    inherited = inherited or {}
     pending: dict[str, ChatTool] = {}
     reply = None
     for row in rows:
@@ -108,6 +150,7 @@ def archived_messages(rows: list[dict], task_id: str | None = None) -> list[Mess
         if role == "user":
             pending.clear()
             reply = None
+            upload_ids = row.get("upload_ids") if inherited else None
             messages.append(
                 ChatUser(
                     id=key,
@@ -115,6 +158,14 @@ def archived_messages(rows: list[dict], task_id: str | None = None) -> list[Mess
                     timestamp=stamp,
                     content=_text(content),
                     quote=row.get("quote"),
+                    stopped=row.get("stopped") is True,
+                    uploads=[
+                        inherited[file_id]
+                        for file_id in upload_ids
+                        if isinstance(file_id, str) and file_id in inherited
+                    ]
+                    if isinstance(upload_ids, list)
+                    else [],
                 )
             )
         elif role == "toolResult":
@@ -130,6 +181,11 @@ def archived_messages(rows: list[dict], task_id: str | None = None) -> list[Mess
                     content=[],
                     status=row.get("status", "succeeded"),
                 )
+                # Older frozen turns recorded the outcome only on the reply.
+                if reply.status == "cancelled" and messages:
+                    question = messages[-1]
+                    if isinstance(question, ChatUser):
+                        question.stopped = True
                 messages.append(reply)
             if isinstance(content, str):
                 reply.content.append(ChatText(type="text", text=content))
@@ -161,29 +217,46 @@ async def search_conversations_for(
     query: str,
     archived: bool,
     is_disconnected: Callable[[], Awaitable[bool]],
-) -> list[str]:
+    *,
+    include_snippets: bool,
+) -> dict[str, str | None]:
     needle = query.strip().casefold()
 
-    def matches(messages: list[Message]) -> bool:
+    def excerpt(text: str) -> str | None:
+        folded = text.casefold()
+        index = folded.find(needle)
+        if index < 0:
+            return None
+        # Case folding can expand a character (e.g. ß), shifting the original hit.
+        if len(folded) != len(text):
+            offset = 0
+            for index_in_text, char in enumerate(text):
+                offset += len(char.casefold())
+                if offset > index:
+                    index = index_in_text
+                    break
+        start = max(0, index - 5)
+        end = index + len(needle) + 24
+        context = " ".join(text[start:end].split())
+        return ("…" if start else "") + context + ("…" if end < len(text) else "")
+
+    def match(messages: list[Message]) -> str | None:
         for message in messages:
             if isinstance(message, ChatUser):
-                if (
-                    needle in message.content.casefold()
-                    or needle in (message.quote or "").casefold()
-                ):
-                    return True
-            elif any(
-                part.type == "text" and needle in part.text.casefold()
-                for part in message.content
-            ):
-                return True
-        return False
+                found = excerpt(message.content) or excerpt(message.quote or "")
+                if found:
+                    return found
+            else:
+                for part in message.content:
+                    if part.type == "text" and (found := excerpt(part.text)):
+                        return found
+        return None
 
     scope = (
         Conversation.user_id == owner_id,
         Conversation.archived == archived,
     )
-    hits: set[str] = set()
+    hits: dict[str, str | None] = {}
     async with manager.db.sessions() as session:
         chats = await session.stream(
             select(Conversation.id, Conversation.title, Conversation.legacy_messages)
@@ -191,8 +264,12 @@ async def search_conversations_for(
             .execution_options(yield_per=32)
         )
         async for cid, title, history in chats:
-            if needle in title.casefold() or matches(archived_messages(history)):
-                hits.add(cid)
+            if needle in title.casefold():
+                hits[cid] = None
+                if not include_snippets:
+                    continue
+            if snippet := match(archived_messages(history)):
+                hits[cid] = snippet
 
         # Only search chat bubbles. Raw Harness logs also contain internal
         # prompts, delegated work, tool arguments and private receipts.
@@ -205,23 +282,25 @@ async def search_conversations_for(
             .execution_options(yield_per=32)
         )
         async for task in tasks:
-            if task.conversation_id in hits:
+            cid = task.conversation_id
+            if cid in hits and (not include_snippets or hits[cid] is not None):
                 continue
             if await is_disconnected():
                 break
             # The admitted prompt is already on the root. A match needs
             # no Harness read. Imports only show their frozen messages.
-            if (not task.legacy and needle in task.prompt.casefold()) or matches(
-                await task_messages(session, task, manager.live)
-            ):
-                hits.add(task.conversation_id)
-    return sorted(hits)
+            snippet = None if task.legacy else excerpt(task.prompt)
+            if not snippet:
+                snippet = match(await task_messages(session, task, manager.live))
+            if snippet:
+                hits[cid] = snippet
+    return hits
 
 
 async def snapshot_for(
     manager, conversation: Conversation, task_id: str | None = None
 ) -> Snapshot:
-    messages = [] if task_id else archived_messages(conversation.legacy_messages)
+    messages: list[Message] = []
     owner, cid = conversation.user_id, conversation.id
     async with manager.db.sessions() as session:
         # The task, Harness head and open questions must describe one commit.
@@ -258,8 +337,29 @@ async def snapshot_for(
                 for t in tree
                 if (items := human_actions(actions[t.id]))
             ]
+        uploads = {}
+        if not task_id:
+            inherited = {}
+            if ids := (conversation.session_fork or {}).get("input_ids"):
+                rows = await session.scalars(
+                    select(Artifact).where(
+                        Artifact.owner_id == owner,
+                        Artifact.task_id == "input",
+                        Artifact.id.in_(ids),
+                    )
+                )
+                inherited = {
+                    row.id: ConversationFile.from_artifact(row) for row in rows
+                }
+            messages = archived_messages(
+                conversation.legacy_messages, inherited=inherited
+            )
+            uploads = await first_uploads(session, conversation, tasks)
         for task in tasks:
-            messages.extend(await task_messages(session, task, manager.live))
+            turn = await task_messages(session, task, manager.live)
+            if task.id in uploads and isinstance(turn[0], ChatUser):
+                turn[0].uploads = uploads[task.id]
+            messages.extend(turn)
         return Snapshot(
             messages=messages,
             status=last.status if last else "idle",

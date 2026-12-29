@@ -113,26 +113,29 @@ async def prepare(session: AsyncSession, task: Task, token: Claim) -> Turn:
     )
     if "agent-creator" in creators:
         instructions += (
-            "\n创建、修改、试用或发布助手（含权限咨询）由默认助手先单独加载 authoring，"
-            "依据内置说明和草稿回执处理。此类请求缺少业务规则直接问用户，"
-            "仅在用户指定资料来源时查资料、读文件或运行命令。"
+            "\n用户要创建、修改、试用或发布助手，或询问助手的权限时，"
+            "先单独加载 authoring。"
         )
     mode = requirement(task)
     if mode == "structured":
         data["result_schema"] = task.inputs.request_body["result_schema"]
         instructions += (
-            "\n你负责选择来源，平台负责按参考资料 result_schema 逐行校验全部必填字段。"
-            "取得目标单据就直接用 deliver_result 提交原件引用，由平台拒收不合格数据。"
-            "即使只看到预览，也不要用 read_tool_result 翻页验算、修正或重写原件。"
+            "\n选好数据来源后，直接提交原件。平台会按 result_schema 逐行检查必填字段，"
+            "拒收不符合要求的数据。即使只看到预览，也不用 read_tool_result 翻页核算。"
         )
     if mode == "report":
-        instructions += "\n本次交付要求为分析报告。请用非空正文作答，附件不能替代报告。"
+        instructions += (
+            "\n请把结果写在正文里，附件只作补充。写分析报告时，说明结论和依据。"
+            "说清楚你实际核实了什么。还有没做完的事，就说明原因和影响。"
+        )
     elif mode:
         expected = "JSON 对象或数组原件" if mode == "structured" else "原件"
         instructions += (
-            f"\n本次必须交付一份{expected}。用 deliver_result 提交成功的 MCP 回执 ref、"
-            "获授权输入文件 id 或 present 后的文件 id。仅为转交时无需翻页、复述或重写。"
-            "没有符合要求的授权来源时用 cannot_deliver 结束，不得编造或重复调用。"
+            f"\n需要一份{expected}。用 deliver_result 提交 MCP 调用成功后返回的 ref，"
+            "也可以提交有权使用的输入文件 id 或 present 返回的文件 id。"
+            "直接转交即可，不用翻页、复述或改写。"
+            "找不到有权提供且符合要求的原件时，调用 cannot_deliver 结束任务。"
+            "不要编造结果或反复调用。"
         )
     quote = task.inputs.request_body.get("quote")
     prompt = (

@@ -1573,6 +1573,10 @@ export interface components {
       quote?: string | null;
       /** Request Id */
       request_id?: string | null;
+      /** Uploads */
+      uploads?: components["schemas"]["ConversationFile"][];
+      /** Stopped */
+      stopped?: boolean;
     };
     /** Choice */
     Choice: {
@@ -1657,6 +1661,11 @@ export interface components {
       directory_id: string | null;
       /** Pinned */
       pinned: boolean;
+      /**
+       * Is Branch
+       * @default false
+       */
+      is_branch: boolean;
       /** Archived */
       archived: boolean;
       /** Agent Id */
@@ -1667,6 +1676,21 @@ export interface components {
       trial_revision: number | null;
       /** Trial Card Id */
       trial_card_id?: string | null;
+      /** Trial Name */
+      trial_name?: string | null;
+      /** Trial Status */
+      trial_status?:
+        | (
+            | "accepted"
+            | "running"
+            | "waiting"
+            | "cancelling"
+            | "succeeded"
+            | "failed"
+            | "cancelled"
+            | "expired"
+          )
+        | null;
       /**
        * Read Only
        * @default false
@@ -1686,6 +1710,11 @@ export interface components {
        * @default false
        */
       archived: boolean;
+      /**
+       * Include Snippets
+       * @default false
+       */
+      include_snippets: boolean;
     };
     /** ConversationUpdate */
     ConversationUpdate: {
@@ -5337,7 +5366,11 @@ export interface operations {
           [name: string]: unknown;
         };
         content: {
-          "application/json": string[];
+          "application/json":
+            | string[]
+            | {
+                [key: string]: string | null;
+              };
         };
       };
       /** @description Validation Error */

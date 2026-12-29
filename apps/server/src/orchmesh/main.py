@@ -18,7 +18,7 @@ from .auth import Auth, bearer
 from .config import Settings
 from .logging import failure, logger
 from .platform.capabilities import MAX_EXPLICIT_SKILLS, ExplicitSkill
-from .platform.chat import Snapshot, search_conversations_for, snapshot_for
+from .platform.chat import Snapshot, TaskStatus, search_conversations_for, snapshot_for
 from .platform.interactions import ActionAnswer
 from .platform.publication import Revision, active_agent, check_revision, live_version
 from .projects import ProjectRead
@@ -39,11 +39,14 @@ class ConversationRead(BaseModel):
     project_id: uuid.UUID | None
     directory_id: uuid.UUID | None
     pinned: bool
+    is_branch: bool = False
     archived: bool
     agent_id: str | None
     agent_version: str | None
     trial_revision: int | None
     trial_card_id: uuid.UUID | None = None
+    trial_name: str | None = None
+    trial_status: TaskStatus | None = None
     read_only: bool = False
     history_notice: str | None = None
     created_at: str
@@ -73,6 +76,7 @@ class ConversationUpdate(BaseModel):
 class ConversationSearch(BaseModel, extra="forbid"):
     query: str = Field(min_length=1, max_length=256, pattern=r"\S")
     archived: bool = False
+    include_snippets: bool = False
 
 
 class ConversationFork(BaseModel):
@@ -114,7 +118,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     from .platform.catalog import router as catalog_router
     from .platform.tasks import Tasks
     from .prompt_settings import router as prompt_settings_router
-    from .storage import ACTIVE, Project, Task
+    from .storage import ACTIVE, Project, Task, TaskInput
 
     settings = settings or Settings()
     settings.secret()
@@ -217,6 +221,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "project_id": conversation.directory_id,
             "directory_id": conversation.directory_id,
             "pinned": conversation.pinned,
+            "is_branch": conversation.session_fork is not None,
             "archived": conversation.archived,
             "agent_id": conversation.agent_id,
             "agent_version": conversation.agent_version,
@@ -265,40 +270,80 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/api/conversations", response_model=list[ConversationRead])
     async def conversations(user: Annotated[User, Depends(auth.current_user)]):
+        # Rank owned roots before joining frozen inputs. An agent may have
+        # been renamed since the trial, and its current draft may be archived.
         latest = (
-            select(Task.conversation_id, func.max(Task.created_at).label("requested"))
+            select(
+                Task.conversation_id,
+                Task.id,
+                Task.version_id,
+                Task.status.label("status"),
+                Task.created_at.label("requested"),
+                func.row_number()
+                .over(
+                    partition_by=Task.conversation_id,
+                    order_by=(Task.created_at.desc(), Task.id.desc()),
+                )
+                .label("position"),
+            )
             .where(Task.owner_id == user.id, Task.parent_id.is_(None))
-            .group_by(Task.conversation_id)
             .subquery()
         )
+        spec = TaskInput.execution_spec
         async with db.sessions() as session:
             rows = await session.execute(
-                select(Conversation, latest.c.requested)
+                select(
+                    Conversation,
+                    latest.c.requested,
+                    spec["agent_name"].as_string(),
+                    latest.c.status,
+                )
                 .options(defer(Conversation.legacy_messages))
-                .outerjoin(latest, latest.c.conversation_id == Conversation.id)
+                .outerjoin(
+                    latest,
+                    (latest.c.conversation_id == Conversation.id)
+                    & (latest.c.position == 1),
+                )
+                .outerjoin(
+                    TaskInput,
+                    (TaskInput.task_id == latest.c.id)
+                    & Conversation.trial_revision.is_not(None)
+                    & (latest.c.version_id == Conversation.agent_version)
+                    & (spec["agent_id"].as_string() == Conversation.agent_id)
+                    & spec["trial"].as_boolean().is_(True),
+                )
                 .where(Conversation.user_id == user.id)
             )
 
         # Empty conversations and newly forked histories have no request yet.
         def recency(row):
-            chat, requested = row
+            chat, requested, _, _ = row
             try:
                 stamp = utc(requested or datetime.fromisoformat(chat.created_at))
             except ValueError:
                 stamp = utc(datetime.min)
             return stamp, chat.id
 
-        return [read(chat) for chat, _ in sorted(rows, key=recency, reverse=True)]
+        return [
+            {**read(chat), "trial_name": name, "trial_status": status if name else None}
+            for chat, _, name, status in sorted(rows, key=recency, reverse=True)
+        ]
 
     @app.post("/api/conversations/search")
     async def search_conversations(
         body: ConversationSearch,
         user: Annotated[User, Depends(auth.current_user)],
         request: Request,
-    ) -> list[str]:
-        return await search_conversations_for(
-            manager, user.id, body.query, body.archived, request.is_disconnected
+    ) -> list[str] | dict[str, str | None]:
+        matches = await search_conversations_for(
+            manager,
+            user.id,
+            body.query,
+            body.archived,
+            request.is_disconnected,
+            include_snippets=body.include_snippets,
         )
+        return matches if body.include_snippets else sorted(matches)
 
     @app.post("/api/conversations", response_model=ConversationRead, status_code=201)
     async def create_conversation(
@@ -629,6 +674,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             current = await snapshot_for(manager, conversation, task_id)
             if current.task_id != task_id:
                 return
+            # Only the full history knows which uploads first appeared here.
+            # Keep the fresh task outcome even when no reply was produced.
+            if (
+                current.messages
+                and state.messages
+                and current.messages[0].role == "user"
+                and state.messages[0].role == "user"
+                and current.messages[0].id == state.messages[0].id
+            ):
+                current.messages[0].uploads = state.messages[0].uploads
             if current != state:
                 yield ServerSentEvent(
                     event="update", data={"type": "task", **current.model_dump()}

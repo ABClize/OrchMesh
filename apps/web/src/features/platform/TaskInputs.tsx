@@ -3,26 +3,113 @@ import {
   PopoverTrigger,
   PopoverContent,
 } from "@/components/ui/popover";
+import { useAuiState } from "@assistant-ui/react";
 import { useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
-import { Download, Paperclip, Plus } from "lucide-react";
+import { Download, Eye, Paperclip, Plus } from "lucide-react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { platformRequest } from "@/lib/platform";
 import type { components } from "@/lib/api-schema";
 import { downloadFile } from "../workspace/files";
+import { FilePreview } from "../workspace/WorkspaceFiles";
+import {
+  Dialog,
+  DialogContent,
+  DialogTitle,
+  DialogTrigger,
+} from "@/components/ui/dialog";
 
 type ConversationFile = components["schemas"]["ConversationFile"];
+export type SelectedFile = Pick<ConversationFile, "id" | "name"> & {
+  label: string;
+};
 const sources = { delivery: "助手交付", upload: "我上传的" };
 
 function fileLabel(file: ConversationFile, fresh: boolean, duplicate: boolean) {
   const source = fresh ? "刚上传" : sources[file.source];
   const time =
     file.created_at && new Date(file.created_at).toLocaleString("zh-CN");
-  return [source, time, duplicate && `#${file.id.slice(-8)}`]
-    .filter(Boolean)
-    .join(" · ");
+  const suffix = duplicate && `#${file.id.slice(-8)}`;
+  return {
+    short: [source, suffix].filter(Boolean).join(" · "),
+    full: [source, time, suffix].filter(Boolean).join(" · "),
+  };
+}
+
+export function UserUploads() {
+  const files = useAuiState((s) => s.message.metadata.custom.uploads) as
+    ConversationFile[] | undefined;
+  const [error, setError] = useState("");
+  if (!files?.length) return null;
+  return (
+    <div className="col-span-full flex min-w-0 flex-wrap justify-end gap-2">
+      {files.map((file) => {
+        const duplicate = files.some(
+          (item) => item.name === file.name && item.id !== file.id,
+        );
+        const label = fileLabel(file, false, duplicate);
+        return (
+          <div
+            key={file.id}
+            className="flex min-w-0 max-w-full items-center rounded-xl border px-1"
+          >
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              className="h-auto min-w-0 shrink gap-2 py-2 text-start font-normal whitespace-normal"
+              aria-label={`下载核对 ${file.name} ${label.full}`}
+              title={`下载核对 · ${label.full}`}
+              onClick={() => {
+                setError("");
+                void downloadFile(file.path).catch((cause: Error) =>
+                  setError(cause.message),
+                );
+              }}
+            >
+              <Paperclip className="text-muted-foreground" />
+              <bdi className="min-w-0 [overflow-wrap:anywhere]">
+                {file.name}
+              </bdi>
+              <span className="shrink-0 text-xs text-muted-foreground">
+                {label.short}
+              </span>
+              <Download className="text-muted-foreground" />
+            </Button>
+            <Dialog>
+              <DialogTrigger asChild>
+                <Button
+                  type="button"
+                  size="icon-sm"
+                  variant="ghost"
+                  aria-label={`预览原件 ${file.name} ${label.full}`}
+                  title="预览原件"
+                >
+                  <Eye className="text-muted-foreground" />
+                </Button>
+              </DialogTrigger>
+              <DialogContent
+                className="grid-cols-1 sm:max-w-3xl"
+                aria-describedby={undefined}
+              >
+                <DialogTitle className="pr-8 leading-snug wrap-anywhere">
+                  预览原件 <bdi>{file.name}</bdi>
+                </DialogTitle>
+                <FilePreview path={file.path} />
+              </DialogContent>
+            </Dialog>
+          </div>
+        );
+      })}
+      {error && (
+        <p role="alert" className="w-full text-end text-sm text-destructive">
+          {error}
+        </p>
+      )}
+    </div>
+  );
 }
 
 export function AddTaskFiles({
@@ -86,8 +173,8 @@ export function TaskInputs({
   uploading: boolean;
   onUpload: (files: File[]) => void;
   uploadedIds: ReadonlySet<string>;
-  selected: string[];
-  onSelect?: (ids: string[]) => void;
+  selected: SelectedFile[];
+  onSelect?: (files: SelectedFile[]) => void;
 }) {
   const [error, setError] = useState("");
   const [open, setOpen] = useState(false);
@@ -137,7 +224,14 @@ export function TaskInputs({
         className="max-h-[var(--radix-popover-content-available-height)] w-96 max-w-[calc(100vw-2rem)] overflow-y-auto"
       >
         <section aria-label="任务附件" className="flex flex-col gap-2">
-          <AddTaskFiles inMenu disabled={disabled} onSelect={onUpload} />
+          <AddTaskFiles
+            inMenu
+            disabled={disabled}
+            onSelect={(files) => {
+              onUpload(files);
+              if (files.some((file) => file.size === 0)) setOpen(false);
+            }}
+          />
           {uploading && <p role="status">正在上传…</p>}
           {files.isFetching && <p role="status">正在读取文件…</p>}
           {!onSelect && !!available.length && (
@@ -166,7 +260,7 @@ export function TaskInputs({
               </p>
               <ul className="max-h-56 overflow-y-auto">
                 {available.map((file) => {
-                  const checked = selected.includes(file.id);
+                  const checked = selected.some((item) => item.id === file.id);
                   const label = fileLabel(
                     file,
                     uploadedIds.has(file.id),
@@ -186,15 +280,24 @@ export function TaskInputs({
                           onCheckedChange={(value) =>
                             onSelect(
                               value === true
-                                ? [...selected, file.id]
-                                : selected.filter((item) => item !== file.id),
+                                ? [
+                                    ...selected,
+                                    {
+                                      id: file.id,
+                                      name: file.name,
+                                      label: label.short,
+                                    },
+                                  ]
+                                : selected.filter(
+                                    (item) => item.id !== file.id,
+                                  ),
                             )
                           }
                         />
                         <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">
                           <bdi>{file.name}</bdi>
                           <small className="block text-xs text-muted-foreground">
-                            {label} · {Math.ceil(file.size / 1024)} KB
+                            {label.full} · {Math.ceil(file.size / 1024)} KB
                           </small>
                         </span>
                       </label>
@@ -202,7 +305,7 @@ export function TaskInputs({
                         type="button"
                         size="icon-sm"
                         variant="ghost"
-                        aria-label={`下载核对 ${file.name} ${label}`}
+                        aria-label={`下载核对 ${file.name} ${label.full}`}
                         title="下载核对"
                         onClick={() =>
                           void downloadFile(file.path).catch((cause: Error) =>
