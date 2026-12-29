@@ -102,7 +102,21 @@ def run():
                 """INSERT INTO agent_version (id, agent_id, definition, created_at)
                 VALUES ('v1','old','{"mcps":[{"id":"unknown"}]}',now()::text)"""
             )
+            migrate(env, "upgrade", "aa20261229_background")
+            conn.execute(
+                """INSERT INTO task
+                (id, owner_id, conversation_id, root_id, request_key, version_id,
+                 created_at, writer_epoch, revision, started_at, finished_at,
+                 outcome, resolution)
+                VALUES ('preview', %s, 'preview', 'preview', 'preview', 'report-v1',
+                        now(), 1, 1, now(), now(), 'succeeded', '{}')""",
+                (uuid.uuid4(),),
+            )
             migrate(env, "upgrade", "head")
+            assert conn.execute(
+                "SELECT id, version_id FROM task WHERE is_report"
+            ).fetchall() == [{"id": "preview", "version_id": "report-v1"}]
+            print("PASS automatic preview reports retain their original version")
             agent = conn.execute(
                 """SELECT draft, published_version, candidate_version, revision
                 FROM agent_definition WHERE id='old'"""
@@ -158,6 +172,33 @@ def run():
             }, row
             migrate(env, "check")
             print("PASS migration, live-task guard, v1 archive and schema check")
+            conn.execute("UPDATE task SET report_read_at=now() WHERE id='preview'")
+            migrate(
+                env,
+                "downgrade",
+                "ab20261229_report_kind",
+                expect="Cannot discard follow-up history",
+            )
+            assert conn.execute(
+                "SELECT report_read_at FROM task WHERE id='preview'"
+            ).fetchone()["report_read_at"]
+            print("PASS downgrade cannot discard follow-up history")
+            conn.execute("UPDATE task SET report_read_at=NULL WHERE id='preview'")
+            conn.execute(
+                """INSERT INTO task
+                (id, owner_id, conversation_id, root_id, request_key, version_id,
+                 created_at, writer_epoch, revision, is_report)
+                VALUES ('report', %s, 'chat', 'report', 'report', 'assistant-v1',
+                        now(), 0, 0, true)""",
+                (owner,),
+            )
+            migrate(
+                env,
+                "downgrade",
+                "aa20261229_background",
+                expect="Cannot discard automatic report identities",
+            )
+            print("PASS downgrade cannot silently change reports into user turns")
 
 
 if __name__ == "__main__":

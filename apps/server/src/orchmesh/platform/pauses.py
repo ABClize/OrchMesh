@@ -332,40 +332,61 @@ async def answer_action(
     body: Answers | Approval | Acknowledgement,
 ) -> None:
     async with service.db.sessions.begin() as session:
-        task = await locked_task(session, tid, owner)
-        row = await session.get(PendingAction, (tid, pid, call_id))
-        if not row or row.kind not in ("question", "approval", "review"):
-            raise HTTPException(409, "当前没有这项待办。")
-        if row.kind != body.kind:
-            raise HTTPException(422, "答复与待办类型不符。")
-        answer = body.model_dump(exclude_none=True)
-        if row.resolved_at:
-            if (row.resolution or {}).get("answer") == answer:
-                return
-            raise HTTPException(409, "待办已结束或之前的回答不同。")
-        if task.status != "waiting" or task.pause_id != pid:
-            raise HTTPException(409, "任务已不在等待这项答复。")
-        at = await clock(session)
-        if row.deadline and utc(row.deadline) <= at:
-            raise HTTPException(409, "待办已超时。")
-        decision: dict = {"answer": answer, "answered_by": str(owner)}
-        if isinstance(body, Answers):
-            decision["result"] = question_result(row, body)
-            if body.share_answer and not row.payload.get("shared", False):
-                raise HTTPException(409, "此问题不再共享，请刷新后重新作答。")
-        elif isinstance(body, Acknowledgement):
-            op = await session.get(Operation, (tid, row.payload["operation_id"]))
-            if not op or op.receipt is not None or op.acknowledged_at is not None:
-                raise HTTPException(409, "操作状态已经变化。")
-            op.acknowledged_at = at
-            decision["result"] = unknown_result()
-        resolve(row, at, **decision)
-        task.revision += 1
-        recipients = {(tid, pid)}
-        # A denial reason is also user text delivered to the model.
-        private = (isinstance(body, Answers) and not body.share_answer) or (
-            isinstance(body, Approval) and bool(body.reason)
-        )
-        if task.parent_id and private:
-            recipients.update(await _close_sharing(session, task, at))
-        await service.wake(session, recipients, f"answer/{tid}/{pid}/{call_id}")
+        await submit_action(session, service, owner, tid, pid, call_id, body)
+
+
+async def submit_action(
+    session: AsyncSession,
+    service: Dispatch,
+    owner: uuid.UUID,
+    tid: str,
+    pid: str,
+    call_id: str,
+    body: Answers | Approval | Acknowledgement,
+    *,
+    relayed_by: str | None = None,
+) -> None:
+    """A relay and its operation receipt must commit alongside the original wake."""
+    if relayed_by and (not isinstance(body, Answers) or body.share_answer):
+        raise HTTPException(403, "只能转交普通问题的私有回答。")
+    task = await locked_task(session, tid, owner)
+    row = await session.get(PendingAction, (tid, pid, call_id), populate_existing=True)
+    if not row or row.kind not in ("question", "approval", "review"):
+        raise HTTPException(409, "当前没有这项待办。")
+    if row.kind != body.kind:
+        raise HTTPException(422, "答复与待办类型不符。")
+    answer = body.model_dump(exclude_none=True)
+    if row.resolved_at:
+        if not relayed_by and (row.resolution or {}).get("answer") == answer:
+            return
+        raise HTTPException(409, "待办已结束或之前的回答不同。")
+    if task.status != "waiting" or task.pause_id != pid:
+        raise HTTPException(409, "任务已不在等待这项答复。")
+    at = await clock(session)
+    if row.deadline and utc(row.deadline) <= at:
+        raise HTTPException(409, "待办已超时。")
+    decision: dict = {"answer": answer}
+    if relayed_by:
+        decision["relayed_by"] = relayed_by
+    else:
+        decision["answered_by"] = str(owner)
+    if isinstance(body, Answers):
+        decision["result"] = question_result(row, body)
+        if body.share_answer and not row.payload.get("shared", False):
+            raise HTTPException(409, "此问题不再共享，请刷新后重新作答。")
+    elif isinstance(body, Acknowledgement):
+        op = await session.get(Operation, (tid, row.payload["operation_id"]))
+        if not op or op.receipt is not None or op.acknowledged_at is not None:
+            raise HTTPException(409, "操作状态已经变化。")
+        op.acknowledged_at = at
+        decision["result"] = unknown_result()
+    resolve(row, at, **decision)
+    task.revision += 1
+    recipients = {(tid, pid)}
+    # A denial reason is also user text delivered to the model.
+    private = (isinstance(body, Answers) and not body.share_answer) or (
+        isinstance(body, Approval) and bool(body.reason)
+    )
+    if task.parent_id and private:
+        recipients.update(await _close_sharing(session, task, at))
+    await service.wake(session, recipients, f"answer/{tid}/{pid}/{call_id}")

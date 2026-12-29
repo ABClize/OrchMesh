@@ -8,6 +8,16 @@ export type HumanAction = TaskDetail["actions"][number];
 export type HumanAnswer = components["schemas"]["ActionAnswer"]["answer"];
 export type ObservedEvent = components["schemas"]["ObservedEvent"];
 export const emptyGraph: AgentGraph = { nodes: [], edges: [], calls: [] };
+export const isForeground = (call: Call) =>
+  call.kind === "chat" || call.kind === "report";
+
+export const taskLabel: Record<Call["kind"], string> = {
+  chat: "最新请求",
+  report: "后台回报",
+  background: "后台任务",
+  child: "协作任务",
+};
+
 export const isActive = (status: string) =>
   ["accepted", "running", "waiting", "cancelling"].includes(status);
 export function activityLabel(activity: string) {

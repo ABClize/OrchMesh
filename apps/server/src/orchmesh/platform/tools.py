@@ -38,6 +38,11 @@ def functions(group: Group, allowed: BuiltinTools) -> tuple[Tool[RunDeps], ...]:
     tools = FunctionToolset[RunDeps](sequential=True)
     match group:
         case "basic":
+            if allowed.background:
+                tools.add_function(collaboration_tools.start_background_task)
+                tools.add_function(collaboration_tools.list_background_tasks)
+                tools.add_function(collaboration_tools.answer_background_question)
+                tools.add_function(collaboration_tools.send_background_message)
             if allowed.knowledge:
                 tools.add_function(personal_tools.search_knowledge)
             if allowed.memory:
@@ -98,6 +103,14 @@ def _deferred(group: Group, description: str, instructions: str):
         if group == "workspace" and not turn.builtin.execution:
             label = "查找已绑定技能的文件和内容。"
             guide = "只能在 /skills/技能名 下使用 glob 和 grep。"
+        elif group == "collaboration" and turn.builtin.background:
+            label = "查找可派到后台的已发布助手，或处理本轮必须等待的子任务。"
+            guide = (
+                "后台工作用 discover_agents 找助手，将 agent_id 交给 "
+                "start_background_task 后即回复。后台问题和结果会自动回来。"
+                "start_agent_task 会阻塞当前回复，不能用于后台工作。\n"
+                "以下规则仅用于本轮必须等到结果才能完成的子任务。\n" + guide
+            )
         elif group == "authoring":
             if "agent-creator" not in turn.creators:
                 return None
@@ -156,7 +169,8 @@ def capabilities() -> list[AbstractCapability[RunDeps]]:
             "先用 list_agent_tasks 看看谁在做什么。按 next_tool 的提示操作，"
             "它为空时只看进度。assigned 为真且仍有权限时，直接用 get_task_result。"
             "can_reuse 为真且任务范围和要求一致时，先用 reuse_agent_task 加入再取结果。"
-            "\n用 discover_agents 找到合适的助手，用返回的 ID 调用 start_agent_task。"
+            "\n需要本轮等待的子任务，用 discover_agents 找助手，"
+            "再用 start_agent_task 创建。"
             "用户没指定版本就省略 version_id。"
             "只有任务允许复用、标题和全部成果都能分享时，才填 share_as。"
             "\n对方看不到这段对话。在 task 里用用户的原话说明关键要求，"

@@ -114,6 +114,8 @@ async def stop(service, owner: uuid.UUID, cid: str, tid: str) -> str:
         task = await locked_task(session, tid, owner)
         if task.conversation_id != cid:
             raise HTTPException(404, "Task not found")
+        if not task.outcome and not task.stop_requested_at:
+            task.stopped_by_owner = True
         await stop_tree(session, service, task)
         return task.status
 
@@ -222,7 +224,7 @@ async def publish_turn(
     conversation: Conversation,
     summary: str | Selection | None,
     workspace: dict,
-) -> str | None:
+) -> str | Claim | None:
     """Commit the history and its pending batch or delivery in one transaction."""
     task = await locked_task(session, token.task_id)
     token.verify(task)
@@ -240,6 +242,11 @@ async def publish_turn(
             question_timeout=dispatch.settings.question_timeout,
             approval_timeout=dispatch.settings.approval_timeout,
         )
+    if task.supplements and not task.supplements[-1]["included"]:
+        # A correction arrived during the last model request. The same root
+        # must see it before publishing, using its remaining request budget.
+        task.writer_epoch += 1
+        return Claim.current(task)
     final = (
         {"selection": asdict(summary)}
         if isinstance(summary, Selection)

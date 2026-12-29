@@ -207,8 +207,11 @@ async def task_listing(db, conversation_id, owner_id):
         return [
             {
                 "id": t.id,
+                "kind": t.kind,
                 "root_id": t.root_id,
                 "parent_id": t.parent_id,
+                "background_for": t.background_for,
+                "reported_by": t.reported_by,
                 "agent_id": t.agent_id,
                 "version_id": t.version_id,
                 "prompt": t.prompt,

@@ -1,10 +1,61 @@
 # OrchMesh V2 执行架构
 
-2026-12-24 · `orchmesh-v2.24` · [运行和切换手册](../development/task-runtime-v2.md) · [产品术语](../../GLOSSARY.md)
+2026-12-29 · `orchmesh-v2.27` · [运行和切换手册](../development/task-runtime-v2.md) · [产品术语](../../GLOSSARY.md)
 
-## 一次委派是怎么完成的
+## 后台工作如何回到原对话
 
-假设用户说“查价格和库存，做一份报价表”。主助手先分出价格和库存两项工作。库存助手问用户选哪个地区。用户这时离开，第二天在手机上打开对话，能看到原问题、已完成的价格和仍在等待的主助手。回答后主助手领取两份结果，运行脚本生成报价表。等用户说“改成含税价”，新任务会从上次成功的消息和工作文件继续。老报价表仍可原样下载。
+一个助手可在多个对话中各自协调工作。[方案取舍和验证](../research/conversation-background-tasks-20261229.md)记录了与 Orca 等项目的对照。共享配置遵循既有授权，前台执行历史按对话隔离。
+
+```mermaid
+sequenceDiagram
+    participant U as 用户
+    participant C as 原对话
+    participant A as 后台核算
+    participant B as 后台查库存
+    U->>C: 核算订单
+    C->>A: 派独立任务
+    C-->>U: 已安排
+    A-->>U: 地区问题卡
+    U->>C: 再查库存
+    C->>B: 派独立任务
+    C-->>U: 已安排
+    U->>C: 讨论预算
+    B-->>C: 完成，保存结果
+    C-->>U: 先完成预算回复
+    C-->>U: 主动回报库存
+    alt 在原对话回答
+        U->>C: 告诉核算员查华东
+        C->>A: 核对待答问题，转交原话
+        A-->>C: 原问题已受理
+        C-->>U: 已转交
+    else 在问题卡回答
+        U->>A: 选择华东
+    end
+    U->>C: 核算时算上运费
+    C->>A: 记录补充，下次模型调用时读取
+    A-->>C: 完成
+    C-->>U: 主动回报核算结果
+```
+
+[派工工具](../../apps/server/src/orchmesh/platform/collaboration_tools.py)只向有协作权限的正式前台对话开放。正常问答直接回复，独立工作优先用 `start_background_task`。省略助手编号时使用通用执行者，指定时核验发布版本及使用授权。执行者从空历史和空工作区开始，文件范围受派工时的授权限制。通用执行者不继承个人选择的技能、私人 MCP、个人记忆或草稿编辑权限。每个后台根任务可在自己的树内继续协作。并行后台根任务数和同一轮派出的数量均受 `max_tasks_per_root` 限制。
+
+[任务类型](../../apps/server/src/orchmesh/storage.py)由创建关系和回报标记决定。对外的 `kind` 分为用户请求 `chat`、独立后台工作 `background`、自动回报 `report` 和协作树内的子任务 `child`。用户请求和回报可以推进主对话历史。助手版本单独记录。仅用户请求可以派出独立后台工作。
+
+**跟进已有工作**。主助手通过 [list_background_tasks](../../apps/server/src/orchmesh/platform/background.py) 查询本对话仍在处理的任务和普通问题。用户明确作答后，`answer_background_question` 根据任务、暂停和工具调用生成的问题编号定位原待办，核对本轮用户原话，复用[问题卡的校验和唤醒事务](../../apps/server/src/orchmesh/platform/pauses.py)。直接答复记录用户，转交记录来源轮次。转交不允许共享答案或代为审批、确认未知操作。用户在聊天中说的话会保留在前台历史，私下填写的问题卡不会因此向主助手公开。
+
+**运行中补充要求**。`send_background_message` 在后台根任务上记录用户原话。它不结束等待，也不中断已经开始的工具。下次模型请求会读取补充。若补充先于最终结果落库，且本次模型请求尚未读到，原工作流用剩余预算继续修订，保留已有历史和已执行操作的回执。结束、停止或进入最终收尾的任务拒收补充。
+
+**交付与未读**
+
+1. [结算](../../apps/server/src/orchmesh/platform/lifecycle.py)先提交任务结局、成果和历史。后台任务有结局且 `reported_by` 为空，表示尚待投递。
+2. [原 DBOS 工作流](../../apps/server/src/orchmesh/platform/durable.py)在根任务结算后用另一个事务[安排回报](../../apps/server/src/orchmesh/platform/background.py)。它和用户消息受理锁定同一对话。前台忙时由下一个根任务收尾时复查。空闲时最多合并 4 项，把新回报、各项的 `reported_by` 和 DBOS 入队一起提交。投递事务失败时按 1 秒至 60 秒退避，重启后仍可继续。执行者的成果和结局不受影响。
+3. 回报按当前平台规则和对话已确认的在线版本验收，只生成文字。助手下架、版本待确认、模型不可用或回报中断时，聊天保留各项结局和可用摘要，省略内部派工说明。主助手会收到派工摘要、执行者名称、结局和交付内容。平台分别提供提问批次、直接作答次数、转交次数和用户主动停止标记。回报材料不附答复原文或执行者的工具权限。
+4. 回报触发消息保存在执行记录中。续聊和历史检索只继承助手答复，草稿恢复查找最近的用户请求。创建分支时，连续的前台回复各自保留状态。
+5. [任务列表](../../apps/server/src/orchmesh/platform/activity.py)按回报编号统计未读，合并交付只计一次。回报在可见标签页进入视口后，客户端才为当前用户标记已读。打开任务列表本身不清除未读。
+
+## 一项工作内部的委派怎样完成
+
+假设用户说“查价格和库存，做一份报价表”。主助手交给后台报价助手。报价助手再分出价格和库存两项工作。库存助手问用户选哪个地区。用户这时离开，第二天在手机上打开对话，能看到原问题、已完成的价格和仍在等待的报价助手。回答后报价助手领取两份结果，运行脚本生成报价表。等用户说“改成含税价”，新任务会从上次成功的消息和工作文件继续。老报价表仍可原样下载。
 
 ```mermaid
 flowchart TD
@@ -128,7 +179,7 @@ flowchart TD
 
 ## 工具怎样注册和执行
 
-用户说“请库存助手查一下上海的库存”时，拥有协作权限的助手先看到一行协作能力说明。模型调用 `load_capability(id="collaboration")` 后，下一次请求才包含协作指引和六个函数。用 `discover_agents(query="库存")` 查询候选，按准确 ID 和版本委派。无协作权限的任务看不到这组说明，猜出函数名也不能调用。
+用户说“请库存助手在后台查一下上海的库存”时，有协作权限的正式主对话已能调用后台派工工具。模型调用 `load_capability(id="collaboration")` 后，下一次请求才包含协作指引和六个函数。用 `discover_agents(query="库存")` 查询候选，将准确的助手 ID 传给 `start_background_task`，本轮就可以回复。只有本轮必须等下级交付才能完成时，才用 `start_agent_task`。无协作权限的任务看不到这组说明，猜出函数名也不能调用。
 
 1. [agent.py](../../apps/server/src/orchmesh/platform/agent.py) 在 DBOS 启动前注册同一个 Agent 的所有能力。[tools.py](../../apps/server/src/orchmesh/platform/tools.py) 通过 `DynamicToolset(per_run_step=False)` 组装基础工具和已授权的 MCP 工具，通过 `DynamicCapability` 按本轮授权返回 `Capability(defer_loading=True)` 或 `None`。不需要额外的分类模型。
 2. 执行轮次只携带 [Turn](../../apps/server/src/orchmesh/platform/turn.py) 和压缩历史。进程只缓存本地函数签名和随应用提供的固定指引。函数签名、字段约束和文档由 `FunctionToolset` 生成参数定义、校验和分发。框架可以在本地构造函数，未展开的组不会在普通聊天中提交完整参数。官方 `DBOSDurability` 记录工具步骤。
@@ -137,6 +188,7 @@ flowchart TD
 | 模型可见范围 | 函数及关键约束 |
 | --- | --- |
 | 基础工具 | Harness 的提问工具、现有检索，按权限提供偏好保存、网页、`read`。有延迟能力时提供 `load_capability`。读取已绑定的 Skill 不申请沙盒。可继承历史的正式对话可用 `search_history`。存在适用的工具返回时才提供 `read_tool_result` |
+| 主对话的[后台工具](../../apps/server/src/orchmesh/platform/collaboration_tools.py) | 有协作权限的正式主对话可直接使用 `start_background_task`、`list_background_tasks`、`answer_background_question` 和 `send_background_message`。试运行、回报和执行者不开放这四个入口。查询已发布助手仍按需加载 |
 | [authoring](../../apps/server/src/orchmesh/platform/author_tools.py) | 查找和预览 Skill、列出 MCP 连接、查阅和保存智能体草稿。只供有作者权限的任务。编辑时省略字段保留原值，空列表清空，拒绝显式 `null` |
 | [skill_authoring](../../apps/server/src/orchmesh/platform/author_tools.py) | 只含 `save_skill_draft`，另需执行权。先编写工作区目录，校验后保存私稿。发布仍由用户确认 |
 | [collaboration](../../apps/server/src/orchmesh/platform/collaboration_tools.py) | 查询助手、查看分工、委派、加入、等待、领取。可直接等待交付。领取和转交材料都要核对任务关系 |
@@ -182,7 +234,7 @@ flowchart TD
 
 | 表 | 保存的事实 | 最关键的约束 |
 | --- | --- | --- |
-| `task` | 身份、归属、版本、时间、当前暂停、写入代次和结局 | 同一对话只有一个未结束的主任务。根任务的用户请求号在账号内唯一。新子任务的 `request_key` 为空 |
+| `task` | 身份、归属、版本、时间、当前暂停、写入代次和结局 | 同一对话只有一个未结束的前台任务。后台根任务单独记录派工来源和回报任务号。`is_report` 只能标记前台根任务。根任务请求号在账号内唯一。新子任务的 `request_key` 为空 |
 | `task_input` | 原始请求与引用、执行配置、分支起点、重做来源 | 受理后保持不变。候选和已发布的完整定义由版本取回，仅保存本次技能选择差异。模型密钥与 MCP 凭据留在配置端 |
 | `delegation` | 调用方、执行轮次、工具调用号、目标、是否复用、首次领取时间 | 同一目标可以被不同调用方复用。每方分别登记领取时间 |
 | `pending_action` | 提问、单次审批、待核实、等任务和收尾，包含截止时间及已冻结的答复 | 主键为任务、暂停批次、调用号。一项待办最多答复一次 |
@@ -208,6 +260,7 @@ stateDiagram-v2
   [*] --> accepted: 受理并入队
   accepted --> running: 首次接手
   accepted --> cancelling: 启动前停止
+  running --> running: 结算前有未读取的补充，沿用同一任务修订
   running --> waiting: 待办或收尾
   waiting --> running: 同批结果齐备
   running --> cancelling: 请求停止
@@ -380,13 +433,13 @@ sequenceDiagram
 - **接管同一项工作**。工作流重放可继续沿用未撤销的 `Claim`。执行者写入前核对任务、用户、根、对话和 `writer_epoch`。恢复等待和停止会推进代次。进程重启次数不等于代次。`revision` 另行保护 ORM 更新，Harness 的 `revision` 保护会话追加。
 - **等待**。保存消息和待办后用 `DBOS.recv_async` 等待 `pause/<批次>`。超时从数据库截止时间计算。等待者不占模型名额、数据库连接或沙盒。共用队列不设置会被父任务占满的运行数上限。模型名额只在真正运行一轮时取得。
 - **中断外部调用**。[操作记录](../../apps/server/src/orchmesh/platform/operations.py)以任务代次、模型步骤和调用号定位一次操作，并核对工具和操作内容的摘要。写文件、改脚本、执行命令和 MCP 先登记再派发。重放时有回执就复用，无回执就停下核实。确认未知后同一任务不会因超时参数改变而重发原命令。写入和编辑按工作区相对路径、内容和替换片段去重，变更校验条件也不会重发。同一任务尚有未决操作时，后续文件写入、命令、MCP 调用、偏好和草稿写入会返回未执行。已有回执仍可重放。
-- **MCP 是否可以再发**。派发前的参数错误可以修正。派发后即使工具明确报错，也可能已经修改外部数据。平台通过 Pydantic AI 的 `CallDeferred` 进入已有核实流程。用户知悉后，结果仍为未知。在同一账号、同一对话中，按连接 ID、远端工具名和完整参数拦截未核实操作的重复派发，包括下一项任务。仅改连接显示名无法绕过检查。超出 1 MiB 的回复保存大小和摘要，阻止同一任务树内因内容缺失重复调用。参数不同、连接不同或另一对话不在此保证内。
+- **MCP 是否可以再发**。派发前的参数错误可以修正。派发后即使工具明确报错，也可能已经修改外部数据。平台通过 Pydantic AI 的 `CallDeferred` 进入已有核实流程。用户知悉后，结果仍为未知。在同一账号、同一对话中，按连接 ID、远端工具名和完整参数拦截未核实操作的重复派发，包括下一项任务。独立任务树并发时，PostgreSQL 事务锁按上述范围串行查重和登记，提交后才发出网络请求。仅改连接显示名无法绕过检查。超出 1 MiB 的回复保存大小和摘要，阻止同一任务树内因内容缺失重复调用。参数不同、连接不同或另一对话不在此保证内。
 - **用户停止**。[事务](../../apps/server/src/orchmesh/platform/lifecycle.py)冻结创建树。[清理工作流](../../apps/server/src/orchmesh/platform/durable.py)用 [DBOS 批量取消](https://github.com/dbos-inc/dbos-transact-py/blob/3.9.0/dbos/_dbos.py#L3161)停止执行及其轮次。先按稳定顺序启动所有直接子任务的清理工作流，再回收自身沙盒，最后等所有子任务完成后结算。一个分支暂时拿不到退出证明时，通过 `DBOS.sleep_async` 退避重查，其他分支仍可释放名额。若本机工具仍在清理，通过退出事件等它结束，等待期间不占数据库事务。即使本机没有活跃轮次，也要独立确认旧沙盒已退出。收到停止请求不表示外部写入已经被撤销。无法确认退出时保持占用并退避重试。
 - **能力边界**。已提交步骤可复用。模型服务在生成时进程死亡，若尚未保存响应且原截止时间仍有效，可能再次请求并计费。真正的外部扣款、发信等仍需提供方支持幂等键或可查询回执。平台没有跨系统恰好一次的承诺。
 
 ## 对话怎样延续
 
-[history.py](../../apps/server/src/orchmesh/platform/history.py) 用账号作为 Harness 的 `scope`。每项任务有自己的 `session_key`。主任务从上一次成功的 `source_session + head` 分支开始，子任务从空历史开始。新任务重置模型请求预算，回答原问题保留原预算。失败、过期或取消的任务可查看已保存的片段，后续主任务继承它开始前的有效锚点。
+[history.py](../../apps/server/src/orchmesh/platform/history.py) 用账号作为 Harness 的 `scope`。每项任务有自己的 `session_key`。前台任务从上一次成功的 `source_session + head` 分支开始，后台任务和子任务从空历史开始。新任务重置模型请求预算，回答原问题保留原预算。失败、过期或取消的任务可查看已保存的片段，后续主任务继承它开始前的有效锚点。
 
 ### 每次实际发给模型什么
 
@@ -434,10 +487,10 @@ sequenceDiagram
 
 | 需要确认的事实 | 读取位置 |
 | --- | --- |
-| 谁发的，属于哪次任务 | [聊天视图](../../apps/server/src/orchmesh/platform/chat.py)按账号、对话和根任务读取。每个原生根任务固定一条用户消息，最多一条助手消息。用户正文、引用与请求号来自受理记录。工具附加给模型的资料不能生成用户气泡 |
+| 谁发的，属于哪次任务 | [聊天视图](../../apps/server/src/orchmesh/platform/chat.py)按账号、对话和根任务读取。用户请求固定一条用户消息，最多一条助手消息。自动回报只显示助手消息，后台任务的内部指令不进入聊天。用户正文、引用与请求号来自受理记录。工具附加给模型的资料不能生成用户气泡 |
 | 助手说了什么，工具是否返回 | [公开步骤](../../apps/server/src/orchmesh/platform/transcript.py)复用 Pydantic AI 的消息类型、流式事件和增量合并。执行中可使用本进程的预览，暂停或结束后按账号和任务分支读取 Harness 的 `load_entries`。同一条调用内联回执，按出现顺序配对。拒绝的参数、私有推理和未发布下载地址继续受显示规则保护 |
-| 谁需要回答，能不能停止 | 使用根任务的实际状态和任务树当前有效的 `pending_actions`。父任务执行中也能有子任务等待用户。历史提问卡只展示记录，提交仍要由服务端核对任务、暂停批次与调用号 |
-| 另一页发起了什么 | 复用工作台共享的协作图发现新根任务，再读聊天快照。工具时间线保留独立的调用和返回事件，供详情页查看每一步。聊天与详情共用鉴权、取消和重连逻辑 |
+| 谁需要回答，能不能停止 | 前台用当前任务树的 `pending_actions`。后台与跨对话待办从 [GET /api/activity](../../apps/server/src/orchmesh/platform/activity.py) 读取。父任务执行中也能有子任务等待用户。历史提问卡只展示记录，提交仍要由服务端核对任务、暂停批次与调用号 |
+| 另一页发起了什么 | 复用工作台共享的协作图发现新前台任务，再读聊天快照。工具时间线保留独立的调用和返回事件，供详情页查看每一步。聊天与详情共用鉴权、取消和重连逻辑 |
 
 [对话详情](../../apps/web/src/features/observation/useConversationDetails.ts)用原生会话历史的第一页确定请求顺序。首次查看同一会话中状态吻合的根任务时，[执行轨迹](../../apps/web/src/features/observation/useSessionTrace.ts)直接使用这一页。目标记录在后面时按起点跳页。子任务、旧会话和已缓存窗口各自读取，避免错用其他任务的记录或旧边界。
 

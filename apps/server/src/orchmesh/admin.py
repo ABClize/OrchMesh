@@ -206,7 +206,7 @@ def router(auth, db, manager):
                         "prompt": t.prompt,
                         "name": t.definition.get("name", "智能体"),
                         "title": title
-                        if not t.parent_id and title and title != "新对话"
+                        if t.foreground and title and title != "新对话"
                         else t.prompt[:120],
                         "owner": email or "已删除账户",
                         "status": t.status,

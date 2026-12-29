@@ -205,6 +205,7 @@ test.each([
         }) as never,
     );
     vi.mocked(platformRequest).mockImplementation(async (path, method) => {
+      if (path === "/activity") return [];
       if (path === "/agents")
         return [
           {
@@ -363,6 +364,7 @@ function adminAccount(id: string) {
       }) as never,
   );
   vi.mocked(platformRequest).mockImplementation(async (path) => {
+    if (path === "/activity") return [];
     if (path === "/settings/prompts") {
       const prompts = { assistant: "默认助手内容", platform: "通用内容" };
       return { prompts, defaults: prompts, revision: 1 };

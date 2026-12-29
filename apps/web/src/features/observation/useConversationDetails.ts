@@ -30,14 +30,20 @@ export function useConversationDetails(
     gcTime: 0,
     queryFn: ({ signal }) => readSessionPage(anchor!.id, signal),
   });
-  const roots = orderedRequests(graph.data.calls, metadata.data);
+  const foreground = orderedRequests(graph.data.calls, metadata.data);
+  const workers = graph.data.calls.filter((call) => call.kind === "background");
+  const roots = [...foreground, ...workers];
+  const requested = graph.data.calls.find((item) => item.id === target?.taskId);
+  // A background job retains its own inspectable history even after later chat.
+  const worker = workers.find((item) => item.id === requested?.root_id);
   const latestRoot =
-    !anchor ||
+    worker ??
+    (!anchor ||
     (!anchor.session_legacy &&
       !metadata.data &&
       (metadata.isPending || metadata.isError))
       ? undefined
-      : roots.at(-1);
+      : foreground.at(-1));
   const [selection, setSelection] = useState<{
     conversationId: string;
     taskId: string | null;
@@ -64,7 +70,6 @@ export function useConversationDetails(
     taskId: string;
     toolCallId: string;
   } | null>(null);
-  const requested = graph.data.calls.find((item) => item.id === target?.taskId);
   const targetTaskId = !latestRoot
     ? null
     : !target?.taskId

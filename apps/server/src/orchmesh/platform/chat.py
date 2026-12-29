@@ -8,6 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import joinedload, raiseload
 
 from ..storage import ACTIVE, Artifact, Conversation, Task
+from . import background
 from .inputs import ConversationFile
 from .interactions import OperationNotice, TaskActions
 from .transcript import ChatTool, milliseconds, task_steps
@@ -108,6 +109,39 @@ async def task_messages(session, task: Task, live=None) -> list[Message]:
     steps = await task_steps(session, task, live)
     if task.legacy:
         return archived_messages(steps, task.id)
+    if task.is_report:
+        parts: list[ChatText | ChatTool] = [
+            part
+            for step in steps
+            if step["role"] == "assistant"
+            for part in step["content"]
+        ]
+        if task.outcome and task.outcome != "succeeded":
+            # A failed or interrupted review cannot hide the actual outcome.
+            labels = {
+                "succeeded": "已完成",
+                "cancelled": "已停止",
+                "failed": "失败",
+                "expired": "已超时",
+            }
+            lines = ["**后台任务回报**（自动汇总未完成）"]
+            for item in await background.reports(session, task):
+                label = labels[item["status"]]
+                lines.append(f"**{item['name']} · {label}**\n\n{item['result']}")
+                if item["truncated"]:
+                    lines.append("内容已截取，完整结果可在任务详情查看。")
+            parts = [ChatText(type="text", text="\n\n".join(lines))]
+        elif not parts and (summary := (task.resolution or {}).get("summary")):
+            parts = [ChatText(type="text", text=summary)]
+        return [
+            ChatAssistant(
+                id=f"{task.id}:assistant",
+                task_id=task.id,
+                timestamp=milliseconds(task.created_at),
+                status=cast(TaskStatus, task.status),
+                content=parts,
+            )
+        ]
     # A tool can also append UserPromptPart. Only the admitted prompt is the
     # user's message. Neither model context nor an attached document is a turn.
     user = ChatUser(
@@ -173,6 +207,11 @@ def archived_messages(
                 call.result = _text(content)
                 call.isError = bool(row.get("isError"))
         elif role == "assistant":
+            # A frozen bubble already has its final status. Only legacy raw
+            # tool fragments without a status belong to the preceding reply.
+            if "status" in row:
+                reply = None
+                pending.clear()
             if reply is None:
                 reply = ChatAssistant(
                     id=key,
@@ -182,7 +221,11 @@ def archived_messages(
                     status=row.get("status", "succeeded"),
                 )
                 # Older frozen turns recorded the outcome only on the reply.
-                if reply.status == "cancelled" and messages:
+                if (
+                    reply.status == "cancelled"
+                    and messages
+                    and not row.get("is_report")
+                ):
                     question = messages[-1]
                     if isinstance(question, ChatUser):
                         question.stopped = True
@@ -277,7 +320,7 @@ async def search_conversations_for(
             select(Task)
             .join(Conversation, Conversation.id == Task.conversation_id)
             .options(joinedload(Task.inputs), raiseload(Task.version))
-            .where(*scope, Task.owner_id == owner_id, Task.parent_id.is_(None))
+            .where(*scope, Task.owner_id == owner_id, Task.foreground)
             .order_by(Task.created_at.desc())
             .execution_options(yield_per=32)
         )
@@ -289,7 +332,7 @@ async def search_conversations_for(
                 break
             # The admitted prompt is already on the root. A match needs
             # no Harness read. Imports only show their frozen messages.
-            snippet = None if task.legacy else excerpt(task.prompt)
+            snippet = None if task.legacy or task.is_report else excerpt(task.prompt)
             if not snippet:
                 snippet = match(await task_messages(session, task, manager.live))
             if snippet:
@@ -314,7 +357,7 @@ async def snapshot_for(
             .where(Task.conversation_id == cid, Task.owner_id == owner)
             .order_by(Task.created_at, Task.id)
         )
-        roots = query.where(Task.parent_id.is_(None))
+        roots = query.where(Task.foreground)
         if task_id:
             roots = roots.where(Task.id == task_id)
         tasks = list(await session.scalars(roots))

@@ -34,6 +34,7 @@ export function relationFixture(complex: boolean): AgentGraph {
   ): Call => ({
     id,
     root_id: "root",
+    kind: parent ? "child" : "chat",
     parent_id: parent,
     conversation_id: "layout-acceptance-only",
     session_id: `demo-session:${id}`,

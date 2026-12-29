@@ -21,7 +21,7 @@ async def search(session, task, query):
     documents = task.definition.get("knowledge", [])
     if (
         task.version_id == "assistant-v1"
-        and not task.parent_id
+        and task.kind == "chat"
         and not task.definition.get("skill_trial")
     ):
         rows = (

@@ -136,6 +136,21 @@ def test_completed_exchange_retains_receipts_not_tool_arguments_or_extra_user_da
     assert list(history.boundaries(previous)) == [0, 4, 8, 12]
 
 
+def test_adjacent_reports_keep_real_user_text_and_history_window_positions():
+    prompt = "后台任务回报"
+    origin = ModelRequest.user_text_prompt(prompt)
+    trigger = ModelRequest.user_text_prompt(prompt)
+    trigger.metadata = {"orchmesh_report": True}
+    delivery = ModelResponse([TextPart("95 元")])
+    reply = ModelResponse([TextPart("还剩 30 件")])
+    stored = [origin, reply, trigger, delivery, trigger, reply, origin, delivery]
+    view = history.completed(stored)
+    assert view == [origin, reply, delivery, reply, origin, delivery]
+    assert history.run_boundaries(stored, view, 4)[:2] == (2, 6)
+    # The first foreground request may itself have failed before publication.
+    assert history.run_boundaries(stored[2:], view[2:], 0)[1] == 0
+
+
 def test_remote_unknown_statistics_are_data_not_a_platform_decision():
     from orchmesh.platform.outputs import project_outputs
 

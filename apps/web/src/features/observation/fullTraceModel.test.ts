@@ -3,6 +3,7 @@ import { collaborationSpans } from "./fullTraceModel";
 import type { Call, ObservedEvent } from "./model";
 const root: Call = {
   id: "root",
+  kind: "chat",
   parent_id: null,
   root_id: "root",
   conversation_id: "c",
@@ -28,6 +29,7 @@ test("collapsed agents remain visible, with real lifecycle boundaries and per-ag
       {
         ...root,
         id: "child",
+        kind: "child",
         parent_id: "root",
         activity: "executing",
         created_at: "2026-10-27T00:00:02Z",

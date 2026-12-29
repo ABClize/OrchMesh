@@ -59,7 +59,7 @@ async def matching(
 async def enabled(session: AsyncSession, task: Task) -> bool:
     """Check the current switch and both the admitted task and its conversation."""
     if (
-        task.parent_id is not None
+        task.kind != "chat"
         or task.legacy
         or task.trial
         or (not task.agent_id and task.version_id != "assistant-v1")

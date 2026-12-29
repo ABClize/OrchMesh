@@ -72,10 +72,10 @@ def is_archive():
 
 
 def effective_session_id():
-    # Root turns share a logical conversation, each child owns its own history.
+    # Only foreground turns share the logical chat history.
     return case(
         (is_archive(), TaskInput.session_key),
-        (Task.parent_id.is_(None), Task.conversation_id),
+        (Task.foreground, Task.conversation_id),
         else_=TaskInput.session_key,
     )
 

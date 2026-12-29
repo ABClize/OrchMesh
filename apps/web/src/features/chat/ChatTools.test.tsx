@@ -446,6 +446,7 @@ function timedCall(
     id,
     conversation_id: "conversation",
     root_id: id,
+    kind: changes.parent_id ? "child" : "chat",
     parent_id: null,
     session_id: "native-session",
     session_legacy: false,
@@ -862,4 +863,54 @@ test("a saved draft keeps one editable example when the same reply requests publ
   expect(await screen.findByDisplayValue("合格88件")).toBeVisible();
   expect(sample).toHaveValue("合格98件");
   query.clear();
+});
+
+test("follow-up badges require a matching receipt, not just an assistant claim", () => {
+  const base = message("follow", "caller");
+  if (base.role !== "assistant") throw Error();
+  const answer = {
+    type: "tool-call" as const,
+    toolName: "answer_background_question",
+    toolCallId: "relay",
+    args: { request_id: "pa" },
+    argsText: '{"request_id":"pa"}',
+    result: JSON.stringify({
+      status: "accepted",
+      request_id: "pa",
+      task_id: "a",
+      title: "松果店",
+    }),
+  };
+  const update = {
+    type: "tool-call" as const,
+    toolName: "send_background_message",
+    toolCallId: "change",
+    args: { task_id: "b" },
+    argsText: '{"task_id":"b"}',
+    result: JSON.stringify({
+      status: "recorded",
+      task_id: "b",
+      title: "红叶店",
+    }),
+  };
+  render(
+    <Harness
+      messages={[
+        {
+          ...base,
+          content: [
+            { type: "text", text: "已经转交" },
+            answer,
+            update,
+            { ...answer, toolCallId: "another", args: { request_id: "other" } },
+            { ...update, toolCallId: "wrong", args: { task_id: "another" } },
+          ],
+        },
+      ]}
+    />,
+  );
+  expect(screen.getAllByText(/回答已提交/)).toHaveLength(1);
+  expect(screen.getByText(/回答已提交/)).toHaveTextContent("松果店");
+  expect(screen.getAllByText(/补充已记录/)).toHaveLength(1);
+  expect(screen.getByText(/补充已记录/)).toHaveTextContent("红叶店");
 });

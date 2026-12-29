@@ -1233,6 +1233,40 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/activity": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** User Activity */
+    get: operations["user_activity_api_activity_get"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/tasks/{task_id}/report-read": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Mark Report Read */
+    post: operations["mark_report_read_api_tasks__task_id__report_read_post"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/conversations/{conversation_id}/tasks": {
     parameters: {
       query?: never;
@@ -1314,6 +1348,49 @@ export interface components {
         | components["schemas"]["Answers"]
         | components["schemas"]["Approval"]
         | components["schemas"]["Acknowledgement"];
+    };
+    /** ActivityItem */
+    ActivityItem: {
+      /** Conversation Id */
+      conversation_id: string;
+      /** Title */
+      title: string;
+      /** Work Title */
+      work_title?: string | null;
+      /** Unread Report Id */
+      unread_report_id?: string | null;
+      /** Task Id */
+      task_id: string;
+      /** Name */
+      name: string;
+      /** Prompt */
+      prompt: string;
+      /** Background */
+      background: boolean;
+      /**
+       * Status
+       * @enum {string}
+       */
+      status:
+        | "accepted"
+        | "running"
+        | "waiting"
+        | "cancelling"
+        | "succeeded"
+        | "failed"
+        | "cancelled"
+        | "expired";
+      /**
+       * Created At
+       * Format: date-time
+       */
+      created_at: string;
+      /** Finished At */
+      finished_at: string | null;
+      /** Result */
+      result: string | null;
+      /** Pending Actions */
+      pending_actions: components["schemas"]["TaskActions"][];
     };
     /** AgentCallEdge */
     AgentCallEdge: {
@@ -2386,6 +2463,13 @@ export interface components {
     };
     /** TaskDetail */
     TaskDetail: {
+      /**
+       * Kind
+       * @enum {string}
+       */
+      kind: "chat" | "background" | "report" | "child";
+      /** Background For */
+      background_for?: string | null;
       /** Id */
       id: string;
       /** Root Id */
@@ -2449,6 +2533,13 @@ export interface components {
     };
     /** TaskNode */
     TaskNode: {
+      /**
+       * Kind
+       * @enum {string}
+       */
+      kind: "chat" | "background" | "report" | "child";
+      /** Background For */
+      background_for?: string | null;
       /** Id */
       id: string;
       /** Root Id */
@@ -5668,6 +5759,59 @@ export interface operations {
         content: {
           "application/json": {
             [key: string]: string;
+          };
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["HTTPValidationError"];
+        };
+      };
+    };
+  };
+  user_activity_api_activity_get: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ActivityItem"][];
+        };
+      };
+    };
+  };
+  mark_report_read_api_tasks__task_id__report_read_post: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        task_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": {
+            [key: string]: unknown;
           };
         };
       };

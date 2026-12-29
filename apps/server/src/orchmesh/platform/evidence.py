@@ -71,7 +71,7 @@ def _eligible(task: Task) -> bool:
     return bool(
         task.inputs.start_after_entry
         and not task.legacy
-        and task.parent_id is None
+        and task.kind == "chat"
         and task.root_id == task.id
         and not task.trial
         and task.definition.get("skill_trial") is None
@@ -285,6 +285,7 @@ async def load(
         select(
             Task.id,
             Task.conversation_id,
+            Task.is_report,
             head.label("head"),
             TaskInput.request_body["prompt"].as_string().label("prompt"),
             Task.resolution["summary"].as_string().label("answer"),
@@ -309,7 +310,7 @@ async def load(
         .outerjoin(AgentVersion, AgentVersion.id == Task.version_id)
         .where(
             Task.owner_id == task.owner_id,
-            Task.parent_id.is_(None),
+            Task.foreground,
             Task.outcome == "succeeded",
             Task.conversation_id.in_(chats),
             head.in_(keys),
@@ -327,6 +328,11 @@ async def load(
     sources = {}
     for key in keys:
         if row := by_head.get(key):
+            if row.is_report:
+                # Preserve the assistant's answer for search, without a
+                # fictitious user prompt or an entitlement to worker evidence.
+                exchanges[row.id] = Exchange("", row.answer)
+                continue
             exchanges[row.id] = Exchange(row.prompt, row.answer)
             if (
                 row.agent == task.agent_id

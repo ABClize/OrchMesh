@@ -5,7 +5,7 @@ import json
 from collections.abc import Awaitable, Callable
 
 from pydantic_ai import CallDeferred
-from sqlalchemy import or_, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..storage import Operation, Task, TaskInput
@@ -169,13 +169,29 @@ def unconfirmed_tasks(actor: Task):
     )
 
 
-async def remote_conflict(session, actor, remote, name, args):
+async def remote_conflict(session, actor, remote, name, args, *, reserve=False):
     """A new Task or a renamed connection cannot clear an unknown write."""
     (server_id,) = (
         m["id"]
         for m in actor.inputs.execution_spec["mcps"]
         if public_name(m["name"], remote) == name
     )
+    effect = effect_ref(name, args)
+    if reserve and session.get_bind().dialect.name == "postgresql":
+        # Independent roots do not share a task lock. Serialize the final
+        # read and reservation, never the network call. READ COMMITTED gives
+        # the following SELECT a fresh snapshot after a competing commit.
+        key = identity(
+            "orchmesh.mcp",
+            str(actor.owner_id),
+            actor.conversation_id,
+            server_id,
+            remote,
+            effect,
+        )
+        await session.execute(
+            select(func.pg_advisory_xact_lock(func.hashtextextended(key, 0)))
+        )
     matches = await session.execute(
         select(Operation.tool, TaskInput.execution_spec["mcps"])
         .select_from(Operation)
@@ -185,7 +201,7 @@ async def remote_conflict(session, actor, remote, name, args):
             Task.owner_id == actor.owner_id,
             Task.conversation_id == actor.conversation_id,
             Task.id != actor.id,
-            Operation.effect_ref == effect_ref(name, args),
+            Operation.effect_ref == effect,
             or_(
                 Operation.receipt.is_(None),
                 Operation.acknowledged_at.is_not(None),
@@ -253,7 +269,9 @@ async def begin_effect(
     """Return a recorded result, or reserve the only outstanding write for dispatch."""
     if saved := await before_write(session, task.id, key, name, args):
         return saved
-    if remote is not None and await remote_conflict(session, task, remote, name, args):
+    if remote is not None and await remote_conflict(
+        session, task, remote, name, args, reserve=True
+    ):
         return {
             "result": {
                 "error": "UNCONFIRMED_OPERATION",

@@ -189,7 +189,8 @@ async def conversation_files(
     inherited = set((conversation.session_fork or {}).get("input_ids", []))
     inherited -= await revoked_root_files(session, conversation.user_id, inherited)
     query = select(Artifact).where(Artifact.owner_id == conversation.user_id)
-    # Other branches and subagents' scratch files are never shared implicitly.
+    # Only a worker's own explicitly published files reach the chat. Files
+    # collected from nested workers stay with the worker that collected them.
     roots = select(Task.id).where(
         Task.owner_id == conversation.user_id,
         Task.parent_id.is_(None),
@@ -197,7 +198,7 @@ async def conversation_files(
         Task.outcome == "succeeded",
     )
     delivered = await collected_outputs(
-        session, conversation.user_id, conversation.id, roots
+        session, conversation.user_id, conversation.id, roots.where(Task.foreground)
     )
     query = query.where(
         or_(

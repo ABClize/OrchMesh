@@ -1,4 +1,4 @@
-import type { Call } from "./model";
+import { isForeground, taskLabel, type Call } from "./model";
 import type { SessionHistory } from "./sessionTraceModel";
 
 export function orderedRequests(
@@ -8,27 +8,23 @@ export function orderedRequests(
   const orders = new Map(
     metadata?.tasks.map((task) => [task.id, task.ordinal]) ?? [],
   );
-  return calls
-    .filter((call) => !call.parent_id)
-    .toSorted((a, b) => {
-      const first = orders.get(a.id),
-        second = orders.get(b.id);
-      if (
-        !a.session_legacy &&
-        !b.session_legacy &&
-        a.session_id === b.session_id &&
-        first !== undefined &&
-        second !== undefined
-      )
-        return first - second;
-      return (
-        a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id)
-      );
-    });
+  return calls.filter(isForeground).toSorted((a, b) => {
+    const first = orders.get(a.id),
+      second = orders.get(b.id);
+    if (
+      !a.session_legacy &&
+      !b.session_legacy &&
+      a.session_id === b.session_id &&
+      first !== undefined &&
+      second !== undefined
+    )
+      return first - second;
+    return a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id);
+  });
 }
 
 export function requestLabel(call: Call, metadata?: SessionHistory | null) {
-  if (call.parent_id) return "协作任务";
+  if (call.kind !== "chat") return taskLabel[call.kind];
   if (call.session_legacy) return "历史请求";
   const task = metadata?.tasks.find((task) => task.id === call.id);
   return task ? `请求 ${task.ordinal}` : "请求";

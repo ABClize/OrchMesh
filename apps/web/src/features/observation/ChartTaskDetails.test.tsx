@@ -10,6 +10,7 @@ afterEach(cleanup);
 const call: Call = {
   id: "historical",
   root_id: "historical",
+  kind: "chat",
   parent_id: null,
   conversation_id: "conversation",
   session_id: "session",

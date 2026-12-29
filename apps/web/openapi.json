@@ -5139,6 +5139,79 @@
         }
       }
     },
+    "/api/activity": {
+      "get": {
+        "summary": "User Activity",
+        "operationId": "user_activity_api_activity_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/ActivityItem"
+                  },
+                  "type": "array",
+                  "title": "Response User Activity Api Activity Get"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ]
+      }
+    },
+    "/api/tasks/{task_id}/report-read": {
+      "post": {
+        "summary": "Mark Report Read",
+        "operationId": "mark_report_read_api_tasks__task_id__report_read_post",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "task_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Task Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Mark Report Read Api Tasks  Task Id  Report Read Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/conversations/{conversation_id}/tasks": {
       "get": {
         "summary": "Tasks",
@@ -5384,6 +5457,120 @@
           "answer"
         ],
         "title": "ActionAnswer"
+      },
+      "ActivityItem": {
+        "properties": {
+          "conversation_id": {
+            "type": "string",
+            "title": "Conversation Id"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "work_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Work Title"
+          },
+          "unread_report_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unread Report Id"
+          },
+          "task_id": {
+            "type": "string",
+            "title": "Task Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "prompt": {
+            "type": "string",
+            "title": "Prompt"
+          },
+          "background": {
+            "type": "boolean",
+            "title": "Background"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "accepted",
+              "running",
+              "waiting",
+              "cancelling",
+              "succeeded",
+              "failed",
+              "cancelled",
+              "expired"
+            ],
+            "title": "Status"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "finished_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finished At"
+          },
+          "result": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Result"
+          },
+          "pending_actions": {
+            "items": {
+              "$ref": "#/components/schemas/TaskActions"
+            },
+            "type": "array",
+            "title": "Pending Actions"
+          }
+        },
+        "type": "object",
+        "required": [
+          "conversation_id",
+          "title",
+          "task_id",
+          "name",
+          "prompt",
+          "background",
+          "status",
+          "created_at",
+          "finished_at",
+          "result",
+          "pending_actions"
+        ],
+        "title": "ActivityItem"
       },
       "AgentCallEdge": {
         "properties": {
@@ -8304,6 +8491,27 @@
       },
       "TaskDetail": {
         "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "chat",
+              "background",
+              "report",
+              "child"
+            ],
+            "title": "Kind"
+          },
+          "background_for": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Background For"
+          },
           "id": {
             "type": "string",
             "title": "Id"
@@ -8501,6 +8709,7 @@
         },
         "type": "object",
         "required": [
+          "kind",
           "id",
           "root_id",
           "parent_id",
@@ -8527,6 +8736,27 @@
       },
       "TaskNode": {
         "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "chat",
+              "background",
+              "report",
+              "child"
+            ],
+            "title": "Kind"
+          },
+          "background_for": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Background For"
+          },
           "id": {
             "type": "string",
             "title": "Id"
@@ -8665,6 +8895,7 @@
         },
         "type": "object",
         "required": [
+          "kind",
           "id",
           "root_id",
           "parent_id",

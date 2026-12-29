@@ -23,7 +23,7 @@ const { get, post, connect, send, mounts, graph } = vi.hoisted(() => ({
   connect: vi.fn(),
   send: vi.fn(),
   mounts: { current: 0 },
-  graph: { root: "" },
+  graph: { root: "", worker: false },
 }));
 vi.mock("@/lib/api", () => ({ api: { GET: get, POST: post } }));
 vi.mock("@/lib/events", () => ({ connectEvents: connect }));
@@ -36,7 +36,15 @@ vi.mock("@/features/observation/hooks", () => ({
       nodes: [],
       edges: [],
       calls: graph.root
-        ? [{ id: graph.root, parent_id: null, conversation_id: "conversation" }]
+        ? [
+            {
+              id: graph.root,
+              kind: graph.worker ? "background" : "chat",
+              parent_id: null,
+              background_for: graph.worker ? "task-current" : null,
+              conversation_id: "conversation",
+            },
+          ]
         : [],
     },
     connection: "live",
@@ -153,6 +161,7 @@ const clients: QueryClient[] = [];
 beforeEach(() => {
   mounts.current = 0;
   graph.root = "";
+  graph.worker = false;
   autoSnapshot = true;
   snapshot = {
     status: "running",
@@ -1205,4 +1214,55 @@ test("only the final stopped task frame marks the question, even with identical 
     marker,
   );
   expect(prompts[1].closest("[data-test-message]")).toContainElement(marker);
+});
+
+test("a worker does not replace the foreground or block input and its later review is an assistant-only turn", async () => {
+  snapshot = { ...snapshot, status: "succeeded" };
+  graph.root = "worker";
+  graph.worker = true;
+  page();
+  await screen.findByText("当前回复");
+  expect(connect).toHaveBeenCalledOnce();
+  expect(useChat.getState().status).toBe("succeeded");
+  graph.worker = false;
+  graph.root = "review";
+  snapshot = {
+    ...snapshot,
+    task_id: "review",
+    status: "running",
+    messages: [
+      ...snapshot.messages,
+      {
+        role: "assistant",
+        task_id: "review",
+        id: "review:assistant",
+        timestamp: 5,
+        status: "running",
+        content: [],
+      },
+    ],
+  };
+  fireEvent.click(screen.getByRole("button", { name: "详情" }));
+  await waitFor(() => expect(useChat.getState().task_id).toBe("review"));
+  act(() => {
+    subscription.update(
+      JSON.stringify({
+        ...snapshot,
+        type: "task",
+        status: "succeeded",
+        messages: [
+          {
+            ...snapshot.messages.at(-1),
+            status: "succeeded",
+            content: [{ type: "text", text: "库存确认 31 件" }],
+          },
+        ],
+      }),
+    );
+  });
+  await screen.findByText("库存确认 31 件");
+  expect(
+    useChat.getState().messages.filter((m) => m.role === "user"),
+  ).toHaveLength(2);
+  expect(useChat.getState().status).toBe("succeeded");
 });

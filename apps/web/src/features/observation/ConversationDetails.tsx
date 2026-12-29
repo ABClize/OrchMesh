@@ -28,7 +28,13 @@ import { EffectivePrompt } from "./EffectivePrompt";
 import { AgentViewControl } from "./AgentViewControl";
 import { ObservationStatus } from "./ObservationStatus";
 import { FeedNotice, LoadingObservation } from "./Feedback";
-import { isActive, formatTime, scopeGraph } from "./model";
+import {
+  isActive,
+  isForeground,
+  taskLabel,
+  formatTime,
+  scopeGraph,
+} from "./model";
 import "./observation.css";
 
 export function ConversationDetails({
@@ -110,7 +116,7 @@ export function ConversationDetails({
                 aria-label="当前请求"
                 className="conversation-details-summary"
               >
-                <span>{call.parent_id ? "协作任务" : "最新请求"}</span>
+                <span>{taskLabel[call.kind]}</span>
                 <p className="truncate" title={call.prompt}>
                   {requestPreview(call)}
                 </p>
@@ -124,7 +130,7 @@ export function ConversationDetails({
                 </span>
                 {readOnly && <span>只读</span>}
                 {!readOnly &&
-                  call.parent_id &&
+                  !isForeground(call) &&
                   graph.connection === "live" &&
                   isActive(call.status) &&
                   call.status !== "cancelling" && (

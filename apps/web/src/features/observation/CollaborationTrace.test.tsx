@@ -26,6 +26,7 @@ afterEach(() => {
 const call: Call = {
   id: "disclosure-task",
   root_id: "disclosure-task",
+  kind: "chat",
   parent_id: null,
   conversation_id: "conversation",
   session_id: "session",
@@ -135,7 +136,13 @@ test("new tasks expand automatically while manually collapsed tasks stay collaps
     <CollaborationTrace
       calls={[
         { ...call },
-        { ...call, id: "child", parent_id: call.id, name: "协作者" },
+        {
+          ...call,
+          kind: "child",
+          id: "child",
+          parent_id: call.id,
+          name: "协作者",
+        },
       ]}
       live={false}
       onSelect={onSelect}

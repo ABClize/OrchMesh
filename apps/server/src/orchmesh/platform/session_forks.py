@@ -15,7 +15,7 @@ async def freeze_fork(settings, session, source: Conversation, task_id: str | No
             .where(
                 Task.owner_id == source.user_id,
                 Task.conversation_id == source.id,
-                Task.parent_id.is_(None),
+                Task.foreground,
             )
             .order_by(Task.created_at, Task.id)
         )
@@ -31,12 +31,23 @@ async def freeze_fork(settings, session, source: Conversation, task_id: str | No
     allowed = [t.id for t in rows if t.outcome == "succeeded" or t.legacy]
     # A historical fork cannot acquire files uploaded or produced after that turn.
     fixed = set(inherited.get("input_ids", []))
-    if selected:
-        fixed.update(selected.frozen_grants)
+    # A review has no tool or file access of its own. Retain the last user's
+    # authorized inputs, and only outputs whose report is in this prefix.
+    previous = next((row for row in reversed(rows) if not row.is_report), None)
+    if previous:
+        fixed.update(previous.frozen_grants)
+    reported = select(Task.id).where(
+        Task.owner_id == source.user_id,
+        Task.conversation_id == source.id,
+        Task.background_for.is_not(None),
+        Task.outcome == "succeeded",
+        Task.reported_by.in_([row.id for row in rows if row.is_report]),
+    )
     fixed -= await revoked_root_files(session, source.user_id, fixed)
     owned = Artifact.conversation_id == source.id
     files = or_(
         owned & Artifact.task_id.in_(allowed),
+        owned & Artifact.task_id.in_(reported),
         owned
         & Artifact.task_id.in_(
             await collected_outputs(session, source.user_id, source.id, allowed)
@@ -57,6 +68,8 @@ async def freeze_fork(settings, session, source: Conversation, task_id: str | No
     for task in rows:
         for message in await task_messages(session, task):
             row = message.model_dump(exclude={"id", "task_id", "request_id", "uploads"})
+            if task.is_report:
+                row["is_report"] = True
             if isinstance(message, ChatUser) and task.id in uploads:
                 row["upload_ids"] = [file.id for file in uploads[task.id]]
             messages.append(row)

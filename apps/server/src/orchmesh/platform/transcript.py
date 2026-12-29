@@ -329,6 +329,8 @@ async def display(session, task: Task, live=None) -> list[dict]:
     if task.legacy:
         return steps
     messages = timeline_rows(steps)
+    if task.is_report:
+        return [row for row in messages if row["role"] != "user"]
     if not messages:
         messages = [user_message(task)]
     if messages[0]["role"] == "user":

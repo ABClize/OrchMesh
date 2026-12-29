@@ -8,6 +8,7 @@ export const call = (
 ): Call => ({
   id,
   root_id: root,
+  kind: id === root ? "chat" : "child",
   parent_id: id === root ? null : root,
   conversation_id: "c",
   session_id: id === root ? "main-session" : "child-session",

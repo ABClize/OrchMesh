@@ -17,6 +17,7 @@ from .accounts import UserRead
 from .auth import Auth, bearer
 from .config import Settings
 from .logging import failure, logger
+from .platform.activity import ActivityItem, activity, read_report
 from .platform.capabilities import MAX_EXPLICIT_SKILLS, ExplicitSkill
 from .platform.chat import Snapshot, TaskStatus, search_conversations_for, snapshot_for
 from .platform.interactions import ActionAnswer
@@ -286,7 +287,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 )
                 .label("position"),
             )
-            .where(Task.owner_id == user.id, Task.parent_id.is_(None))
+            .where(Task.owner_id == user.id, Task.foreground)
             .subquery()
         )
         spec = TaskInput.execution_spec
@@ -416,7 +417,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 raise HTTPException(404, "Conversation not found")
             if body.archived and await session.scalar(
                 select(Task.id)
-                .where(Task.conversation_id == conversation_id, Task.status.in_(ACTIVE))
+                .where(Task.conversation_id == conversation_id, Task.unfinished())
                 .limit(1)
             ):
                 raise HTTPException(409, "Stop active tasks before archiving")
@@ -442,7 +443,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 raise HTTPException(409, "Archive conversation before deleting")
             if await session.scalar(
                 select(Task.id)
-                .where(Task.conversation_id == conversation_id, Task.status.in_(ACTIVE))
+                .where(Task.conversation_id == conversation_id, Task.unfinished())
                 .limit(1)
             ):
                 raise HTTPException(409, "Stop active tasks before deleting")
@@ -477,7 +478,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 .where(
                     Task.conversation_id == source.id,
                     Task.owner_id == source.user_id,
-                    Task.outcome.is_(None),
+                    Task.unfinished(),
                 )
                 .limit(1)
             ):
@@ -546,7 +547,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 or await session.scalar(
                     select(Task.id)
                     .where(
-                        Task.conversation_id == conversation_id, Task.status.in_(ACTIVE)
+                        Task.conversation_id == conversation_id,
+                        Task.foreground,
+                        Task.status.in_(ACTIVE),
                     )
                     .limit(1)
                 )
@@ -612,6 +615,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 manager, user.id, conversation_id, body.task_id
             )
         }
+
+    @app.get("/api/activity")
+    async def user_activity(
+        user: Annotated[User, Depends(auth.current_user)],
+    ) -> list[ActivityItem]:
+        return await activity(db, user.id)
+
+    @app.post("/api/tasks/{task_id}/report-read")
+    async def mark_report_read(
+        task_id: str, user: Annotated[User, Depends(auth.current_user)]
+    ) -> dict:
+        await read_report(db, user.id, task_id)
+        return {"status": "read"}
 
     @app.get("/api/conversations/{conversation_id}/tasks")
     async def tasks(

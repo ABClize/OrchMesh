@@ -1,6 +1,6 @@
 # V2 运行、升级与验收
 
-2026-12-24 · 适用于 `orchmesh-v2.24` · [执行架构](../architecture/agent-platform-v2.md) · [安装入口](../../README.md) · [环境变量](../../.env.example)
+2026-12-29 · 适用于 `orchmesh-v2.27` · [执行架构](../architecture/agent-platform-v2.md) · [安装入口](../../README.md) · [环境变量](../../.env.example)
 
 **范围**　单机、一个 FastAPI 业务进程和一个本机沙盒执行进程。PostgreSQL 保存业务、DBOS 与 Harness 数据，本机目录保存密钥、文件、镜像清单与封存的工作区。代码推送不会迁移已有服务。启动 `make dev` 或 `make run` 会先运行 `alembic upgrade head`。
 
@@ -96,7 +96,7 @@ ORCHMESH_SEARCH_API_KEY='your-search-key'
 
 ## 紧急撤权与沙盒回收
 
-**从旧版升级时用原服务排空工作**，包括等待中的任务、未释放的沙盒和 DBOS 工作流。按[切换步骤](#从旧版切换)检查后再一起更新前后端。v2.24 把工作区草稿与操作回执一起登记。v2.23 运行中的任务缺少这项记录，需要先排空。业务进程与沙盒执行进程一起升级，无需新增数据库表。
+**从旧版升级时用原服务排空工作**，包括等待中的任务、未释放的沙盒和 DBOS 工作流。v2.26 将后台结算和回报投递分成两个 DBOS 事务。v2.27 允许在结算前用原工作流处理最后到达的补充。按[切换步骤](#从旧版切换)检查后再一起更新业务进程、沙盒执行进程和前端。
 
 下列操作提供「紧急撤权，同时停止相关任务」，默认不勾选。普通撤权在下一次需要授权时拒绝访问，已在运行的命令可能继续。紧急撤权会主动中断整组工作，连同在等回答、等名额和借用相关文件的活动任务。
 
@@ -110,6 +110,22 @@ ORCHMESH_SEARCH_API_KEY='your-search-key'
 - 对应 API 可传 `emergency=true`。返回的 `stopping` 是本次新请求停止的组数。遇到 409 先刷新核对授权、版本和任务，再重试。锁冲突或入队失败时不会只完成一半。
 - 在「管理后台 → 运行诊断」检查任务编号。看到「正在停止」时，执行资格已经失效，仍可能需要等待本机工具或沙盒退出。各分支独立回收，父任务最后结算。不要手工清除绑定、直接改状态或强删磁盘来释放名额。
 - 对正常等待，保存普通文件后释放沙盒，回答后按需恢复。停止或紧急撤权不会把未提交修改带入下一个 Task。退出证据不足时保留名额。先核对原引擎、容器全 ID、启动时间、运行时和挂载。保持原镜像与策略，在同一引擎、版本和数据目录重启服务，让 DBOS 继续核验。别手工重启已退出的容器，tmpfs 文件不会回来。
+
+### v2.27 主对话跟进后台工作
+
+[迁移](../../apps/server/migrations/platform_versions/ac20261229_followups.py)增加 `task.supplements`、`stopped_by_owner` 和 `report_read_at`。切换时先按本手册排空旧任务，停服务并备份，再同步升级前后端。已记录补充、主动停止或已读状态后，迁移拒绝丢弃这些记录。需要回退时用切换前的备份。
+
+- 用户在聊天里回答时，检查本轮 `list_background_tasks` 和 `answer_background_question` 的回执。`accepted` 表示原待办已受理。若目标不明、待办变化或涉及外部授权，回到卡片处理。用户直接答复和主助手转交分别记在待办的 `answered_by`、`relayed_by`。
+- `send_background_message` 返回 `recorded` 表示已记录。单条最多 2,000 字，每个后台根任务累计最多 16 条、8,000 字。检查 `included` 可知道模型请求是否已带入补充，仍应以最终交付为准。等待中的问题和审批还须单独处理。已有的超时和调用预算继续生效。
+- 回报只统计本批，区分已提问、已答复和用户停止。未读记在回报任务上。任务入口保留未读结果以及最近结束的 20 项，点击列表或切到隐藏标签页不会标为已读。
+
+### v2.26 后台派工与回报
+
+[迁移](../../apps/server/migrations/platform_versions/aa20261229_background.py)在 `task` 增加 `background_for` 和 `reported_by`，将同一对话的活跃唯一约束限定到前台根任务。[回报类型迁移](../../apps/server/migrations/platform_versions/ab20261229_report_kind.py)增加 `is_report`，识别 v2.25 本地预览版已经生成的回报，不修改旧对话正文或助手版本。如果已产生后台任务，直接降级会丢失归属信息，迁移拒绝降级。回退时恢复切换前备份。
+
+- 结局提交后，后台任务在回报入队前暂时没有 `reported_by`。先检查同一账号和对话的前台任务是否仍在回复、等待或停止。前台空闲时若仍未投递，检查 `task.report` 日志及该根任务的执行或停止工作流。DBOS 仅重试投递事务。不要手工改投递标记或重发工作。
+- 用户从顶部「任务」查看待办和最近结束的工作。停止前台回复、停止一项后台工作分别按各自的任务号执行。归档、删除和创建分支要等待所有任务结束且回报已投递。
+- 单独运行 `uv run --directory apps/server --locked python ../../scripts/acceptance/background_tasks.py`。使用临时 PostgreSQL、DBOS、本机测试 MCP 和脚本模型。覆盖派工、继续对话、逆序及合批回报、跨任务树查重、下架、停止、超时及入队失败后重启，已纳入 `scripts/acceptance/recovery.sh`。
 
 ### v2.24 工作文件恢复
 
@@ -277,7 +293,7 @@ uv run --directory apps/server --locked orchmesh finalize-restore orchmesh_resto
 
 **区分 DBOS 库升级与工作流协议升级。** DBOS 3.3.0 → 3.9.0 的实验沿用相同工作流代码和应用版本，验证已保存步骤和等待可接管。V1 → V2 更换了 Agent 和业务工作流，必须离线排空。
 
-本次执行版本为 [`orchmesh-v2.24`](../../apps/server/src/orchmesh/platform/dispatch.py)，继续使用 `orchmesh-tasks-v2` 队列。先用旧服务把上面三项 V2 检查排空，再停旧服务、备份、同步切换前后端。启动入口会执行 `alembic upgrade head`。不要改写存量工作流的版本号来强制重放。
+本次执行版本为 [`orchmesh-v2.27`](../../apps/server/src/orchmesh/platform/dispatch.py)，继续使用 `orchmesh-tasks-v2` 队列。先用旧服务把上面三项 V2 检查排空，再停旧服务、备份、同步切换前后端。启动入口会执行 `alembic upgrade head`。不要改写存量工作流的版本号来强制重放。
 
 - [v2.14 委派迁移](../../apps/server/migrations/platform_versions/t20261222_task_discovery.py)移除子任务工作键索引，保留根请求唯一性。原有发布版本默认关闭共享，需要作者显式开启并发布。
 - [v2.15 人工介入迁移](../../apps/server/migrations/platform_versions/u20261222_human_actions.py)增加单次审批，将旧的已知悉标记迁到独立时间字段，保留真实回执。回退需恢复切换前备份。旧客户端的问答格式已移除，打开中的页面需刷新。

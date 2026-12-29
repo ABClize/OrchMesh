@@ -49,7 +49,7 @@ async def open_branch(session, task: Task) -> None:
     if prefix is None:
         return
     source = task.inputs.execution_spec["source_session"]
-    if not source or task.parent_id:
+    if not source or not task.foreground:
         raise ValueError("Missing conversation parent")
     conversation = await (await store(session)).fork(
         source,
@@ -74,7 +74,7 @@ async def load(session: AsyncSession, task: Task, *, resuming: bool) -> Conversa
         raise ValueError("Stale conversation boundary")
     # A fork at the tip copies the predecessor's usage. Keep all the linked
     # messages and store metadata, but charge the new task only for its own work.
-    if not resuming:
+    if not resuming and task.inputs.start_after_entry:
         conversation.usage = RunUsage()
     return conversation
 
@@ -133,6 +133,13 @@ def has_results(messages: list[ModelMessage]) -> bool:
     )
 
 
+def _report_request(message: ModelMessage) -> bool:
+    return (
+        isinstance(message, ModelRequest)
+        and (message.metadata or {}).get("orchmesh_report") is True
+    )
+
+
 def completed(messages: list[ModelMessage]) -> list[ModelMessage]:
     """Keep exchanges and confirmed receipts only. Pair each batch locally.
 
@@ -145,6 +152,8 @@ def completed(messages: list[ModelMessage]) -> list[ModelMessage]:
         if isinstance(message, ModelRequest):
             if is_prompt(message):
                 pending.clear()
+                if _report_request(message):
+                    continue
                 projected.append(
                     ModelRequest(
                         parts=[
@@ -202,7 +211,9 @@ def for_next_task(conversation: Conversation, inherited: int) -> Conversation:
 
 def boundaries(messages):
     for i, message in enumerate(messages):
-        if is_prompt(message):
+        # A report after a failed first chat can lead the prefix. Otherwise
+        # keep automatic replies with the preceding user exchange.
+        if i == 0 or (is_prompt(message) and not _report_request(message)):
             yield i
     yield len(messages)
 

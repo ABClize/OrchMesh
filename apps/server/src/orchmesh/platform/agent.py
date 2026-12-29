@@ -49,6 +49,18 @@ class InspectRequest(AbstractCapability[RunDeps]):
 
         if ctx.messages and isinstance(ctx.messages[-1], ModelRequest):
             last = ctx.messages[-1]
+            if ctx.deps.turn.report:
+                request_context = replace(
+                    request_context,
+                    model_request_parameters=replace(
+                        request_context.model_request_parameters,
+                        function_tools=[],
+                        native_tools=[],
+                        deferred_capabilities=[],
+                        deferred_capability_ids=set(),
+                        may_add_deferred_tools=False,
+                    ),
+                )
             # A deferred tool is withheld until the serving model resolves how
             # it is revealed. Inspect that projection without mutating the request.
             _, params = request_context.model.prepare_request(
@@ -62,12 +74,16 @@ class InspectRequest(AbstractCapability[RunDeps]):
                 tools_for_request,
                 turn.offset,
                 turn.material,
+                report=turn.report,
             )
             omitted = turn.history_base + turn.history_positions.get(
                 view.start, view.start
             )
             last.metadata = {
                 **(last.metadata or {}),
+                # Keep the trigger in the audit log. A later turn must also
+                # recognize a real user who happens to type the same words.
+                **({"orchmesh_report": True} if turn.report else {}),
                 "orchmesh_tools": [d.name for d in tools_for_request],
                 "orchmesh_context": {
                     "policy": "v2.11",
@@ -87,6 +103,8 @@ class InspectRequest(AbstractCapability[RunDeps]):
         # Pydantic AI's graceful strategy splits function batches at output tools.
         # Operation keys and pending actions both rely on response-wide call IDs.
         calls = response.tool_calls
+        if calls and ctx.deps.turn.report:
+            raise UnexpectedModelBehavior("A background review cannot call tools")
         if len({call.tool_call_id for call in calls}) != len(calls):
             raise UnexpectedModelBehavior("Duplicate tool call ID in one response")
 

@@ -99,6 +99,8 @@ function TrialCard({
 // Tool definitions and execution remain owned by the server.
 const standaloneTools = [
   "ask_user_question",
+  "answer_background_question",
+  "send_background_message",
   "list_agent_drafts",
   "save_agent_draft",
   "save_skill_draft",
@@ -155,6 +157,35 @@ function ToolRenderer(
           </details>
         </div>
       );
+  }
+  if (
+    Fallback &&
+    status.type === "complete" &&
+    !isError &&
+    (toolName === "answer_background_question" ||
+      toolName === "send_background_message")
+  ) {
+    const receipt = toolResult(result);
+    const submitted = toolName === "answer_background_question";
+    const matches = submitted
+      ? receipt.status === "accepted" &&
+        typeof receipt.request_id === "string" &&
+        receipt.request_id === props.args.request_id
+      : receipt.status === "recorded" && receipt.task_id === props.args.task_id;
+    if (matches && typeof receipt.task_id === "string" && receipt.task_id) {
+      const title = typeof receipt.title === "string" ? receipt.title : "";
+      return (
+        <details className="min-w-0 text-sm text-muted-foreground">
+          <summary className="cursor-pointer wrap-anywhere">
+            {props.inherited ? "历史回执 · " : ""}
+            {title && `${title} · `}
+            {submitted ? "回答已提交" : "补充已记录，下次调用模型时读取"}
+          </summary>
+          <ToolFallback.Args argsText={argsText} />
+          <ToolFallback.Result result={result} />
+        </details>
+      );
+    }
   }
   const draft =
     (toolName === "save_agent_draft" || toolName === "list_agent_drafts") &&

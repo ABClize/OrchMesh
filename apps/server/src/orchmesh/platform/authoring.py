@@ -16,7 +16,7 @@ def agent_author(task: Task, conversation: Conversation | None) -> bool:
         and task.version_id == "assistant-v1"
         and task.definition.get("agent_authoring")
         and not task.agent_id
-        and not task.parent_id
+        and task.kind == "chat"
     )
 
 
@@ -33,8 +33,25 @@ async def interrupted_draft(
     session: AsyncSession, previous: Task, conversation: Conversation
 ) -> dict | None:
     """Recover a committed edit, never inherit the failed model exchange."""
+    if previous.is_report:
+        # Reports advance model history but are not user editing attempts.
+        latest = await session.scalar(
+            select(Task)
+            .where(
+                Task.owner_id == conversation.user_id,
+                Task.conversation_id == conversation.id,
+                Task.foreground,
+                ~Task.is_report,
+            )
+            .order_by(Task.created_at.desc(), Task.id.desc())
+            .limit(1)
+        )
+        if latest is None:
+            return None
+        previous = latest
     if (
         previous.outcome != "failed"
+        or previous.owner_id != conversation.user_id
         or previous.conversation_id != conversation.id
         or not agent_author(previous, conversation)
     ):

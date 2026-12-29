@@ -26,6 +26,7 @@ function graph(conversationId: string, id: string): AgentGraph {
         id,
         conversation_id: conversationId,
         root_id: id,
+        kind: "chat",
         parent_id: null,
         session_id: `${conversationId}-session`,
         session_legacy: false,

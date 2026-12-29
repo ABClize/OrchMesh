@@ -1,5 +1,6 @@
 import uuid
 from datetime import UTC, datetime
+from typing import Literal
 
 from sqlalchemy import (
     JSON,
@@ -286,6 +287,9 @@ class TaskInput(Base):
     retry_of: Mapped[str | None] = mapped_column(String(64))
 
 
+TaskKind = Literal["chat", "background", "report", "child"]
+
+
 class Task(Base):
     __tablename__ = "task"
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
@@ -293,6 +297,13 @@ class Task(Base):
     conversation_id: Mapped[str] = mapped_column(String(128), index=True)
     root_id: Mapped[str] = mapped_column(String(64), index=True)
     parent_id: Mapped[str | None] = mapped_column(String(64), index=True)
+    # An assignment is a separate root, never a join or cancellation edge.
+    background_for: Mapped[str | None] = mapped_column(String(64))
+    reported_by: Mapped[str | None] = mapped_column(String(64))
+    is_report: Mapped[bool] = mapped_column(server_default=false())
+    supplements: Mapped[list[dict] | None] = mapped_column(JSON_VALUE)
+    stopped_by_owner: Mapped[bool] = mapped_column(server_default=false())
+    report_read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     request_key: Mapped[str | None] = mapped_column(String(128))
     version_id: Mapped[str | None] = mapped_column(String(64), index=True)
     created_at: Mapped[datetime] = mapped_column(
@@ -325,6 +336,19 @@ class Task(Base):
             "(parent_id IS NULL) = (root_id = id)", name="task_root_identity"
         ),
         CheckConstraint("parent_id IS NULL OR parent_id <> id", name="task_not_self"),
+        CheckConstraint(
+            "NOT is_report OR (parent_id IS NULL AND background_for IS NULL)",
+            name="task_report_foreground",
+        ),
+        CheckConstraint(
+            "background_for IS NULL OR (parent_id IS NULL AND background_for <> id)",
+            name="task_background_origin",
+        ),
+        CheckConstraint(
+            "reported_by IS NULL OR "
+            "(background_for IS NOT NULL AND outcome IS NOT NULL)",
+            name="task_reported",
+        ),
         CheckConstraint(
             "length(request_key) BETWEEN 1 AND 128", name="task_key_length"
         ),
@@ -367,8 +391,12 @@ class Task(Base):
             owner_id,
             conversation_id,
             unique=True,
-            postgresql_where=parent_id.is_(None) & outcome.is_(None),
-            sqlite_where=parent_id.is_(None) & outcome.is_(None),
+            postgresql_where=parent_id.is_(None)
+            & background_for.is_(None)
+            & outcome.is_(None),
+            sqlite_where=parent_id.is_(None)
+            & background_for.is_(None)
+            & outcome.is_(None),
         ),
     )
     # SQLAlchemy also guards writes made by other ORM paths (e.g. admin hide).
@@ -398,7 +426,9 @@ class Task(Base):
     @property
     def definition(self) -> dict:
         local = self.inputs.execution_spec.get("definition", {})
-        if self.version is None:
+        # A report identifies its reviewer but must never acquire the
+        # reviewer's published tools, private connections or knowledge.
+        if self.is_report or self.version is None:
             return dict(local)
         result = dict(self.version.definition)
         if "skills" in local:
@@ -416,10 +446,37 @@ class Task(Base):
         grants = spec.get("grants", []) if self.legacy else spec["grants"]
         return {grant["id"]: grant.copy() for grant in grants}
 
+    @hybrid_property
+    def foreground(self) -> bool:
+        return self.parent_id is None and self.background_for is None
+
+    @foreground.inplace.expression
+    @classmethod
+    def _foreground(cls):
+        return cls.parent_id.is_(None) & cls.background_for.is_(None)
+
+    @property
+    def kind(self) -> TaskKind:
+        """Derive ownership from the actual edges, independent of agent version."""
+        if self.parent_id is not None:
+            return "child"
+        if self.background_for is not None:
+            return "background"
+        return "report" if self.is_report else "chat"
+
+    @classmethod
+    def unfinished(cls):
+        """Keep the chat available until all deliveries have a foreground owner."""
+        return cls.outcome.is_(None) | (
+            cls.background_for.is_not(None) & cls.reported_by.is_(None)
+        )
+
     @property
     def delegable_input_ids(self) -> set[str]:
         """Only a root may forward its inputs. A child receives read access."""
-        if self.parent_id or "collaboration" not in self.definition.get("tools", []):
+        if self.kind != "chat" or "collaboration" not in self.definition.get(
+            "tools", []
+        ):
             return set()
         return set(self.inputs.request_body.get("input_ids", []))
 

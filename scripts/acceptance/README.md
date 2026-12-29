@@ -6,7 +6,7 @@
 | --- | --- |
 | `./scripts/check.sh` | 静态检查、格式、类型与 OpenAPI 契约 |
 | `./scripts/test.sh` | 前端构建、后端及验收脚本的离线单元测试、Vitest |
-| `./scripts/acceptance/recovery.sh` | Docker 临时 PostgreSQL、迁移、DBOS、跨进程恢复和协作，部分场景需要 Git 基线 |
+| `./scripts/acceptance/recovery.sh` | Docker 临时 PostgreSQL、迁移、DBOS、跨进程恢复、协作及[后台派工与回报](background_tasks.py)，包括问题转交、交付前补充、单独停止、并发 MCP 防重与回报投递故障，部分场景需要 Git 基线 |
 | `./scripts/acceptance/sandbox.sh` | [本机 gVisor 和镜像](../../docs/development/gvisor-install.md)、文件交付、报告与离线还原 |
 
 ## 单独复现

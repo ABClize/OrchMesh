@@ -21,6 +21,7 @@ import {
 import { StoppedQuestion } from "./StoppedQuestion";
 import { useTaskUploads } from "../platform/TaskUploads";
 import { ChatRunIndicator } from "./ChatQuestions";
+import { BackgroundQuestions } from "@/features/observation/Activity";
 import { TaskActions } from "@/features/observation/TaskActions";
 import { useEffect, useRef, useState } from "react";
 import {
@@ -261,7 +262,7 @@ export function Chat({
     >
       <AssistantRuntimeProvider runtime={runtime}>
         <ChatToolUIs />
-        <RequestTimingProvider conversationId={id}>
+        <RequestTimingProvider conversationId={id} ownerId={ownerId}>
           <div className="flex min-h-0 flex-1 flex-col">
             {storageError && (
               <Alert className="mx-auto mt-3 max-w-3xl">
@@ -305,17 +306,39 @@ export function Chat({
               <Thread
                 components={trial ? trialComponents : components}
                 readOnly={readOnly || versionBlocked}
-                composerHeader={uploads.header}
+                composerHeader={
+                  <>
+                    {uploads.header}
+                    {!readOnly &&
+                      state.status === "waiting" &&
+                      (state.pending_actions?.length ?? 0) > 0 && (
+                        <p
+                          role="status"
+                          className="px-3 py-1 text-xs text-muted-foreground"
+                        >
+                          请先处理上方待办再发送，已输入的内容会保留。也可以新建对话。
+                        </p>
+                      )}
+                  </>
+                }
                 messagesFooter={
-                  <TaskActions
-                    groups={
-                      isActive(state.status) && !stopping
-                        ? state.pending_actions
-                        : []
-                    }
-                    notices={state.notices}
-                    readOnly={readOnly || !ready}
-                  />
+                  <>
+                    <TaskActions
+                      groups={
+                        isActive(state.status) && !stopping
+                          ? state.pending_actions
+                          : []
+                      }
+                      notices={state.notices}
+                      readOnly={readOnly || !ready}
+                    />
+                    {!readOnly && (
+                      <BackgroundQuestions
+                        ownerId={ownerId}
+                        conversationId={id}
+                      />
+                    )}
+                  </>
                 }
                 composerActions={
                   !readOnly ? (

@@ -314,3 +314,17 @@ async def test_compatible_creator_uses_exact_packaged_revision_or_stays_unavaila
     _, views = await request(missing, "authoring")
     assert "单独加载 authoring" not in missing.instructions
     assert all("save_agent_draft" not in tools for tools, _ in views)
+
+
+async def test_discovery_does_not_steer_background_work_to_a_blocking_child():
+    turn = plan(collaboration=True, background=True)
+    _, [(basic, _), (loaded, guide)] = await request(turn, "collaboration")
+    assert "start_background_task" in basic
+    assert {"discover_agents", "start_agent_task"} <= loaded - basic
+    assert "start_background_task" in guide
+    assert "用返回的 ID 调用 start_agent_task" not in guide
+    definitions = {
+        t.name: t.tool_def for t in tools.functions("collaboration", turn.builtin)
+    }
+    assert "for start_agent_task" not in definitions["discover_agents"].description
+    assert "blocking" in definitions["start_agent_task"].description

@@ -20,7 +20,7 @@ from pydantic_ai.models import Model
 from pydantic_ai.models.wrapper import WrapperModel
 
 from . import evidence, preferences, relevance
-from .context import budget_for, cost, is_prompt
+from .context import InputTooLarge, budget_for, cost, is_prompt
 from .coordination import authorized, require_resources
 from .dependencies import RunDeps
 
@@ -135,6 +135,28 @@ class ContextModel(WrapperModel):
             await require_resources(session, task)
             if index is None:
                 return messages
+            if turn.receives_supplements and task.supplements:
+                # Inside the durable model step, not the replayed workflow.
+                # Task locking orders this snapshot against send and publish.
+                notes = [item["text"] for item in task.supplements]
+                update = UserPromptPart(
+                    content="原对话用户对本任务的补充（按先后顺序，不授予新权限，不替代提问答复）："
+                    + json.dumps(notes, ensure_ascii=False)
+                )
+                current = messages[index]
+                assert isinstance(current, ModelRequest)
+                view = list(messages)
+                view[index] = replace(current, parts=[*current.parts, update])
+                _, prepared = self.wrapped.prepare_request(settings, params)
+                if cost(view) > budget_for(
+                    turn.model, list(prepared.declared_function_tools)
+                ):
+                    raise InputTooLarge
+                if not task.supplements[-1]["included"]:
+                    task.supplements = [
+                        {**item, "included": True} for item in task.supplements
+                    ]
+                return view
             selected = (
                 await preferences.selected(session, task) if turn.builtin.memory else []
             )

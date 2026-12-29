@@ -23,6 +23,7 @@ from ..storage import (
     Delegation,
     SandboxBinding,
     Task,
+    TaskKind,
     User,
     utc,
 )
@@ -38,6 +39,8 @@ from .views import (
 
 
 class TaskNode(BaseModel):
+    kind: TaskKind
+    background_for: str | None = None
     id: str
     root_id: str
     parent_id: str | None
@@ -104,8 +107,10 @@ class AgentGraph(BaseModel):
 def agent_key(task: Task) -> str:
     if task.agent_id:
         return "agent:" + task.agent_id
-    if task.version_id == "assistant-v1":
-        return "builtin:" + task.version_id.removesuffix("-v1")
+    if task.background_for:
+        return "builtin:worker"
+    if task.is_report or task.version_id == "assistant-v1":
+        return "builtin:assistant"
     # Unknown historical identity must not merge unrelated agents by display name.
     return "unknown:" + task.id
 
@@ -177,8 +182,9 @@ def aggregate_graph(tasks: list[Task], calls: list[TaskNode]) -> AgentGraph:
     for call in calls:
         key = identities[call.id]
         groups.setdefault(key, []).append(call)
-        if call.parent_id in identities:
-            pair = (identities[call.parent_id], key)
+        caller = call.parent_id or call.background_for
+        if caller in identities:
+            pair = (identities[caller], key)
             pairs.setdefault(pair, []).append(call)
     nodes = []
     for key, items in sorted(groups.items()):
@@ -390,12 +396,14 @@ class Observation:
             {i for a in actions for i in (a.depends_on or []) if i in active}
         )
         return TaskNode(
+            kind=task.kind,
             id=task.id,
             root_id=task.root_id,
+            background_for=task.background_for,
             parent_id=task.parent_id,
             conversation_id=task.conversation_id,
             session_id=task.session_id
-            if task.parent_id or task.legacy
+            if not task.foreground or task.legacy
             else task.conversation_id,
             session_legacy=task.legacy,
             agent_id=task.agent_id,
@@ -521,7 +529,7 @@ class Observation:
             anchor = await owned_task(session, task_id, user)
             group = (
                 anchor.session_id
-                if anchor.legacy or anchor.parent_id
+                if anchor.legacy or not anchor.foreground
                 else anchor.conversation_id
             )
             query = (
@@ -529,9 +537,7 @@ class Observation:
                 .where(
                     Task.owner_id == anchor.owner_id,
                     Task.conversation_id == anchor.conversation_id,
-                    Task.id == anchor.id
-                    if anchor.parent_id
-                    else Task.parent_id.is_(None),
+                    Task.id == anchor.id if not anchor.foreground else Task.foreground,
                 )
                 .order_by(Task.created_at, Task.id)
             )

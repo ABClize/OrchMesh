@@ -7,7 +7,7 @@ import {
 } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useConversationGraph } from "@/features/observation/ConversationGraph";
-import { isActive } from "@/features/observation/model";
+import { isActive, isForeground } from "@/features/observation/model";
 import { connectEvents } from "@/lib/events";
 import { chatBusy, useChat, type Snapshot } from "./store";
 
@@ -54,6 +54,7 @@ export function useChatStream(id: string, onUnauthorized: () => void) {
 
           source.current = null;
           if (chatBusy(chat) || (!initial && chat.task_id !== frame.task_id)) {
+            void query.invalidateQueries({ queryKey: ["activity"] });
             void query.invalidateQueries({ queryKey: ["workspace"] });
             void query.invalidateQueries({ queryKey: ["conversations"] });
             void query.invalidateQueries({ queryKey: ["capabilities"] });
@@ -115,7 +116,7 @@ export function useChatStream(id: string, onUnauthorized: () => void) {
   // Use its graph only as a hint. A delayed graph can name an older root.
   const graph = useConversationGraph(id, false);
   const root = graph.data.calls.findLast(
-    (call) => call.conversation_id === id && call.parent_id === null,
+    (call) => call.conversation_id === id && isForeground(call),
   )?.id;
   const checked = useRef<string | undefined>(undefined);
   const busy = useChat(chatBusy);

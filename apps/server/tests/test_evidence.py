@@ -168,6 +168,22 @@ async def _branch(example, **options):
         return await evidence.load(session, current, **options)
 
 
+async def test_report_answer_is_searchable_without_inventing_a_user_request(example):
+    from orchmesh.platform import relevance
+
+    sessions, _ = example
+    async with sessions.begin() as session:
+        root = await session.get(Task, "root")
+        root.is_report = True
+        root.inputs.request_body = {"prompt": "后台任务回报", "report_sources": ["job"]}
+        root.resolution = {**root.resolution, "summary": "核算结果 95 元"}
+    branch = await _branch(example)
+    assert not relevance.select(branch, "请查之前我说的后台任务回报", set())
+    found = relevance.select(branch, "之前的核算结果 95 元", set())
+    assert [hit["来源"] for hit in found] == ["助手答复"]
+    assert not branch.exchanges[0].records
+
+
 async def test_uses_only_published_receipts_and_collected_summaries(example):
     sessions, claim = example
     async with sessions.begin() as session:

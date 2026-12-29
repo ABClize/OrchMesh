@@ -17,6 +17,17 @@ if TYPE_CHECKING:
     from .storage import Database
 
 
+async def lock_model_catalog(session: AsyncSession, *, editing: bool = False) -> None:
+    """Also usable inside a DBOS-owned admission transaction."""
+    if session.get_bind().dialect.name == "postgresql":
+        lock = (
+            func.pg_advisory_xact_lock if editing else func.pg_advisory_xact_lock_shared
+        )
+        await session.execute(
+            select(lock(func.hashtextextended("orchmesh.model-catalog", 0)))
+        )
+
+
 @asynccontextmanager
 async def model_transaction(
     settings: Settings, db: "Database", *, editing: bool = False
@@ -28,12 +39,7 @@ async def model_transaction(
             yield session
         return
     async with db.sessions.begin() as session:
-        lock = (
-            func.pg_advisory_xact_lock if editing else func.pg_advisory_xact_lock_shared
-        )
-        await session.execute(
-            select(lock(func.hashtextextended("orchmesh.model-catalog", 0)))
-        )
+        await lock_model_catalog(session, editing=editing)
         yield session
 
 

@@ -43,6 +43,7 @@ vi.mock("@/features/auth/useAuth", () => ({
   useAuth: () => ({ me: { data: { is_superuser: admin } } }),
 }));
 const first: Call = {
+  kind: "chat",
   id: "z-first",
   root_id: "z-first",
   parent_id: null,
@@ -70,6 +71,7 @@ const second: Call = {
 };
 const child: Call = {
   ...first,
+  kind: "child",
   id: "child",
   root_id: first.id,
   parent_id: first.id,
@@ -1599,4 +1601,37 @@ test("a reused delegation keeps its original owner and links to the existing tas
   expect(
     await screen.findByRole("button", { name: "查看记录：read" }),
   ).toBeTruthy();
+});
+
+test("an automatic report keeps its assistant version and has its own label", async () => {
+  graph.calls = [
+    first,
+    { ...second, kind: "report", version_id: first.version_id },
+  ];
+  mount({ conversationId: "conversation", taskId: second.id });
+  await waitFor(() =>
+    expect(screen.getByRole("group", { name: "当前请求" })).toHaveTextContent(
+      "后台回报",
+    ),
+  );
+});
+
+test("an explicit background assignment opens its own history even after a newer chat", async () => {
+  graph.calls = [
+    first,
+    {
+      ...child,
+      kind: "background",
+      parent_id: null,
+      root_id: child.id,
+      background_for: first.id,
+    },
+    second,
+  ];
+  mount({ conversationId: "conversation", taskId: child.id });
+  await waitFor(() =>
+    expect(screen.getByRole("group", { name: "当前请求" })).toHaveTextContent(
+      "协作核对",
+    ),
+  );
 });

@@ -24,7 +24,16 @@ import { Workbench } from "@/features/workspace/Workbench";
 import { AccountMenu } from "@/features/workspace/AccountMenu";
 import { useFiles } from "@/features/workspace/files";
 import { useDetails } from "@/features/observation/detailsStore";
-import { lazy, Suspense, useState, useEffect, useCallback } from "react";
+import { QuestionDrafts } from "@/features/chat/QuestionCard";
+import { ActivityMenu } from "@/features/observation/Activity";
+import {
+  lazy,
+  Suspense,
+  useState,
+  useEffect,
+  useCallback,
+  useRef,
+} from "react";
 import {
   QueryClient,
   QueryClientProvider,
@@ -104,6 +113,9 @@ function Workspace() {
   const [error, setError] = useState("");
   const [starting, setStarting] = useState(false);
   const running = useChat(chatBusy);
+  const waitingForInput = useChat(
+    (s) => s.status === "waiting" && (s.pending_actions?.length ?? 0) > 0,
+  );
   const historyReadOnly = useChat((s) => !!s.read_only);
   const conversations = useQuery({
     queryKey: ["conversations", me.data?.id],
@@ -118,10 +130,18 @@ function Workspace() {
     me.data?.id ?? null,
     conversations.data,
   );
+  const activityTarget = useRef<{
+    conversationId: string;
+    taskId: string;
+  } | null>(null);
   useEffect(() => {
     // Artifact selection belongs to a conversation, even when directories match.
     useFiles.setState({ open: false, path: null, tabs: [] });
     useDetails.getState().reset();
+    const target = activityTarget.current;
+    activityTarget.current = null;
+    if (target && target.conversationId === id)
+      useDetails.getState().show(target);
   }, [id]);
   useEffect(() => {
     function draft(event: Event) {
@@ -307,7 +327,7 @@ function Workspace() {
         </Card>
       </main>
     );
-  return (
+  const workspace = (
     <div className="workspace-layout">
       <SidebarLayout
         size={size}
@@ -335,7 +355,7 @@ function Workspace() {
               size="lg"
               className="sidebar-new"
               icon={<SquarePen />}
-              disabled={running || busy}
+              disabled={(running && !waitingForInput) || busy}
               onClick={() => newChat()}
             >
               新对话
@@ -461,6 +481,28 @@ function Workspace() {
                             ?.title ?? "新对话")
                         : "工作空间"}
               </span>
+              {page !== "admin" && (
+                <ActivityMenu
+                  ownerId={me.data.id}
+                  onSelect={(conversationId, taskId) => {
+                    navigate("chat", () => {
+                      setError("");
+                      setDraftAgent(null);
+                      setProjectId(
+                        conversations.data?.find((c) => c.id === conversationId)
+                          ?.project_id ?? null,
+                      );
+                      const target = { conversationId, taskId };
+                      if (id === conversationId)
+                        useDetails.getState().show(target);
+                      else {
+                        activityTarget.current = target;
+                        setId(conversationId);
+                      }
+                    });
+                  }}
+                />
+              )}
               {page === "chat" && !needsUpgrade && published?.requires_mcp && (
                 <McpAccess agent={published} />
               )}
@@ -631,6 +673,11 @@ function Workspace() {
         </Workbench>
       </SidebarLayout>
     </div>
+  );
+  return (
+    <QuestionDrafts key={me.data.id} ownerId={me.data.id}>
+      {workspace}
+    </QuestionDrafts>
   );
 }
 export default function App() {

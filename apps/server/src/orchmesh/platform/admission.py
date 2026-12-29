@@ -197,6 +197,16 @@ async def file_grants(session, conversation, parent, ids):
     return [row.grant for row in rows]
 
 
+def conversation_model(settings: Settings, conversation: Conversation) -> dict:
+    profile = settings.resolve_model(conversation.model_id)
+    if (
+        conversation.reasoning != "default"
+        and conversation.reasoning not in profile.effort_ids
+    ):
+        raise ValueError("Selected reasoning level is no longer supported")
+    return profile.snapshot(conversation.reasoning)
+
+
 async def create_task(
     session: AsyncSession,
     settings: Settings,
@@ -206,6 +216,8 @@ async def create_task(
     key: str | None = None,
     *,
     parent: Task | None = None,
+    background_from: Task | None = None,
+    background_title: str | None = None,
     previous: Task | None = None,
     retry_of: str | None = None,
 ) -> Task:
@@ -213,6 +225,7 @@ async def create_task(
         raise ValueError("A delivery type is required only for a delegation")
     if (parent is None) != (key is not None):
         raise ValueError("Only root submissions have a request ID")
+    sender = parent or background_from
     owner = conversation.user_id
     user = await session.get(User, owner)
     if not user or not user.is_active:
@@ -233,7 +246,7 @@ async def create_task(
             else:
                 expected = (
                     (request.version_id or agent.published_version)
-                    if parent
+                    if sender
                     else conversation.agent_version
                 )
                 version = await live_version(session, agent, expected)
@@ -249,6 +262,23 @@ async def create_task(
             servers, mcp_access_id = await agent_servers(
                 session, agent, version.id, base.get("mcps", []), owner
             )
+        elif background_from:
+            # The general worker has no personal bindings or authoring rights.
+            # Only a named worker may bring its own published skills.
+            effective = {
+                "name": "通用执行助手",
+                "instructions": (
+                    "独立完成交给你的工作，必要时向用户提问。"
+                    "交付结果、依据和未解决的问题。"
+                ),
+                "tools": [
+                    name
+                    for name in ("collaboration", "web", "execution")
+                    if name in background_from.definition.get("tools", [])
+                ],
+                "skills": [],
+            }
+            servers = []
         else:
             effective = await default_definition(
                 session, user, conversation, prompts.assistant
@@ -263,7 +293,7 @@ async def create_task(
                     .with_for_update(read=True)
                 )
             )
-        if not parent:
+        if not sender:
             await select_capabilities(
                 session,
                 owner,
@@ -274,17 +304,11 @@ async def create_task(
             )
             if trial and effective.get("skills", []) != base.get("skills", []):
                 raise HTTPException(422, "试运行只能使用草稿绑定的技能。")
-            profile = settings.resolve_model(conversation.model_id)
-            if (
-                conversation.reasoning != "default"
-                and conversation.reasoning not in profile.effort_ids
-            ):
-                raise ValueError("Selected reasoning level is no longer supported")
-            model = profile.snapshot(conversation.reasoning)
+            model = conversation_model(settings, conversation)
         else:
-            model = parent.model
+            model = sender.model
         await authorize_invocation(
-            session, effective, request.prompt if not parent else None
+            session, effective, request.prompt if not sender else None
         )
     except ValueError as error:
         raise HTTPException(422, str(error)) from None
@@ -296,8 +320,8 @@ async def create_task(
     prior = (
         (previous.resolution or {}) if previous else (conversation.session_fork or {})
     )
-    # A child has its own independent model history and empty file baseline.
-    if parent:
+    # Assignments never inherit the conversation history or workspace.
+    if sender:
         prior = {}
     # Only invocation-specific Skill selection can differ from a version.
     # The original picker input already lives in the request body.
@@ -314,12 +338,12 @@ async def create_task(
         model=model,
         platform_prompt=prompts.platform,
         run_timeout=settings.run_timeout,
-        max_tasks_per_root=parent.inputs.execution_spec["max_tasks_per_root"]
-        if parent
+        max_tasks_per_root=sender.inputs.execution_spec["max_tasks_per_root"]
+        if sender
         else settings.max_tasks_per_root,
         task_request_limit=settings.task_request_limit,
         search=search_route(settings) if "web" in effective.get("tools", []) else None,
-        grants=await file_grants(session, conversation, parent, request.input_ids),
+        grants=await file_grants(session, conversation, sender, request.input_ids),
         mcp_access_id=mcp_access_id,
         mcps=[_freeze_connection(s, settings) for s in servers],
         checkpoint=prior.get("checkpoint"),
@@ -342,17 +366,25 @@ async def create_task(
         conversation_id=conversation.id,
         request_key=key,
         parent_id=parent.id if parent else None,
+        background_for=background_from.id if background_from else None,
         root_id=parent.root_id if parent else tid,
         version_id=version_id,
         inputs=TaskInput(
-            request_body=request.model_dump(mode="json"),
+            request_body={
+                **request.model_dump(mode="json"),
+                **(
+                    {"background_title": background_title}
+                    if background_from and background_title
+                    else {}
+                ),
+            },
             execution_spec=spec.model_dump(mode="json"),
             session_key=session_key,
             start_after_entry=prior.get("head"),
             retry_of=retry_of,
         ),
     )
-    if not previous and not parent and conversation.title == "新对话":
+    if not previous and not sender and conversation.title == "新对话":
         conversation.title = Conversation.suggested_title(request.prompt)
     session.add(task)
     await dispatch.enqueue(session, "execute_task", tid, tid)
@@ -381,7 +413,10 @@ async def admitted(
     """Match a retry before checking current state, including the original card."""
     existing = await session.scalar(
         select(Task).where(
-            Task.owner_id == owner, Task.parent_id.is_(None), Task.request_key == key
+            Task.owner_id == owner,
+            Task.foreground,
+            ~Task.is_report,
+            Task.request_key == key,
         )
     )
     if existing and (
@@ -470,7 +505,7 @@ async def admit_root(
             .where(
                 Task.conversation_id == cid,
                 Task.owner_id == owner,
-                Task.parent_id.is_(None),
+                Task.foreground,
             )
             .order_by(Task.created_at.desc(), Task.id.desc())
             .limit(1)

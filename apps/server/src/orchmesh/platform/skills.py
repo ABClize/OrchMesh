@@ -542,7 +542,7 @@ async def require_skills(session: AsyncSession, task: Task) -> None:
                 draft
                 and draft.owner_id == task.owner_id
                 and not draft.deleted_at
-                and not task.parent_id
+                and task.kind == "chat"
             ):
                 continue
         elif (item["id"], item["revision"]) in public:

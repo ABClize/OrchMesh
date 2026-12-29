@@ -10,7 +10,7 @@ from pydantic_ai import Conversation
 from pydantic_ai.exceptions import RunTimedOut, UsageLimitExceeded
 
 from ..logging import failure
-from . import agent, history, lifecycle, transcript
+from . import agent, background, history, lifecycle, transcript
 from .context import InputTooLarge
 from .coordination import Claim, NoLongerActive, claim, locked_task
 from .delivery import DeliveryFailure, InvalidDelivery, Selection
@@ -148,7 +148,7 @@ def _register_tasks(
         conversation: Conversation,
         summary: str | Selection | None,
         workspace: dict,
-    ) -> str | None:
+    ) -> str | Claim | None:
         return await lifecycle.publish_turn(
             ds.sql_session(), app, token, conversation, summary, workspace
         )
@@ -169,7 +169,24 @@ def _register_tasks(
     async def retire(tid: str) -> None:
         await lifecycle.confirm_stop(ds.sql_session(), app, tid)
 
-    async def one_turn(token: Claim, answers: dict | None = None) -> str | None:
+    @transaction
+    async def deliver(tid: str) -> None:
+        await background.report_ready(ds.sql_session(), app, tid)
+
+    async def deliver_reports(tid: str) -> None:
+        # The outcome and its pending marker have already committed. Replay
+        # only this transaction, including when recovering during the backoff.
+        backoff = 1
+        while True:
+            try:
+                await deliver(tid)
+                return
+            except Exception as exc:
+                failure("task.report", exc, task_id=tid)
+            await DBOS.sleep_async(backoff)
+            backoff = min(60, backoff * 2)
+
+    async def one_turn(token: Claim, answers: dict | None = None) -> str | Claim | None:
         tid = token.task_id
         with app.preview(tid):
             result = await run(token, answers)
@@ -217,9 +234,14 @@ def _register_tasks(
             except Exception as exc:
                 failure("task.start", exc, task_id=tid)
                 await mark_failure(tid, "任务启动失败，请核对历史会话是否完整。")
+                await deliver_reports(tid)
                 return
             pid = await one_turn(token)
             while pid:
+                if isinstance(pid, Claim):
+                    token = pid
+                    pid = await one_turn(token)
+                    continue
                 try:
                     decision = await resume(tid, pid)
                 except NoLongerActive:
@@ -243,7 +265,9 @@ def _register_tasks(
                     continue
                 match decision:
                     case None:
-                        return
+                        # A deadline or the last child settled this task in
+                        # resume(). Its committed outcome still needs delivery.
+                        break
                     case lifecycle.Resume(token, results):
                         pid = await one_turn(token, results)
                     case lifecycle.Join(pause_id):
@@ -255,6 +279,8 @@ def _register_tasks(
                         )
         except NoLongerActive:
             return
+        if token.task_id == token.root_id:
+            await deliver_reports(tid)
 
     @DBOS.workflow(name="close_tasks")
     async def close_tasks(
@@ -283,6 +309,8 @@ def _register_tasks(
         for handle in handles:
             await handle.get_result()
         await retire(tid)
+        if tid == initiator:
+            await deliver_reports(tid)
 
 
 @asynccontextmanager

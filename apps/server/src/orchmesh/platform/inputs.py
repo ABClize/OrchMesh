@@ -102,6 +102,7 @@ def router(auth, db, settings):
             if await session.scalar(
                 select(Task.id).where(
                     Task.conversation_id == conversation_id,
+                    Task.foreground,
                     Task.outcome.is_(None),
                 )
             ):

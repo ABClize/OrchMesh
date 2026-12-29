@@ -1,6 +1,10 @@
 const collaborationTools = {
   discover_agents: "查找智能体",
   list_agent_tasks: "查看协作任务",
+  list_background_tasks: "查看后台待办",
+  answer_background_question: "转交回答",
+  send_background_message: "补充任务要求",
+  start_background_task: "安排后台任务",
   start_agent_task: "分派任务",
   reuse_agent_task: "复用已有任务",
   wait_for_tasks: "等待任务完成",

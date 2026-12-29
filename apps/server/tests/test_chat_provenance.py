@@ -264,6 +264,24 @@ async def test_stopped_question_survives_later_turn_and_fork_without_a_reply(app
         assert all(m["task_id"] is None for m in copied)
 
 
+def test_fork_keeps_the_status_of_each_consecutive_assistant_bubble():
+    from orchmesh.platform.chat import archived_messages
+
+    messages = archived_messages(
+        [
+            {"role": "user", "content": "核价"},
+            {**reply("已安排"), "status": "succeeded"},
+            {**reply("汇总未完成"), "status": "failed"},
+            {**reply("第二份回报"), "status": "succeeded"},
+        ]
+    )
+    assert [m.status for m in messages if m.role == "assistant"] == [
+        "succeeded",
+        "failed",
+        "succeeded",
+    ]
+
+
 def test_older_fork_requires_evidence_of_a_stopped_turn():
     from orchmesh.platform.chat import archived_messages
 

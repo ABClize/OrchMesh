@@ -212,6 +212,7 @@ test("waiting dependencies do not animate as actively executing", () => {
   const call = {
     id: "task",
     root_id: "task",
+    kind: "chat" as const,
     parent_id: null,
     conversation_id: "c",
     session_id: "session",
