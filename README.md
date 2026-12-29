@@ -63,7 +63,7 @@
 **1. 安装**
 
 ```bash
-git clone --branch research --single-branch https://github.com/ABClize/OrchMesh.git
+git clone --branch main --single-branch https://github.com/ABClize/OrchMesh.git
 cd OrchMesh
 make setup
 ```
