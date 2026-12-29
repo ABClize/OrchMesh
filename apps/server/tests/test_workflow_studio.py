@@ -6,6 +6,9 @@ from conftest import authenticated
 from test_task_coordination import configure, series
 from test_workflows import run_step, tool
 
+from orchmesh.platform.turn import prepare
+from orchmesh.storage import Task
+
 DRAFTS = "/api/workflows/drafts"
 
 
@@ -61,6 +64,45 @@ async def test_draft_is_private_survives_reload_and_rejects_stale_edits(app):
         assert all(
             r["name"] != "材料成本" for r in (await client.get("/api/workflows")).json()
         )
+
+
+async def test_only_owner_gets_business_discovery_hint_while_published(app):
+    async with (
+        aclosing(await authenticated(app)) as client,
+        aclosing(await authenticated(app, "two@example.com")) as other,
+    ):
+        service, root = await series(app, client, 0)
+        _, stranger = await series(app, other, 0)
+
+        async def hinted(token):
+            async with service.db.sessions.begin() as session:
+                task = await session.get(Task, token.task_id)
+                turn = await prepare(session, task, token)
+            for text in ("成本计算", "计算总价"):
+                assert text not in turn.instructions + turn.material
+            return "discover_workflows()" in turn.instructions
+
+        path = await create(client)
+        assert not await hinted(root)
+        trial = await client.post(
+            path + "/trials",
+            json={
+                "revision": 1,
+                "request_id": "sample",
+                "inputs": {"price": 2, "count": 3},
+            },
+        )
+        tid = trial.raise_for_status().json()["id"]
+        await run_step(service, tid)
+        release = await client.post(
+            path + "/publish", json={"revision": 1, "proof_id": tid}
+        )
+        revision = release.raise_for_status().json()["revision"]
+        assert await hinted(root)
+        assert not await hinted(stranger)
+        removed = await client.post(path + "/unpublish", json={"revision": revision})
+        removed.raise_for_status()
+        assert not await hinted(root)
 
 
 async def test_trial_freezes_candidate_and_only_whole_can_publish(app):

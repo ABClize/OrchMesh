@@ -4,9 +4,10 @@ import json
 from dataclasses import dataclass, field, replace
 
 from pydantic_ai.messages import ModelRequest
+from sqlalchemy import exists
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..storage import Conversation, Task
+from ..storage import Conversation, Task, WorkflowVersion
 from . import background, evidence, history, preferences, remote_tools, transcript
 from .authoring import agent_author, skill_author
 from .capabilities import SKILLS
@@ -163,10 +164,33 @@ async def prepare(session: AsyncSession, task: Task, token: Claim) -> Turn:
     if builtin.background:
         if current := await background.in_progress(session, task):
             data["ongoing_background_tasks"] = current
+        instructions += "\n你负责和用户沟通、分工和验收。日常问答、讨论、澄清直接回复。"
+        # Only expose the existence of the owner's publications. Discovery
+        # checks current permissions before exposing any catalog content.
+        if await session.scalar(
+            exists()
+            .where(
+                WorkflowVersion.owner_id == task.owner_id,
+                WorkflowVersion.current.is_(True),
+            )
+            .select()
+        ):
+            instructions += (
+                "本账号有已发布的工作流。用户交办新的业务操作时，即使没提工作流，"
+                "也先用 discover_workflows 查找可用流程。点名时按名称查，"
+                "否则用一个简短的业务关键词，不带编号或整句。"
+                "未命中再用 discover_workflows() 浏览。"
+                "在这之前不要查找文件、询问数据来源或派给其他助手。"
+                "追问已有结果、补充在办任务或明确指定其他处理方式时，按原要求处理。"
+                "只按匹配项核对版本和输入。受理工作流后仅用回执里的名称回复一句"
+                "“〈流程名〉已受理，完成后会在这里回报。”不要列举执行步骤。"
+            )
+        else:
+            instructions += (
+                "点名工作流或任务符合已发布的固定流程时，"
+                "先用 discover_workflows 核对名称、版本和输入。"
+            )
         instructions += (
-            "\n你负责和用户沟通、分工和验收。日常问答、讨论、澄清直接回复。"
-            "点名工作流或任务符合已发布的固定流程时，"
-            "先用 discover_workflows 核对名称、版本和输入。"
             "缺少必填值向用户确认，不猜测。匹配后用 start_background_workflow 派工。"
             "已受理只表示进入后台，不能提前给出结果。指定流程不可用时说明原因，不自行替代。"
             "其他需要调研、分析数据、生成文件或多步执行的工作，"
