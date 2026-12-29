@@ -13,17 +13,20 @@ from ..storage import (
     Task,
     User,
     WorkflowDraft,
+    WorkflowMcpAccess,
     WorkflowVersion,
     now_utc,
     utc,
 )
+from . import workflow_resources, workflow_tools
 from .admission import admission_session, conversation_model
 from .delivery import available_deliveries
 from .operations import identity
 from .publication import active_agent
+from .revocation import stop_affected
 from .workflow_catalog import Release, current_version, enqueue_workflow
 from .workflow_dependencies import resolve
-from .workflow_graph import Scope, WorkflowGraph, compile_graph
+from .workflow_graph import Scope, WorkflowGraph, WorkflowTool, compile_graph
 
 
 class DraftSummary(BaseModel):
@@ -326,6 +329,94 @@ def router(auth, manager):
             await session.flush()
             return await document(session, row)
 
+    @api.get("/tools")
+    async def tools(
+        user: Annotated[User, Depends(auth.current_user)],
+    ) -> list[WorkflowTool]:
+        async with db.sessions() as session:
+            return [
+                item[0]
+                for item in (await workflow_tools.catalog(session, user.id)).values()
+            ]
+
+    @api.get("/{key}/resources")
+    async def visible_resources(
+        key: str, user: Annotated[User, Depends(auth.current_user)]
+    ) -> workflow_resources.WorkflowResources:
+        async with db.sessions() as session:
+            return await workflow_resources.resources(
+                session, await owned(session, user.id, key)
+            )
+
+    @api.get("/{key}/access")
+    async def access(
+        key: str, user: Annotated[User, Depends(auth.current_user)]
+    ) -> list[workflow_tools.WorkflowAccess]:
+        async with db.sessions() as session:
+            await owned(session, user.id, key)
+            rows = await session.scalars(
+                select(WorkflowMcpAccess).where(
+                    WorkflowMcpAccess.owner_id == user.id,
+                    WorkflowMcpAccess.workflow_id == key,
+                )
+            )
+            return [workflow_tools.WorkflowAccess.model_validate(row) for row in rows]
+
+    @api.post("/{key}/access")
+    async def consent(
+        key: str,
+        body: workflow_tools.WorkflowConsent,
+        user: Annotated[User, Depends(auth.current_user)],
+    ) -> workflow_tools.WorkflowAccess:
+        async with db.sessions.begin() as session:
+            row = await owned(session, user.id, key, body.revision)
+            if row.archived:
+                raise HTTPException(409, "请先恢复工作流。")
+            if row.candidate_id == body.version_id:
+                graph = row.graph
+            else:
+                live = await current(session, row)
+                if not live or live.id != body.version_id:
+                    raise HTTPException(409, "版本已变化，请重新核对。")
+                graph = live.definition["graph"]
+            value = await workflow_tools.grant(
+                session, user.id, key, WorkflowGraph.model_validate(graph), body
+            )
+            return workflow_tools.WorkflowAccess.model_validate(value)
+
+    @api.delete("/{key}/access/{grant_id}")
+    async def revoke(
+        key: str,
+        grant_id: str,
+        user: Annotated[User, Depends(auth.current_user)],
+        emergency: bool = False,
+    ) -> dict:
+        async with db.sessions.begin() as session:
+            await owned(session, user.id, key)
+            entry = await session.scalar(
+                select(WorkflowMcpAccess)
+                .where(
+                    WorkflowMcpAccess.owner_id == user.id,
+                    WorkflowMcpAccess.workflow_id == key,
+                    WorkflowMcpAccess.grant_id == grant_id,
+                )
+                .with_for_update()
+            )
+            if not entry:
+                raise HTTPException(404, "授权不存在或已撤销。")
+            await session.delete(entry)
+            count = 0
+            if emergency:
+                count = await stop_affected(
+                    session,
+                    manager,
+                    lambda task: (
+                        task.inputs.execution_spec.get("workflow_mcp_id") == grant_id
+                    ),
+                    owner=user.id,
+                )
+            return {"stopping": count}
+
     @api.get("/{key}")
     async def read(
         key: str, user: Annotated[User, Depends(auth.current_user)]
@@ -417,6 +508,9 @@ def router(auth, manager):
                 raise HTTPException(409, "仅当前候选版本的整图试跑可用于发布。")
             if await session.get(WorkflowVersion, row.candidate_id):
                 raise HTTPException(409, "该候选版本已发布。")
+            direct = await workflow_tools.snapshot(session, user.id, release)
+            if any(task.inputs.execution_spec.get(k) != v for k, v in direct.items()):
+                raise HTTPException(409, "MCP 工具授权已变化，请重新试跑。")
             if await check_bindings(session, user.id, release) != task.workflow_grants:
                 raise HTTPException(409, "助手授权已变化，请重新试跑。")
             live = await current_version(session, user.id, key, write=True)

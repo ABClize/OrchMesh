@@ -52,7 +52,7 @@ export function McpAccess({
           ? path + "?version_id=" + encodeURIComponent(agent.published_version)
           : path,
       ),
-    enabled: open && !previousGrant,
+    enabled: (open || pinned) && !previousGrant,
     staleTime: 0,
   });
   const access: Access | undefined = previousGrant
@@ -75,6 +75,24 @@ export function McpAccess({
         setOpen(next);
       }}
     >
+      {pinned &&
+        !previousGrant &&
+        (access && access.version_id === agent.published_version ? (
+          <div className="text-xs">
+            <strong>MCP · {access.granted ? "已授权" : "未授权"}</strong>
+            {access.connections.map((c) => (
+              <p key={c.name}>
+                {c.name} ·{" "}
+                {c.tools.length ? c.tools.join("、") : "请检查个人连接"}
+              </p>
+            ))}
+            {!access.connections.length && (
+              <p>发布版本的连接已变化，请联系作者。</p>
+            )}
+          </div>
+        ) : (
+          <p>{query.error ? "暂时无法确认授权" : "正在核对 MCP 授权…"}</p>
+        ))}
       <DialogTrigger asChild>
         <Button size="sm" variant="outline">
           {previousGrant ? "管理旧版授权" : "管理 MCP 授权"}

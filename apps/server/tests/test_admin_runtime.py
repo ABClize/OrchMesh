@@ -253,3 +253,15 @@ async def test_only_live_work_is_checked_against_current_version(app, runtime):
     assert rows["past"]["severity"] == "normal"
     assert rows["run"]["severity"] == "warning"
     assert "无法接手" in rows["run"]["summary"]
+
+
+async def test_active_workflow_tool_is_not_a_model_request(app, runtime):
+    task, get, read = runtime
+    root = task("flow", version=None)
+    root.workflow_version_id = "PRIVATE_VERSION"
+    async with app.state.db.sessions.begin() as db:
+        db.add(root)
+    read.return_value = [workflow("flow")]
+    async with app.state.manager.tool_run("flow"):
+        (row,) = (await get())["items"]
+        assert not row["model_active"] and "工具" in row["summary"]

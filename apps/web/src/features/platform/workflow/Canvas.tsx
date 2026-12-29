@@ -35,6 +35,8 @@ import { Button } from "@/components/ui/button";
 import type { components } from "@/lib/api-schema";
 import type { PublishedAgent } from "../catalog";
 import { CanvasLibrary, componentMime } from "./CanvasLibrary";
+import { resolvePreset, type Preset } from "./resourcePicker";
+import { useResources } from "./ToolAccess";
 import { ComponentCard, type CardNode } from "./ComponentCard";
 import {
   arrange,
@@ -151,6 +153,7 @@ function WorkArea({
   onInspect,
   steps,
 }: Props) {
+  const { options: tools } = useResources();
   const view = useReactFlow<CardNode>();
   const pane = useRef<HTMLDivElement>(null);
   const search = useRef<HTMLInputElement>(null);
@@ -354,7 +357,12 @@ function WorkArea({
     choose(created.map((n) => n.id));
     if (created.length < nodes.length) tell("已跳过唯一的输入和交付结果");
   }
-  function insert(op: Operation, key?: string, at?: XYPosition) {
+  function insert(
+    op: Operation,
+    key?: string,
+    at?: XYPosition,
+    preset?: Preset,
+  ) {
     if (locked || !operations.includes(op)) return;
     if (window.innerWidth < 900) showLibrary(false);
     const { nodes } = graph;
@@ -387,6 +395,7 @@ function WorkArea({
       round(point.y - (at ? 22 : 102)),
       nodes,
     );
+    if (preset) Object.assign(node, preset);
     if (!at) {
       const origin = nodes.find((n) => n.id === active?.nodeId);
       if (origin) {
@@ -546,7 +555,8 @@ function WorkArea({
         <CanvasLibrary
           search={search}
           locked={locked}
-          add={insert}
+          agents={agents}
+          add={(op, key, preset) => insert(op, key, undefined, preset)}
           options={choices}
           reset={() => arm(undefined)}
           hide={() => showLibrary(false)}
@@ -566,7 +576,19 @@ function WorkArea({
         }}
         onDrop={(ev) => {
           ev.preventDefault();
-          const [op, key] = ev.dataTransfer.getData(componentMime).split(".");
+          const token = ev.dataTransfer.getData(componentMime);
+          if (token.includes(":")) {
+            const preset = resolvePreset(token, agents, tools);
+            if (preset)
+              insert(
+                preset.tool ? "mcp" : "agent",
+                undefined,
+                { x: ev.clientX, y: ev.clientY },
+                preset,
+              );
+            return;
+          }
+          const [op, key] = token.split(".");
           insert(op as Operation, key, {
             x: ev.clientX,
             y: ev.clientY,

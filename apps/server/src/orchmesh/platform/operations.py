@@ -137,7 +137,7 @@ async def require_mcp_access(session: AsyncSession, task: Task) -> None:
     live = await connections(session, task, lock=True)
     if len(live) == len(grants):
         return
-    if not task.agent_id:
+    if not task.agent_id and not task.workflow_version_id:
         # Default-assistant connections are optional until they contribute data.
         tools = await session.scalars(
             select(Operation.tool)

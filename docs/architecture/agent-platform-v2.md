@@ -1,6 +1,6 @@
 # OrchMesh V2 执行架构
 
-2026-12-29 · `orchmesh-v2.29` · [运行和切换手册](../development/task-runtime-v2.md) · [产品术语](../../GLOSSARY.md)
+2026-12-29 · `orchmesh-v2.30` · [运行和切换手册](../development/task-runtime-v2.md) · [产品术语](../../GLOSSARY.md)
 
 ## 后台工作如何回到原对话
 
@@ -61,10 +61,12 @@ sequenceDiagram
 - [图编译](../../apps/server/src/orchmesh/platform/workflow_graph.py)从目标节点反向收集字段来源、执行顺序与条件依赖，验证引用、类型、分支和可达性。执行器只接受已知操作。单节点调试使用显式输入，局部调试包含上游，二者都不能用来发布。
 - [目录与受理](../../apps/server/src/orchmesh/platform/workflow_catalog.py)只接收已发布的受控定义。工作流使用 `Task.workflow_version_id`，智能体沿用 `Task.version_id`，接口通过 `workflow_id` 区分。正式派工的 `kind` 为 `background`。同一次派工的操作回执、输入快照和入队在同一事务提交。
 - [执行](../../apps/server/src/orchmesh/platform/workflow_runtime.py)由原有 `execute_task` 推进。纯规则节点在事务内计算。智能体节点创建独立 Task 并登记委派，等待任一完成时持久化 `workflow_steps`。唤醒后按确定顺序继续，读取已核实的交付。工作流自身没有模型循环、聊天分支和沙盒。
+- [画布资源](../../apps/server/src/orchmesh/platform/workflow_resources.py)按草稿所属账号读取技能和工具摘要。只有作者能看到自己的已发布助手版本和草稿固定的旧发布版的资源明细。工具目录和连接配置须与绑定快照一致。摘要仅供选取，受理和执行仍独立核验。子任务按实际可用的技能和有成功回执的读取操作显示使用情况。
+- [直接工具节点](../../apps/server/src/orchmesh/platform/workflow_tools.py)按账号、流程和候选或发布版本授权，逐个固定工具。同一参数只能绑定上游或固定值。两种来源合并后都参与类型校验和单次审批。根任务先在事务里记录节点输入，再在 DBOS 步骤中用[原有 MCP 调用路径](../../apps/server/src/orchmesh/platform/remote_tools.py)核对目录、审批、派发和回执。操作号绑定任务、版本与节点。每次只允许一笔未决调用，先处理已有审批与回执，再选择下一项。工具与模型分开限流，共用停止时的退出确认。
 - [依赖检查](../../apps/server/src/orchmesh/platform/workflow_dependencies.py)允许已绑定节点在版本更新后使用旧版。版本和权限分开验证，个人连接按使用者、智能体和版本授权。普通下架拒绝新受理，紧急停用同时撤销历史版本并请求停止受影响的活动任务树。
 - 原对话按原有回报批次接收工作流结局。流程专属批次直接写入已提交的结果。混合批次只将普通智能体交付交给模型验收，再追加流程结果，两部分都进入历史。包装助手的文字建议单独标明来源。
 
-[编排与发布](../development/workflow-studio.md) · [使用与验收](../development/workflows.md) · [双向调用架构图与引擎取舍](../research/workflow-20261229.md#双向调用的架构)
+[编排与发布](../development/workflow-studio.md) · [直接工具与授权](../development/workflow-tools.md) · [使用与验收](../development/workflows.md) · [双向调用架构图与引擎取舍](../research/workflow-20261229.md#双向调用的架构)
 
 ## 一项工作内部的委派怎样完成
 

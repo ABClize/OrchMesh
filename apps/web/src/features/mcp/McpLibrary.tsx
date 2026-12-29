@@ -1,3 +1,4 @@
+import { remoteSettings } from "./remoteSettings";
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Plus, Trash2 } from "lucide-react";
@@ -99,20 +100,15 @@ export function McpLibrary() {
     queryFn: ({ signal }) =>
       platformRequest<McpServer[]>("/mcp", "GET", undefined, signal),
   });
-  const [editor, setEditor] = useState<Editor | null>(null);
-  const [original, setOriginal] = useState("");
+  const [editor, setEditor] = useState<McpServer | true | null>(null);
   const [deleting, setDeleting] = useState<
     (McpServer & { emergency: boolean }) | null
   >(null);
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const dirty = !!editor && JSON.stringify(editor) !== original;
-  useUnsavedChanges(dirty);
   function edit(item?: McpServer) {
-    const value = form(item);
-    setEditor(value);
-    setOriginal(JSON.stringify(value));
+    setEditor(item ?? true);
     setError("");
   }
   async function action(work: () => Promise<unknown>) {
@@ -288,207 +284,19 @@ export function McpLibrary() {
             ))}
           </div>
         )}
-        <Dialog
-          open={!!editor}
-          onOpenChange={(open) => {
-            if (!open && !busy) requestNavigation(() => setEditor(null));
-          }}
-        >
-          <DialogContent className="max-h-[90dvh] overflow-y-auto">
-            <DialogHeader>
-              <DialogTitle>{editor?.id ? "编辑 MCP" : "添加 MCP"}</DialogTitle>
-              <DialogDescription>
-                保存到连接库。主智能体需要单独启用，其他智能体需要分别绑定。
-              </DialogDescription>
-            </DialogHeader>
-            {editor && (
-              <form
-                className="flex flex-col gap-4"
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  void action(async () => {
-                    const headers = parseHeaders(editor.headers);
-                    const payload = {
-                      url: editor.url,
-                      transport: editor.transport,
-                      tool_loading: editor.loading,
-                      ...(editor.name ? { name: editor.name } : {}),
-                      ...(editor.token ? { token: editor.token } : {}),
-                      ...(headers ? { headers } : {}),
-                      clear_credentials: editor.clear,
-                    };
-                    await platformRequest(
-                      editor.id ? `/mcp/${editor.id}` : "/mcp",
-                      editor.id ? "PUT" : "POST",
-                      payload,
-                    );
-                    setEditor(null);
-                  });
-                }}
-              >
-                <FieldGroup className="gap-4">
-                  <Field>
-                    <FieldLabel htmlFor="mcp-name">名称（可选）</FieldLabel>
-                    <Input
-                      id="mcp-name"
-                      value={editor.name}
-                      placeholder="留空自动命名"
-                      pattern={"[a-z][a-z0-9\\-]{0,31}"}
-                      maxLength={32}
-                      title={NAME_RULES}
-                      aria-describedby="mcp-name-rules"
-                      autoCapitalize="none"
-                      spellCheck={false}
-                      onInvalid={(e) =>
-                        e.currentTarget.setCustomValidity(NAME_RULES)
-                      }
-                      disabled={busy}
-                      onChange={(e) => {
-                        e.currentTarget.setCustomValidity("");
-                        setError("");
-                        setEditor({ ...editor, name: e.target.value });
-                      }}
-                    />
-                    <FieldDescription id="mcp-name-rules">
-                      {NAME_RULES}
-                      <span className="mt-1 block">
-                        例如：<code>amap</code>、<code>amap-tools</code>、
-                        <code>tools-2</code>。
-                      </span>
-                    </FieldDescription>
-                  </Field>
-                  <Field>
-                    <FieldTitle id="mcp-transport-label">传输方式</FieldTitle>
-                    <ToggleGroup
-                      type="single"
-                      variant="outline"
-                      aria-labelledby="mcp-transport-label"
-                      value={editor.transport}
-                      disabled={busy}
-                      onValueChange={(value) => {
-                        if (value === "sse" || value === "streamable-http")
-                          setEditor({ ...editor, transport: value });
-                      }}
-                    >
-                      <ToggleGroupItem value="streamable-http">
-                        Streamable HTTP
-                      </ToggleGroupItem>
-                      <ToggleGroupItem value="sse">SSE</ToggleGroupItem>
-                    </ToggleGroup>
-                  </Field>
-                  <Field>
-                    <FieldTitle id="mcp-loading-label">工具加载方式</FieldTitle>
-                    <ToggleGroup
-                      type="single"
-                      variant="outline"
-                      aria-labelledby="mcp-loading-label"
-                      aria-describedby="mcp-loading-hint"
-                      disabled={busy}
-                      value={editor.loading}
-                      onValueChange={(value) => {
-                        if (value === "eager" || value === "on-demand")
-                          setEditor({ ...editor, loading: value });
-                      }}
-                    >
-                      <ToggleGroupItem value="eager">全部加载</ToggleGroupItem>
-                      <ToggleGroupItem value="on-demand">
-                        按需加载
-                      </ToggleGroupItem>
-                    </ToggleGroup>
-                    <FieldDescription id="mcp-loading-hint">
-                      {editor.loading === "on-demand"
-                        ? "保存后请测试连接。助手按需搜索工具，可能增加一次模型调用。服务的工具有变化时，请重新测试连接。"
-                        : "直接提供全部工具和参数，适合工具较少的服务。"}
-                    </FieldDescription>
-                  </Field>
-                  <Field>
-                    <FieldLabel htmlFor="mcp-url">服务地址</FieldLabel>
-                    <Input
-                      id="mcp-url"
-                      type="url"
-                      value={editor.url}
-                      placeholder={
-                        editor.transport === "sse"
-                          ? "https://example.com/sse"
-                          : "https://example.com/mcp"
-                      }
-                      required
-                      disabled={busy}
-                      onChange={(e) =>
-                        setEditor({ ...editor, url: e.target.value })
-                      }
-                    />
-                  </Field>
-                  <Field>
-                    <FieldLabel htmlFor="mcp-token">
-                      访问令牌（可选）
-                    </FieldLabel>
-                    <Input
-                      id="mcp-token"
-                      type="password"
-                      autoComplete="new-password"
-                      value={editor.token}
-                      disabled={busy}
-                      onChange={(e) =>
-                        setEditor({ ...editor, token: e.target.value })
-                      }
-                    />
-                  </Field>
-                  {editor.hasCredentials && (
-                    <p className="text-sm text-muted-foreground">
-                      {editor.url.trim() !== editor.savedUrl
-                        ? "新地址不会沿用已保存的鉴权信息。需要鉴权时请重新填写。"
-                        : editor.clear
-                          ? "保存后会移除原来的鉴权信息。"
-                          : "鉴权信息已保存，留空保持原样。"}
-                    </p>
-                  )}
-                  <Field>
-                    <FieldLabel htmlFor="mcp-headers">
-                      自定义请求头（可选，JSON）
-                    </FieldLabel>
-                    <Textarea
-                      id="mcp-headers"
-                      value={editor.headers}
-                      placeholder={'{"X-API-Key": "..."}'}
-                      disabled={busy}
-                      onChange={(e) =>
-                        setEditor({ ...editor, headers: e.target.value })
-                      }
-                    />
-                  </Field>
-                  {editor.hasCredentials && (
-                    <Field>
-                      <label className="flex items-center gap-2 text-sm">
-                        <input
-                          type="checkbox"
-                          checked={editor.clear}
-                          disabled={busy}
-                          onChange={(e) =>
-                            setEditor({ ...editor, clear: e.target.checked })
-                          }
-                        />
-                        清除已保存的鉴权
-                      </label>
-                    </Field>
-                  )}
-                </FieldGroup>
-                {failure()}
-                <div className="flex justify-end gap-2">
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    disabled={busy}
-                    onClick={() => requestNavigation(() => setEditor(null))}
-                  >
-                    取消
-                  </Button>
-                  <Button disabled={busy}>{busy ? "正在保存…" : "保存"}</Button>
-                </div>
-              </form>
-            )}
-          </DialogContent>
-        </Dialog>
+        {editor && (
+          <ConnectionEditor
+            item={editor === true ? undefined : editor}
+            onClose={() => setEditor(null)}
+            onSaved={() => {
+              setEditor(null);
+              setNotice("");
+              void query
+                .cancelQueries({ queryKey: ["mcps"] })
+                .then(() => query.invalidateQueries({ queryKey: ["mcps"] }));
+            }}
+          />
+        )}
         <AlertDialog
           open={!!deleting}
           onOpenChange={(open) => {
@@ -567,4 +375,280 @@ function parseHeaders(text: string): Record<string, string> | undefined {
     // Use one actionable validation message for malformed JSON and wrong shapes.
   }
   throw new Error("请求头须为 JSON 对象，且每个值都是字符串");
+}
+
+export function ConnectionEditor({
+  item,
+  workflow,
+  onSaved,
+  onClose,
+}: {
+  item?: McpServer;
+  workflow?: boolean;
+  onSaved: (saved: McpServer) => void;
+  onClose: () => void;
+}) {
+  const [editor, setEditor] = useState(() => form(item));
+  const [raw, paste] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const dirty = !!raw || JSON.stringify(editor) !== JSON.stringify(form(item));
+  useUnsavedChanges(dirty);
+  const cancel = () => (dirty ? requestNavigation(onClose) : onClose());
+  async function action(work: () => Promise<void>) {
+    setBusy(true);
+    setError("");
+    try {
+      await work();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open && !busy) cancel();
+      }}
+    >
+      <DialogContent className="max-h-[90dvh] overflow-y-auto">
+        <DialogHeader>
+          <DialogTitle>{editor?.id ? "编辑 MCP" : "添加 MCP"}</DialogTitle>
+          <DialogDescription>
+            {workflow
+              ? item
+                ? "修改此连接会影响使用它的其他任务和授权。保存后将重新检测。"
+                : "保存到个人连接库并检测工具。不会自动启用主智能体或授予流程执行权限。"
+              : "保存到连接库。主智能体需要单独启用，其他智能体需要分别绑定。"}
+          </DialogDescription>
+        </DialogHeader>
+        <form
+          className="flex flex-col gap-4"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (raw.trim()) {
+              setError("请先将 JSON 填入表单，或清空粘贴框。");
+              return;
+            }
+            void action(async () => {
+              const headers = parseHeaders(editor.headers);
+              const payload = {
+                url: editor.url,
+                transport: editor.transport,
+                tool_loading: editor.loading,
+                ...(editor.name ? { name: editor.name } : {}),
+                ...(editor.token ? { token: editor.token } : {}),
+                ...(headers ? { headers } : {}),
+                clear_credentials: editor.clear,
+              };
+              const saved = await platformRequest<McpServer>(
+                editor.id ? `/mcp/${editor.id}` : "/mcp",
+                editor.id ? "PUT" : "POST",
+                payload,
+              );
+              onSaved(saved);
+            });
+          }}
+        >
+          {!item && (
+            <details className="rounded-md border p-3 text-sm">
+              <summary className="cursor-pointer">粘贴远程连接 JSON</summary>
+              <p className="mt-2 text-xs text-muted-foreground">
+                支持一个 HTTP 或 SSE
+                服务。填入会替换下方表单，保存前请核对地址和鉴权。
+              </p>
+              <Textarea
+                className="my-2 font-mono"
+                value={raw}
+                disabled={busy}
+                aria-label="远程连接 JSON"
+                autoComplete="off"
+                spellCheck={false}
+                placeholder={
+                  '{"mcpServers":{"warehouse":{"url":"https://example.com/mcp"}}}'
+                }
+                onChange={(e) => paste(e.target.value)}
+              />
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={busy || !raw.trim()}
+                onClick={() => {
+                  try {
+                    setEditor({ ...form(), ...remoteSettings(raw) });
+                    paste("");
+                    setError("");
+                  } catch (e) {
+                    setError((e as Error).message);
+                  }
+                }}
+              >
+                填入表单
+              </Button>
+            </details>
+          )}
+          <FieldGroup className="gap-4">
+            <Field>
+              <FieldLabel htmlFor="mcp-name">名称（可选）</FieldLabel>
+              <Input
+                id="mcp-name"
+                value={editor.name}
+                placeholder="留空自动命名"
+                pattern={"[a-z][a-z0-9\\-]{0,31}"}
+                maxLength={32}
+                title={NAME_RULES}
+                aria-describedby="mcp-name-rules"
+                autoCapitalize="none"
+                spellCheck={false}
+                onInvalid={(e) => e.currentTarget.setCustomValidity(NAME_RULES)}
+                disabled={busy}
+                onChange={(e) => {
+                  e.currentTarget.setCustomValidity("");
+                  setError("");
+                  setEditor({ ...editor, name: e.target.value });
+                }}
+              />
+              <FieldDescription id="mcp-name-rules">
+                {NAME_RULES}
+                <span className="mt-1 block">
+                  例如：<code>amap</code>、<code>amap-tools</code>、
+                  <code>tools-2</code>。
+                </span>
+              </FieldDescription>
+            </Field>
+            <Field>
+              <FieldTitle id="mcp-transport-label">传输方式</FieldTitle>
+              <ToggleGroup
+                type="single"
+                variant="outline"
+                aria-labelledby="mcp-transport-label"
+                value={editor.transport}
+                disabled={busy}
+                onValueChange={(value) => {
+                  if (value === "sse" || value === "streamable-http")
+                    setEditor({ ...editor, transport: value });
+                }}
+              >
+                <ToggleGroupItem value="streamable-http">
+                  Streamable HTTP
+                </ToggleGroupItem>
+                <ToggleGroupItem value="sse">SSE</ToggleGroupItem>
+              </ToggleGroup>
+            </Field>
+            <Field>
+              <FieldTitle id="mcp-loading-label">工具加载方式</FieldTitle>
+              <ToggleGroup
+                type="single"
+                variant="outline"
+                aria-labelledby="mcp-loading-label"
+                aria-describedby="mcp-loading-hint"
+                disabled={busy}
+                value={editor.loading}
+                onValueChange={(value) => {
+                  if (value === "eager" || value === "on-demand")
+                    setEditor({ ...editor, loading: value });
+                }}
+              >
+                <ToggleGroupItem value="eager">全部加载</ToggleGroupItem>
+                <ToggleGroupItem value="on-demand">按需加载</ToggleGroupItem>
+              </ToggleGroup>
+              <FieldDescription id="mcp-loading-hint">
+                {editor.loading === "on-demand"
+                  ? "保存后请测试连接。助手按需搜索工具，可能增加一次模型调用。服务的工具有变化时，请重新测试连接。"
+                  : "直接提供全部工具和参数，适合工具较少的服务。"}
+              </FieldDescription>
+            </Field>
+            <Field>
+              <FieldLabel htmlFor="mcp-url">服务地址</FieldLabel>
+              <Input
+                id="mcp-url"
+                type="url"
+                value={editor.url}
+                placeholder={
+                  editor.transport === "sse"
+                    ? "https://example.com/sse"
+                    : "https://example.com/mcp"
+                }
+                required
+                disabled={busy}
+                onChange={(e) => setEditor({ ...editor, url: e.target.value })}
+              />
+            </Field>
+            <Field>
+              <FieldLabel htmlFor="mcp-token">访问令牌（可选）</FieldLabel>
+              <Input
+                id="mcp-token"
+                type="password"
+                autoComplete="new-password"
+                value={editor.token}
+                disabled={busy}
+                onChange={(e) =>
+                  setEditor({ ...editor, token: e.target.value })
+                }
+              />
+            </Field>
+            {editor.hasCredentials && (
+              <p className="text-sm text-muted-foreground">
+                {editor.url.trim() !== editor.savedUrl
+                  ? "新地址不会沿用已保存的鉴权信息。需要鉴权时请重新填写。"
+                  : editor.clear
+                    ? "保存后会移除原来的鉴权信息。"
+                    : "鉴权信息已保存，留空保持原样。"}
+              </p>
+            )}
+            <Field>
+              <FieldLabel htmlFor="mcp-headers">
+                自定义请求头（可选，JSON）
+              </FieldLabel>
+              <Textarea
+                id="mcp-headers"
+                value={editor.headers}
+                placeholder={'{"X-API-Key": "..."}'}
+                disabled={busy}
+                onChange={(e) =>
+                  setEditor({ ...editor, headers: e.target.value })
+                }
+              />
+            </Field>
+            {editor.hasCredentials && (
+              <Field>
+                <label className="flex items-center gap-2 text-sm">
+                  <input
+                    type="checkbox"
+                    checked={editor.clear}
+                    disabled={busy}
+                    onChange={(e) =>
+                      setEditor({ ...editor, clear: e.target.checked })
+                    }
+                  />
+                  清除已保存的鉴权
+                </label>
+              </Field>
+            )}
+          </FieldGroup>
+          {error && (
+            <p role="alert" className="text-sm text-destructive">
+              {error}
+            </p>
+          )}
+          <div className="flex justify-end gap-2">
+            <Button
+              type="button"
+              variant="ghost"
+              disabled={busy}
+              onClick={() => cancel()}
+            >
+              取消
+            </Button>
+            <Button disabled={busy}>
+              {busy ? "正在保存…" : workflow ? "保存并检测" : "保存"}
+            </Button>
+          </div>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
 }

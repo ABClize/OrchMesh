@@ -15,11 +15,16 @@ import { route, type Draft, type Release, type Trial } from "./documents";
 import { Fields, useDetail } from "./Playground";
 import type { WorkflowGraph } from "./types";
 import type { PublishedAgent } from "../catalog";
+import { ToolAccess, FixedValues } from "./ToolAccess";
 import { titles } from "./nodes";
 
 export type Modal =
-  "edit" | "history" | "publish" | "unpublish" | "help" | "discard";
+  "edit" | "access" | "history" | "publish" | "unpublish" | "help" | "discard";
 const headings = {
+  access: [
+    "MCP 工具授权",
+    "核对本版本能使用的个人连接、工具和参数来源。试跑也会实际调用。单次审批和撤权规则仍然生效。",
+  ],
   edit: ["工作流信息", "主助手根据名称和描述选择已发布的工作流。"],
   history: ["版本历史", "复制旧版本将覆盖当前草稿，重新试跑和发布后才会生效。"],
   publish: [
@@ -42,11 +47,14 @@ function config(node: WorkflowGraph["nodes"][number]) {
     node.content ?? "",
     node.threshold ?? 0,
     node.operator ?? ">",
+    node.tool?.key,
+    node.result_kind ?? "text",
     node.binding?.agent_id,
     node.binding?.version_id,
     node.when,
     sorted(node.inputs ?? {}),
     sorted(node.fields),
+    sorted(node.constants ?? {}),
     node.needs ?? [],
   ]);
 }
@@ -72,6 +80,17 @@ function Bindings({
 }) {
   return (
     <div className="space-y-1 text-xs">
+      {graph.nodes.map(
+        (n) =>
+          n.tool && (
+            <div key={n.id}>
+              <p>
+                {n.name} · {n.tool.connection} / {n.tool.name}
+              </p>
+              <FixedValues node={n} />
+            </div>
+          ),
+      )}
       {graph.nodes.map(
         (n) =>
           n.binding && (
@@ -119,7 +138,7 @@ export function ReleaseDialog({
   const [desc, setDesc] = useState(graph.description);
   const history = useQuery({
     queryKey: ["flow-history", doc.id, doc.revision],
-    enabled: modal === "history" || modal === "publish",
+    enabled: modal === "history" || modal === "publish" || modal === "access",
     queryFn: () => platformRequest<Release[]>(route(doc.id) + "/versions"),
   });
   const current = history.data?.find((r) => r.current);
@@ -141,6 +160,7 @@ export function ReleaseDialog({
           <DialogTitle>{title}</DialogTitle>
           <DialogDescription>{subtitle}</DialogDescription>
         </DialogHeader>
+        {modal === "access" && <ToolAccess doc={doc} published={current} />}
         {modal === "edit" && (
           <form
             className="space-y-4"

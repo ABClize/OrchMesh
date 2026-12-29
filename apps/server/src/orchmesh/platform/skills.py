@@ -482,6 +482,19 @@ async def default_assistant_skills(session: AsyncSession, owner) -> list[dict]:
     )
 
 
+def published_revision():
+    """Match the current revision or an explicitly published older bundle."""
+    published = (
+        select(SkillPublication)
+        .where(
+            SkillPublication.skill_id == Skill.id,
+            SkillPublication.revision == SkillRevision.id,
+        )
+        .exists()
+    )
+    return (Skill.revision == SkillRevision.id) | published
+
+
 async def available_skills(
     session: AsyncSession, task: Task, *, historical: bool = False
 ) -> set:
@@ -498,14 +511,6 @@ async def available_skills(
     installed = select(SkillInstallation.skill_id).where(
         SkillInstallation.owner_id == task.owner_id
     )
-    published = (
-        select(SkillPublication)
-        .where(
-            SkillPublication.skill_id == Skill.id,
-            SkillPublication.revision == SkillRevision.id,
-        )
-        .exists()
-    )
     available = await session.execute(
         select(Skill.id, SkillRevision.id, Skill.builtin, Skill.id.in_(installed))
         .join(SkillRevision, Skill.name == SkillRevision.definition["name"].as_string())
@@ -513,7 +518,7 @@ async def available_skills(
             Skill.enabled.is_(True),
             Skill.id.in_([sid for sid, _ in bindings]),
             SkillRevision.id.in_([rev for _, rev in bindings]),
-            (Skill.revision == SkillRevision.id) | published,
+            published_revision(),
         )
         .with_for_update(read=True, of=Skill)
     )

@@ -1,8 +1,15 @@
-import { useState } from "react";
+import { Fragment, useState } from "react";
+import {
+  ReceiptFields,
+  type Extraction,
+  type TrialSample,
+} from "./ReceiptFields";
+import { FixedValues } from "./ToolAccess";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { Play, ArrowRight, CircleCheck, Square, X } from "lucide-react";
 import { platformRequest } from "@/lib/platform";
 import { Button } from "@/components/ui/button";
+import { Textarea } from "@/components/ui/textarea";
 import { Input } from "@/components/ui/input";
 import { NativeSelect } from "@/components/ui/native-select";
 import { TaskActions } from "@/features/observation/TaskActions";
@@ -40,12 +47,16 @@ function Arguments({
   target,
   previous,
   replay,
+  sample,
+  onAccess,
   submit,
   busy,
 }: {
   graph: WorkflowGraph;
   previous?: Trial;
   replay?: Record<string, unknown> | null;
+  sample?: TrialSample;
+  onAccess: () => void;
   submit: (inputs: Record<string, unknown>) => void;
   busy: boolean;
 } & Target) {
@@ -58,10 +69,21 @@ function Arguments({
       : graph.nodes.find(
           (n) => n.operation === "input" && (!scopeIds || scopeIds.has(n.id)),
         );
+  const external = graph.nodes.filter(
+    (n) =>
+      (n.binding || n.operation === "mcp") &&
+      (scope === "only" ? n === dest : !scopeIds || scopeIds.has(n.id)),
+  );
+  const local =
+    scope === "only" && sample?.target === target && sample?.graph === graph
+      ? sample
+      : undefined;
   const fields = source ? resolvedInputs(graph, source) : [];
   const [data, set] = useState<Record<string, string>>(() =>
     Object.fromEntries(
-      Object.entries(previous?.inputs ?? {}).map(([k, v]) => [k, String(v)]),
+      Object.entries(
+        previous?.inputs ?? (local ? { source: local.raw } : {}),
+      ).map(([k, v]) => [k, String(v)]),
     ),
   );
   const merge = scope === "only" && dest?.operation === "merge";
@@ -101,10 +123,32 @@ function Arguments({
         }
         {merge && "只填写实际执行的一项。"}
       </p>
-      {graph.nodes.some((n) => n.binding) && (
-        <p className="rounded-lg bg-muted p-2 text-xs leading-relaxed">
-          执行到助手时会实际调用模型和已授权的工具，可能产生费用或外部操作。试跑不会改变已发布版本。
+      {local && !previous && (
+        <p className="text-xs text-primary">
+          已填入 {local.origin} 的回执样例，仅用于本节点试跑。不会再次调用上游。
         </p>
+      )}
+      {!!external.length && (
+        <div className="space-y-2 rounded-lg bg-muted p-2 text-xs leading-relaxed">
+          <p>以下步骤可能产生费用或外部操作，只执行命中的分支。</p>
+          {external.map((n) => (
+            <div key={n.id}>
+              <strong>{n.name}</strong> ·{" "}
+              {n.tool ? n.tool.connection + " / " + n.tool.name : "智能体"}
+              <FixedValues node={n} />
+            </div>
+          ))}
+          {external.some((n) => n.operation === "mcp") && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={onAccess}
+            >
+              核对 MCP 工具授权
+            </Button>
+          )}
+        </div>
       )}
       {replay && Object.keys(replay).length > 0 && (
         <Button
@@ -146,7 +190,17 @@ function Arguments({
               {typeNames[p.type]}
             </span>
           </span>
-          {p.type === "boolean" ? (
+          {scope === "only" && dest?.operation === "extract" ? (
+            <Textarea
+              aria-label={p.label}
+              className="max-h-56 font-mono text-xs"
+              required
+              autoComplete="off"
+              maxLength={4000}
+              value={data[p.key] ?? ""}
+              onChange={(e) => set({ ...data, [p.key]: e.target.value })}
+            />
+          ) : p.type === "boolean" ? (
             <NativeSelect
               aria-label={p.label}
               value={data[p.key] ?? ""}
@@ -243,6 +297,12 @@ function Child({ id }: { id: string }) {
         助手子任务 ·{" "}
         {detail.data ? activityLabel(detail.data.status) : "读取中"}
       </strong>
+      {detail.data?.workflow_skills?.map((s) => (
+        <p key={s.revision}>
+          {s.name} · {s.revision.slice(0, 8)} ·{" "}
+          {s.read ? "已读取 SKILL.md" : "可用 · 未确认读取"}
+        </p>
+      ))}
       <p className="whitespace-pre-wrap">{detail.data?.prompt}</p>
       <p>
         {detail.data?.result || detail.data?.error || detail.error?.message}
@@ -263,7 +323,10 @@ export function Playground({
   onView,
   onClose,
   onRepeat,
+  onAccess,
   onNode,
+  onExtract,
+  sample,
   dirty,
 }: {
   doc: Draft;
@@ -277,7 +340,10 @@ export function Playground({
   onView: (id: string) => void;
   onClose: () => void;
   onRepeat: (target: Target) => void;
+  onAccess: () => void;
   onNode: (id: string) => void;
+  onExtract?: (field: Extraction) => void;
+  sample?: TrialSample;
   dirty: boolean;
 }) {
   const old = dirty || view?.candidate_id !== doc.candidate_id;
@@ -309,6 +375,8 @@ export function Playground({
             {...request}
             busy={busy}
             previous={previous}
+            sample={sample}
+            onAccess={onAccess}
             replay={
               !old && request.scope === "only"
                 ? detail?.workflow_steps?.find(
@@ -385,58 +453,67 @@ export function Playground({
               )}
             </div>
             {detail?.workflow_steps?.map((s) => (
-              <details key={s.id} className="border-t pt-3">
-                <summary className="cursor-pointer font-medium">
-                  {s.name}{" "}
-                  <span className="float-right text-xs text-muted-foreground">
-                    {s.status === "skipped"
-                      ? "已跳过"
-                      : s.status === "pending"
-                        ? "未执行"
-                        : activityLabel(s.status)}
-                  </span>
-                </summary>
-                <div className="mt-2 space-y-2 [overflow-wrap:anywhere]">
-                  {s.error && (
-                    <p role="alert" className="text-destructive">
-                      {s.error}
-                    </p>
-                  )}
-                  {s.started_at && (
-                    <p className="text-xs text-muted-foreground">
-                      {new Date(s.started_at).toLocaleTimeString()}
-                      {s.finished_at &&
-                        " · " +
-                          (Date.parse(s.finished_at) -
-                            Date.parse(s.started_at)) +
-                          " ms"}
-                    </p>
-                  )}
-                  {s.inputs && (
-                    <>
-                      <strong className="text-xs">输入</strong>
-                      <Fields data={s.inputs} />
-                    </>
-                  )}
-                  {s.output && (
-                    <>
-                      <strong className="text-xs">输出</strong>
-                      <Fields data={s.output} />
-                    </>
-                  )}
-                  {s.task_id && <Child id={s.task_id} />}
-                  {!old && (
-                    <Button
-                      variant="ghost"
-                      size="xs"
-                      onClick={() => onNode(s.id)}
-                    >
-                      检查节点
-                      <ArrowRight />
-                    </Button>
-                  )}
-                </div>
-              </details>
+              <Fragment key={s.id}>
+                <details className="border-t pt-3">
+                  <summary className="cursor-pointer font-medium">
+                    {s.name}{" "}
+                    <span className="float-right text-xs text-muted-foreground">
+                      {s.status === "skipped"
+                        ? "已跳过"
+                        : s.status === "pending"
+                          ? "未执行"
+                          : activityLabel(s.status)}
+                    </span>
+                  </summary>
+                  <div className="mt-2 space-y-2 [overflow-wrap:anywhere]">
+                    {s.error && (
+                      <p role="alert" className="text-destructive">
+                        {s.error}
+                      </p>
+                    )}
+                    {s.started_at && (
+                      <p className="text-xs text-muted-foreground">
+                        {new Date(s.started_at).toLocaleTimeString()}
+                        {s.finished_at &&
+                          " · " +
+                            (Date.parse(s.finished_at) -
+                              Date.parse(s.started_at)) +
+                            " ms"}
+                      </p>
+                    )}
+                    {s.inputs && (
+                      <>
+                        <strong className="text-xs">输入</strong>
+                        <Fields data={s.inputs} />
+                      </>
+                    )}
+                    {s.output && (
+                      <>
+                        <strong className="text-xs">输出</strong>
+                        <Fields data={s.output} />
+                      </>
+                    )}
+                    {s.task_id && <Child id={s.task_id} />}
+                    {!old && (
+                      <Button
+                        variant="ghost"
+                        size="xs"
+                        onClick={() => onNode(s.id)}
+                      >
+                        检查节点
+                        <ArrowRight />
+                      </Button>
+                    )}
+                  </div>
+                </details>
+                {!old && onExtract && graph.nodes.length < 64 && (
+                  <ReceiptFields
+                    step={s}
+                    source={graph.nodes.find((n) => n.id === s.id)}
+                    add={onExtract}
+                  />
+                )}
+              </Fragment>
             ))}
           </>
         )}

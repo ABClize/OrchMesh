@@ -145,7 +145,7 @@ async def _settle(
         result = {
             **result,
             "error": result.get("error", "")
-            + "有外部操作结果未知，请在子任务中核实，勿重复执行。",
+            + "有外部操作结果未知，请在任务详情中核实，勿重复执行。",
         }
     if outcome == "succeeded":
         await require_resources(session, task)

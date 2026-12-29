@@ -292,6 +292,18 @@ class WorkflowDraft(Base):
     archived: Mapped[bool] = mapped_column(default=False)
 
 
+class WorkflowMcpAccess(Base):
+    """Only the owner can grant a candidate its exact tools and server revisions."""
+
+    __tablename__ = "workflow_mcp_access"
+    owner_id: Mapped[uuid.UUID] = mapped_column(primary_key=True)
+    workflow_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    version_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    grant_id: Mapped[str] = mapped_column(String(64))
+    bindings: Mapped[list[dict]] = mapped_column(JSON)
+    tools: Mapped[dict] = mapped_column(JSON)
+
+
 class WorkflowVersion(Base):
     """Private releases. The content is immutable, only the live pointer moves."""
 

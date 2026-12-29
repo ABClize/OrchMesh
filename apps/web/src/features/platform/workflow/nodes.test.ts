@@ -7,6 +7,7 @@ import {
   inputPorts,
   outputPorts,
   removeNodes,
+  resolvedInputs,
 } from "./nodes";
 import { template } from "./templates";
 
@@ -100,4 +101,73 @@ test("delivery ports retain business order after reading PostgreSQL JSON fields"
       .slice(0, 3)
       .map((p) => p.key),
   ).toEqual(["boxes", "last_box_cups", "empty_slots"]);
+});
+
+test("a direct MCP node exposes typed ports and only requires mandatory fields", () => {
+  const graph = template("empty");
+  const input = createNode("input", 0, 0, []);
+  input.inputs = { code: "text" };
+  const lookup = createNode("mcp", 100, 0, []);
+  const extract = createNode("extract", 200, 0, []);
+  const end = createNode("output", 300, 0, []);
+  graph.nodes = [input, lookup, extract, end];
+  expect(
+    issues(graph).some((e) => e.id === lookup.id && e.message.includes("MCP")),
+  ).toBe(true);
+  lookup.tool = {
+    key: "a".repeat(64),
+    name: "lookup",
+    connection: "east",
+    parameters: { order: "text", limit: "integer" },
+    required: ["order"],
+  };
+  expect(inputPorts(lookup).map((p) => p.key)).toEqual([
+    "order",
+    "limit",
+    "when",
+    "needs",
+  ]);
+  lookup.fields = { order: "input.code" };
+  extract.fields = { source: "mcp.result" };
+  extract.result_kind = "integer";
+  extract.content = "available_boxes";
+  end.fields = { count: "extract.result" };
+  expect(issues(graph)).toEqual([]);
+  expect(outputPorts(extract)[0].type).toBe("integer");
+  expect(
+    connect(graph, extract.id, "result", end.id, "add").nodes.at(-1)?.fields
+      .available_boxes,
+  ).toBe("extract.result");
+  lookup.fields.limit = "input.code";
+  expect(
+    issues(graph).some(
+      (e) => e.id === lookup.id && e.message.includes("类型不兼容"),
+    ),
+  ).toBe(true);
+});
+
+test("fixed values skip manual trial inputs, a wire replaces only its own value", () => {
+  const g = template("empty");
+  for (const op of ["input", "mcp", "output"] as const)
+    g.nodes.push(createNode(op, 0, 0, g.nodes));
+  const [start, tool, end] = g.nodes;
+  start.inputs = { count: "integer" };
+  tool.tool = {
+    key: "e".repeat(64),
+    connection: "east",
+    name: "estimate",
+    parameters: { count: "integer", commit: "boolean" },
+    required: ["count", "commit"],
+  };
+  tool.constants = { count: 0, commit: false };
+  end.fields = { result: tool.id + ".result" };
+  expect(resolvedInputs(g, tool)).toEqual([]);
+  const wired = connect(g, start.id, "count", tool.id, "count");
+  expect(wired.nodes[1].constants).toEqual({ commit: false });
+  expect(issues(wired)).toEqual([]);
+  expect(resolvedInputs(wired, wired.nodes[1]).map((p) => p.key)).toEqual([
+    "count",
+  ]);
+  wired.nodes[1].constants = { commit: "false" };
+  expect(JSON.stringify(issues(wired))).toContain("固定值");
 });

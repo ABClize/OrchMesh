@@ -43,6 +43,7 @@ export function Drafts({
   });
   const cache = useQueryClient();
   const [draft, open] = useState<Draft>();
+  const [accessId, setAccessId] = useState<string>();
   const [error, warn] = useState("");
   const [archived, showArchived] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -242,6 +243,25 @@ export function Drafts({
                 {row.description}
               </p>
             )}
+            {flow?.tool_error && (
+              <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="text-muted-foreground">{flow.tool_error}</span>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={busy}
+                  onClick={() =>
+                    void act(async () => {
+                      const doc = await loadDraft(row.id);
+                      setAccessId(doc.id);
+                      return doc;
+                    })
+                  }
+                >
+                  管理 MCP 工具授权
+                </Button>
+              </div>
+            )}
             {flow?.bindings
               .filter((b) => b.needs_consent)
               .map((b) => (
@@ -301,8 +321,10 @@ export function Drafts({
           >
             <Studio
               initial={draft}
+              openAccess={draft.id === accessId}
               agents={agents}
               onExit={() => {
+                setAccessId(undefined);
                 open(undefined);
                 refresh();
               }}

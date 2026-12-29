@@ -36,6 +36,7 @@ from .views import (
     operation_notices,
     task_activity,
 )
+from .workflow_graph import ToolKind, extractable_fields
 
 
 class TaskNode(BaseModel):
@@ -220,6 +221,14 @@ def aggregate_graph(tasks: list[Task], calls: list[TaskNode]) -> AgentGraph:
     return AgentGraph(nodes=nodes, edges=edges, calls=calls)
 
 
+def _suggested_fields(data: dict) -> dict[str, ToolKind]:
+    source = (data.get("output") or {}).get("result")
+    if data.get("status") != "succeeded" or not isinstance(source, str):
+        return {}
+    fields = extractable_fields(source)
+    return {key: kind for key, (kind, _) in list(fields.items())[:32]}
+
+
 class WorkflowStep(BaseModel):
     inputs: dict | None = None
     started_at: str | None = None
@@ -228,11 +237,56 @@ class WorkflowStep(BaseModel):
     name: str
     status: str
     output: dict | None = None
+    json_fields: dict[str, ToolKind] = Field(default_factory=_suggested_fields)
     task_id: str | None = None
     error: str | None = None
 
 
+class SkillUsage(BaseModel):
+    name: str
+    revision: str
+    read: bool
+
+
+async def workflow_skill_usage(session, task: Task, messages: list[dict]):
+    if not task.inputs.execution_spec.get("workflow_node") or not task.agent_id:
+        return None
+    if not await session.scalar(
+        select(AgentDefinition.id).where(
+            AgentDefinition.id == task.agent_id,
+            AgentDefinition.owner_id == task.owner_id,
+        )
+    ):
+        return None
+    # Use the task's effective bindings, not the latest draft. The transcript
+    # only releases read arguments for a validated tool return.
+    ok = {
+        m["toolCallId"]
+        for m in messages
+        if m["role"] == "toolResult" and not m.get("isError")
+    }
+    paths = {
+        path
+        for m in messages
+        if m["role"] == "assistant"
+        for part in m["content"]
+        if part.get("type") == "toolCall"
+        and part.get("name") == "read"
+        and part["id"] in ok
+        and isinstance(path := part["arguments"].get("path"), str)
+    }
+    return [
+        SkillUsage(
+            name=s["name"],
+            revision=s["revision"],
+            read=f"/skills/{s['name']}/SKILL.md" in paths,
+        )
+        for s in task.definition.get("skills", [])
+    ]
+
+
 class TaskDetail(TaskNode):
+    workflow_skills: list[SkillUsage] | None = None
     workflow_steps: list[WorkflowStep] = Field(default_factory=list)
     messages: list[dict]
     actions: list[HumanAction]
@@ -529,6 +583,7 @@ class Observation:
                 page = event_page(task, saved, after, 100)
             detail = TaskDetail(
                 **node.model_dump(),
+                workflow_skills=await workflow_skill_usage(session, task, messages),
                 workflow_steps=[
                     WorkflowStep.model_validate(item)
                     for item in sorted(

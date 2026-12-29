@@ -96,3 +96,18 @@ async def test_duplicate_run_cannot_replace_the_original_exit_signal(app):
                 pytest.fail("concurrent task execution")
         assert "same" in manager.active_runs
     assert not manager.active_runs
+
+
+async def test_workflow_tool_does_not_occupy_a_model_slot_but_must_exit_before_stop(
+    app,
+):
+    manager = app.state.manager
+    manager.model_slots = asyncio.Semaphore(1)
+    async with manager.tool_run("workflow"):
+        async with asyncio.timeout(1), manager.model_run("chat"):
+            assert set(manager.active_runs) == {"chat", "workflow"}
+        waiter = asyncio.create_task(manager.wait_for_exit("workflow"))
+        await asyncio.sleep(0)
+        assert not waiter.done()
+    await asyncio.wait_for(waiter, 1)
+    assert not manager.active_runs

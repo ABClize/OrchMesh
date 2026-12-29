@@ -151,8 +151,21 @@ def _register_tasks(
         return token, workflow
 
     @transaction
-    async def advance_workflow(token: Claim) -> str | None:
-        return await workflow_runtime.advance(ds.sql_session(), app, token)
+    async def advance_workflow(
+        token: Claim,
+        answers: dict | None,
+        completed: workflow_runtime.ToolResult | None,
+    ):
+        return await workflow_runtime.advance(
+            ds.sql_session(), app, token, answers=answers, completed=completed
+        )
+
+    @DBOS.step(name="invoke_workflow_tool")
+    async def invoke_workflow_tool(
+        token: Claim, request: workflow_runtime.ToolRequest
+    ) -> workflow_runtime.ToolResult:
+        async with app.tool_run(token.task_id):
+            return await workflow_runtime.invoke_tool(app, token, request)
 
     @transaction
     async def publish(
@@ -204,7 +217,11 @@ def _register_tasks(
         tid = token.task_id
         if workflow:
             try:
-                return await advance_workflow(token)
+                decision = await advance_workflow(token, answers, None)
+                while isinstance(decision, workflow_runtime.ToolRequest):
+                    completed = await invoke_workflow_tool(token, decision)
+                    decision = await advance_workflow(token, None, completed)
+                return decision
             except NoLongerActive:
                 raise
             except PlatformToolError as exc:

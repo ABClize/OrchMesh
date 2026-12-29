@@ -3276,6 +3276,257 @@
         ]
       }
     },
+    "/api/workflows/drafts/tools": {
+      "get": {
+        "tags": [
+          "workflows"
+        ],
+        "summary": "Tools",
+        "operationId": "tools_api_workflows_drafts_tools_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/WorkflowTool"
+                  },
+                  "type": "array",
+                  "title": "Response Tools Api Workflows Drafts Tools Get"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ]
+      }
+    },
+    "/api/workflows/drafts/{key}/resources": {
+      "get": {
+        "tags": [
+          "workflows"
+        ],
+        "summary": "Visible Resources",
+        "operationId": "visible_resources_api_workflows_drafts__key__resources_get",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Key"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkflowResources"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workflows/drafts/{key}/access": {
+      "get": {
+        "tags": [
+          "workflows"
+        ],
+        "summary": "Access",
+        "operationId": "access_api_workflows_drafts__key__access_get",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Key"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/WorkflowAccess"
+                  },
+                  "title": "Response Access Api Workflows Drafts  Key  Access Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "workflows"
+        ],
+        "summary": "Consent",
+        "operationId": "consent_api_workflows_drafts__key__access_post",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WorkflowConsent"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkflowAccess"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workflows/drafts/{key}/access/{grant_id}": {
+      "delete": {
+        "tags": [
+          "workflows"
+        ],
+        "summary": "Revoke",
+        "operationId": "revoke_api_workflows_drafts__key__access__grant_id__delete",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Key"
+            }
+          },
+          {
+            "name": "grant_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Grant Id"
+            }
+          },
+          {
+            "name": "emergency",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Emergency"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Revoke Api Workflows Drafts  Key  Access  Grant Id  Delete"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/workflows/drafts/{key}": {
       "get": {
         "tags": [
@@ -6419,6 +6670,50 @@
         ],
         "title": "AgentNode"
       },
+      "AgentResources": {
+        "properties": {
+          "agent_id": {
+            "type": "string",
+            "title": "Agent Id"
+          },
+          "version_id": {
+            "type": "string",
+            "title": "Version Id"
+          },
+          "skills": {
+            "items": {
+              "$ref": "#/components/schemas/SkillHint"
+            },
+            "type": "array",
+            "title": "Skills"
+          },
+          "connections": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": "object",
+            "title": "Connections"
+          }
+        },
+        "type": "object",
+        "required": [
+          "agent_id",
+          "version_id",
+          "skills",
+          "connections"
+        ],
+        "title": "AgentResources"
+      },
       "Answers": {
         "properties": {
           "kind": {
@@ -7797,6 +8092,8 @@
               "merge",
               "output",
               "agent",
+              "mcp",
+              "extract",
               "text",
               "math",
               "note"
@@ -7837,6 +8134,48 @@
                 "type": "null"
               }
             ]
+          },
+          "tool": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WorkflowTool"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "constants": {
+            "patternProperties": {
+              "^[a-zA-Z][a-zA-Z0-9_]{0,39}$": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "integer",
+                    "maximum": 1000000000.0,
+                    "minimum": -1000000000.0
+                  },
+                  {
+                    "type": "boolean"
+                  }
+                ]
+              }
+            },
+            "type": "object",
+            "maxProperties": 32,
+            "title": "Constants"
+          },
+          "result_kind": {
+            "type": "string",
+            "enum": [
+              "integer",
+              "text",
+              "boolean"
+            ],
+            "title": "Result Kind",
+            "default": "text"
           },
           "content": {
             "type": "string",
@@ -9233,6 +9572,44 @@
         ],
         "title": "SkillBinding"
       },
+      "SkillHint": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "revision": {
+            "type": "string",
+            "title": "Revision"
+          },
+          "description": {
+            "type": "string",
+            "title": "Description"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "automatic",
+              "manual",
+              "unavailable"
+            ],
+            "title": "Mode"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "revision",
+          "description",
+          "mode"
+        ],
+        "title": "SkillHint"
+      },
       "SkillState": {
         "properties": {
           "enabled": {
@@ -9250,6 +9627,29 @@
           "revision"
         ],
         "title": "SkillState"
+      },
+      "SkillUsage": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "revision": {
+            "type": "string",
+            "title": "Revision"
+          },
+          "read": {
+            "type": "boolean",
+            "title": "Read"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "revision",
+          "read"
+        ],
+        "title": "SkillUsage"
       },
       "Snapshot": {
         "properties": {
@@ -9661,6 +10061,20 @@
             },
             "type": "array",
             "title": "Reused Tasks"
+          },
+          "workflow_skills": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/SkillUsage"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Workflow Skills"
           },
           "workflow_steps": {
             "items": {
@@ -10086,6 +10500,27 @@
         ],
         "title": "Token"
       },
+      "ToolHint": {
+        "properties": {
+          "description": {
+            "type": "string",
+            "title": "Description"
+          },
+          "parameters": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Parameters"
+          }
+        },
+        "type": "object",
+        "required": [
+          "description",
+          "parameters"
+        ],
+        "title": "ToolHint"
+      },
       "TrialRequest": {
         "properties": {
           "expected_revision": {
@@ -10240,6 +10675,32 @@
         ],
         "title": "VersionConsent"
       },
+      "WorkflowAccess": {
+        "properties": {
+          "version_id": {
+            "type": "string",
+            "title": "Version Id"
+          },
+          "grant_id": {
+            "type": "string",
+            "title": "Grant Id"
+          },
+          "tools": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/WorkflowTool"
+            },
+            "type": "object",
+            "title": "Tools"
+          }
+        },
+        "type": "object",
+        "required": [
+          "version_id",
+          "grant_id",
+          "tools"
+        ],
+        "title": "WorkflowAccess"
+      },
       "WorkflowBinding": {
         "properties": {
           "agent_id": {
@@ -10326,6 +10787,38 @@
         ],
         "title": "WorkflowCheck"
       },
+      "WorkflowConsent": {
+        "properties": {
+          "revision": {
+            "type": "integer",
+            "exclusiveMinimum": 0.0,
+            "title": "Revision"
+          },
+          "version_id": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Version Id"
+          },
+          "tools": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "maxProperties": 64,
+            "minProperties": 1,
+            "title": "Tools"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "revision",
+          "version_id",
+          "tools"
+        ],
+        "title": "WorkflowConsent"
+      },
       "WorkflowGraph": {
         "properties": {
           "name": {
@@ -10385,6 +10878,17 @@
             "type": "boolean",
             "title": "Available"
           },
+          "tool_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tool Error"
+          },
           "previous_access": {
             "items": {
               "$ref": "#/components/schemas/PreviousAccess"
@@ -10403,6 +10907,38 @@
           "available"
         ],
         "title": "WorkflowInfo"
+      },
+      "WorkflowResources": {
+        "properties": {
+          "agents": {
+            "items": {
+              "$ref": "#/components/schemas/AgentResources"
+            },
+            "type": "array",
+            "title": "Agents"
+          },
+          "skills": {
+            "items": {
+              "$ref": "#/components/schemas/SkillHint"
+            },
+            "type": "array",
+            "title": "Skills"
+          },
+          "tools": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/ToolHint"
+            },
+            "type": "object",
+            "title": "Tools"
+          }
+        },
+        "type": "object",
+        "required": [
+          "agents",
+          "skills",
+          "tools"
+        ],
+        "title": "WorkflowResources"
       },
       "WorkflowSnapshot": {
         "properties": {
@@ -10504,6 +11040,18 @@
             ],
             "title": "Output"
           },
+          "json_fields": {
+            "additionalProperties": {
+              "type": "string",
+              "enum": [
+                "integer",
+                "text",
+                "boolean"
+              ]
+            },
+            "type": "object",
+            "title": "Json Fields"
+          },
           "task_id": {
             "anyOf": [
               {
@@ -10534,6 +11082,61 @@
           "status"
         ],
         "title": "WorkflowStep"
+      },
+      "WorkflowTool": {
+        "properties": {
+          "key": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Key"
+          },
+          "connection": {
+            "type": "string",
+            "maxLength": 32,
+            "minLength": 1,
+            "title": "Connection"
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Name"
+          },
+          "parameters": {
+            "patternProperties": {
+              "^[a-zA-Z][a-zA-Z0-9_]{0,39}$": {
+                "type": "string",
+                "enum": [
+                  "integer",
+                  "text",
+                  "boolean"
+                ]
+              }
+            },
+            "type": "object",
+            "maxProperties": 32,
+            "title": "Parameters"
+          },
+          "required": {
+            "items": {
+              "type": "string",
+              "pattern": "^[a-zA-Z][a-zA-Z0-9_]{0,39}$"
+            },
+            "type": "array",
+            "maxItems": 32,
+            "title": "Required"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "key",
+          "connection",
+          "name",
+          "parameters",
+          "required"
+        ],
+        "title": "WorkflowTool"
       },
       "WorkflowTrial": {
         "properties": {

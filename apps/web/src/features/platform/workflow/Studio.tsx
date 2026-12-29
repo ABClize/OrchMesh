@@ -17,6 +17,7 @@ import {
   TableProperties,
   Logs,
   Unplug,
+  ShieldCheck,
   CloudCheck,
   Save,
   CircleHelp,
@@ -37,10 +38,16 @@ import { platformRequest } from "@/lib/platform";
 import { isActive } from "@/features/observation/model";
 import type { PublishedAgent } from "../catalog";
 import { route, exportGraph, type Draft, type Trial } from "./documents";
+import {
+  WorkflowConnections,
+  type ConnectionTarget,
+} from "./WorkflowConnections";
+import { ToolLibrary } from "./ToolAccess";
 import { useDraft } from "./useDraft";
 import { Canvas } from "./Canvas";
 import { Inspector } from "./Inspector";
 import { Outline } from "./Outline";
+import { appendExtraction, type TrialSample } from "./ReceiptFields";
 import { issues } from "./nodes";
 import { Playground, useDetail, submitTrial, type Target } from "./Playground";
 import { ReleaseDialog, type Modal } from "./ReleaseDialog";
@@ -76,10 +83,12 @@ function Control({
 }
 export default function Studio({
   initial,
+  openAccess,
   agents,
   onExit,
 }: {
   initial: Draft;
+  openAccess?: boolean;
   agents: PublishedAgent[];
   onExit: () => void;
 }) {
@@ -111,8 +120,12 @@ export default function Studio({
   const [locked, lock] = useState(false);
   const [selected, select] = useState<string | null>(null);
   const [panel, show] = useState<Panel>();
-  const [popup, modal] = useState<Modal>();
+  const [popup, modal] = useState<Modal | undefined>(
+    openAccess ? "access" : undefined,
+  );
+  const [connections, manage] = useState<ConnectionTarget>();
   const [request, ask] = useState<Target>();
+  const [sample, remember] = useState<TrialSample>();
   const [record, pick] = useState<string>();
   const [error, warn] = useState("");
   const [busy, block] = useState(false);
@@ -163,7 +176,13 @@ export default function Studio({
   }, [message]);
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
-      if (popup || busy || e.isComposing) return;
+      if (
+        popup ||
+        busy ||
+        e.isComposing ||
+        document.querySelector('[role="dialog"]')
+      )
+        return;
       if (e.key === "Escape") {
         show(undefined);
         select(null);
@@ -257,7 +276,7 @@ export default function Studio({
       launch({ scope, target }),
   };
   const visible = panel === "config" ? !!node : !!panel;
-  return (
+  const surface = (
     <section className="oms" aria-label="工作流编排">
       <header className="oms-top">
         <div className="flex min-w-0 items-center gap-1">
@@ -370,6 +389,10 @@ export default function Studio({
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
+              <DropdownMenuItem onSelect={() => open("access")}>
+                <ShieldCheck />
+                MCP 工具授权
+              </DropdownMenuItem>
               <DropdownMenuItem onSelect={() => open("history")}>
                 <History />
                 版本历史
@@ -434,6 +457,11 @@ export default function Studio({
               key={node.id}
               {...common}
               node={node}
+              sampleFrom={
+                sample?.graph === graph && sample.target === node.id
+                  ? sample.origin
+                  : undefined
+              }
               onClose={close}
               step={steps.find((s) => s.id === node.id)}
             />
@@ -468,6 +496,7 @@ export default function Studio({
         )}
         {panel === "logs" && (
           <Playground
+            onAccess={() => open("access")}
             graph={graph}
             doc={doc}
             dirty={dirty}
@@ -478,6 +507,28 @@ export default function Studio({
             detail={detail.data}
             onClose={close}
             onNode={inspect}
+            sample={sample}
+            onExtract={
+              frozen || !view
+                ? undefined
+                : (field) => {
+                    const next = appendExtraction(graph, field);
+                    remember(
+                      field.raw.length <= 4000
+                        ? {
+                            ...next,
+                            raw: field.raw,
+                            origin:
+                              field.source.name +
+                              " · 试跑 " +
+                              view.id.slice(0, 8),
+                          }
+                        : undefined,
+                    );
+                    change(next.graph);
+                    inspect(next.target);
+                  }
+            }
             onRepeat={launch}
             onView={(id) => {
               pick(id);
@@ -492,7 +543,10 @@ export default function Studio({
                   inputs,
                 ]);
                 if (lastAttempt.current?.signature !== signature)
-                  lastAttempt.current = { signature, key: crypto.randomUUID() };
+                  lastAttempt.current = {
+                    signature,
+                    key: crypto.randomUUID(),
+                  };
                 const result = await submitTrial(
                   current,
                   request,
@@ -581,5 +635,31 @@ export default function Studio({
         />
       )}
     </section>
+  );
+  return (
+    <ToolLibrary
+      draftId={doc.id}
+      bindings={doc.graph.nodes.flatMap((n) =>
+        n.binding ? [n.binding.version_id] : [],
+      )}
+      candidate={
+        graph.nodes.some((n) => n.operation === "mcp" && n.tool)
+          ? dirty
+            ? null
+            : doc.candidate_id
+          : undefined
+      }
+      enabled
+      onConnect={(name, pick) => manage({ name, pick })}
+      onAccess={() => open("access")}
+    >
+      {surface}
+      {connections && (
+        <WorkflowConnections
+          target={connections}
+          onClose={() => manage(undefined)}
+        />
+      )}
+    </ToolLibrary>
   );
 }

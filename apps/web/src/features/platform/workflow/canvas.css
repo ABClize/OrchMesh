@@ -390,3 +390,68 @@
 .omf-canvas .react-flow__panel.bottom.left {
   margin-bottom: 22px;
 }
+
+.omf-family > summary {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 8px 6px;
+  color: var(--muted-foreground);
+  cursor: pointer;
+  border-radius: 7px;
+  font-weight: 500;
+  font-size: 12px;
+}
+.omf-family > summary::-webkit-details-marker {
+  display: none;
+}
+.omf-family > summary::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  flex-shrink: 0;
+  margin-inline: 4px 3px;
+  border-right: 1.5px solid;
+  border-bottom: 1.5px solid;
+  transform: rotate(-45deg);
+}
+.omf-family[open] > summary::before {
+  transform: rotate(45deg);
+}
+.omf-family > summary:hover {
+  background: var(--accent);
+}
+.omf-family > summary small {
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+}
+.omf-family .omf-tool {
+  font-size: 13px;
+  padding-block: 7px;
+}
+.omf-family .omf-tool svg {
+  flex-shrink: 0;
+}
+.omf-server > summary {
+  padding-left: 18px;
+  color: var(--foreground);
+}
+.omf-server .omf-tool {
+  padding-left: 32px;
+}
+.omf-help {
+  display: block;
+  margin: 0 8px 6px 26px;
+  color: var(--muted-foreground);
+  font-size: 12px;
+  line-height: 1.6;
+}
+.omf-skill {
+  margin: 6px 0 8px 19px;
+  font-size: 13px;
+}
+.omf-skill .omf-tool {
+  font-size: 12px;
+  color: var(--primary);
+  padding-left: 19px;
+}

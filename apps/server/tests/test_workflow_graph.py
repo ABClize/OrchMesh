@@ -485,3 +485,44 @@ async def test_output_does_not_credit_an_assistant_for_author_text(app):
         assert detail["status"] == "succeeded"
         assert "门店自提" in detail["result"]
         assert "包装助手" not in detail["result"]
+
+
+def test_fixed_tool_inputs_are_typed_and_cannot_be_overridden_at_trial():
+    from orchmesh.platform.workflow_graph import WorkflowTool
+
+    tool = WorkflowTool(
+        key="a" * 64,
+        connection="east",
+        name="lookup",
+        parameters={"limit": "integer", "open": "boolean", "warehouse": "text"},
+        required=["limit", "warehouse"],
+    )
+    query = node(
+        "query",
+        "mcp",
+        tool=tool,
+        fields={"warehouse": "start.name"},
+        constants={"limit": 0, "open": False},
+    )
+    flow = graph(
+        node("start", "input", inputs={"name": "text"}),
+        query,
+        node("end", "output", fields={"data": "query.result"}),
+    )
+    compile_graph(flow, "flow", "v")
+    run = compile_graph(flow, "flow", "v", scope="only", target="query")
+    assert run.input_type.model_validate({"warehouse": "东仓"}).model_dump() == {
+        "warehouse": "东仓"
+    }
+    with pytest.raises(ValidationError):
+        run.input_type.model_validate({"warehouse": "东仓", "limit": 42})
+    for invalid in (
+        {"limit": True},
+        {"limit": "9"},
+        {"limit": 0, "open": 0},
+        {"limit": 12, "warehouse": "东仓"},
+        {"limit": 12, "other": "unknown"},
+    ):
+        edited = query.model_copy(update={"constants": invalid})
+        with pytest.raises(ValueError, match="固定值"):
+            compile_graph(graph(flow.nodes[0], edited, flow.nodes[2]), "flow", "v")

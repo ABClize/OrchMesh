@@ -2,22 +2,34 @@
 
 import json
 from copy import deepcopy
+from dataclasses import dataclass
 from graphlib import TopologicalSorter
 
 from fastapi import HTTPException
+from jsonschema import Draft202012Validator
+from pydantic_ai import ApprovalRequired, CallDeferred
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..storage import now_utc
-from . import lifecycle
+from . import lifecycle, workflow_tools
 from .admission import DelegatedSubmission, owned_conversation
 from .coordination import Claim, authorized, collect_result, delegate_node
+from .delivery import usable
 from .dispatch import Dispatch
-from .operations import unconfirmed_tasks
+from .interactions import ApprovalDecision
+from .mcp_grants import connections
+from .operations import identity, require_mcp_access, unconfirmed_tasks
 from .pauses import Action, pause
 from .tool_errors import PlatformToolError
 from .workflow_catalog import Node, Release
 from .workflow_dependencies import resolve
-from .workflow_graph import ARITHMETIC, COMPARISONS, PLACEHOLDER, GraphNode
+from .workflow_graph import (
+    ARITHMETIC,
+    COMPARISONS,
+    PLACEHOLDER,
+    GraphNode,
+    extractable_fields,
+)
 
 STOCK_SCHEMA = {
     "type": "object",
@@ -87,10 +99,19 @@ def _check_size(values: dict):
         raise PlatformToolError("LIMIT", "节点数据过长，请减少输入或输出。")
 
 
+def _extract(node: GraphNode, source: str):
+    field = extractable_fields(source).get(node.content)
+    if field and field[0] == node.result_kind:
+        return field[1]
+    raise PlatformToolError("JSON_FIELD", "JSON 无效、字段缺失或与指定类型不符。")
+
+
 def compute(node: GraphNode, params: dict) -> dict:
     match node.operation:
         case "input":
             return params
+        case "extract":
+            return {"result": _extract(node, params["source"])}
         case "pack":
             cups, capacity = params["cups"], params["capacity"]
             if cups <= 0 or capacity <= 0:
@@ -141,9 +162,12 @@ def compute(node: GraphNode, params: dict) -> dict:
                 "available_boxes",
             } <= params.keys():
                 if any(
-                    type(params[k]) is not int for k in ("available_boxes", "boxes")
+                    type(params[k]) is not int or params[k] < 0
+                    for k in ("available_boxes", "boxes")
                 ):
-                    raise PlatformToolError("TYPE", "所需箱数和可用箱数必须为整数。")
+                    raise PlatformToolError(
+                        "TYPE", "所需箱数和可用箱数必须为非负整数。"
+                    )
                 return {
                     **params,
                     "sufficient": params["available_boxes"] >= params["boxes"],
@@ -251,10 +275,106 @@ async def receive(session, service, task, node, step):
     raise PlatformToolError("INCOMPLETE", "未取得完整且符合要求的交付。")
 
 
-async def advance(session: AsyncSession, service: Dispatch, token: Claim) -> str | None:
+@dataclass(frozen=True)
+class ToolRequest:
+    node_id: str
+    pause_id: str | None = None
+
+
+@dataclass(frozen=True)
+class ToolResult:
+    node_id: str
+    output: str | None = None
+    action: Action | None = None
+    error: str | None = None
+
+
+async def invoke_tool(service, token: Claim, request: ToolRequest) -> ToolResult:
+    """Runs outside the DAG transaction. Replay uses the same operation ID."""
+    from .remote_tools import RemoteCall, execute_mcp
+
+    node_id = request.node_id
+    call_id = f"mcp/{node_id}"
+    async with service.db.sessions.begin() as session:
+        task = await authorized(session, token)
+        release = Release.model_validate(task.inputs.execution_spec["workflow"])
+        assert release.graph
+        tool = release.graph.get(node_id).tool
+        step = (task.workflow_steps or {})[node_id]
+        if not tool or step["status"] != "waiting":
+            raise ValueError("Unexpected tool call")
+        params = step["inputs"]
+        key = identity("workflow", task.id, task.workflow_version_id, node_id)
+        live = await connections(session, task, lock=True)
+        spec = next(
+            (
+                spec
+                for conn in live.values()
+                if conn.server.name == tool.connection
+                for spec in (conn.server.last_probe or {}).get("tools", [])
+                if spec["remote"] == tool.name
+                and workflow_tools.choice(conn.server, spec) == tool
+            ),
+            None,
+        )
+    if not spec:
+        return ToolResult(node_id, error="工作流的 MCP 授权或工具定义已失效。")
+    if not Draft202012Validator(spec["schema"]).is_valid(params):
+        return ToolResult(node_id, error="参数不符合 MCP 工具要求，未执行。")
+    try:
+        result = await execute_mcp(
+            RemoteCall(service, token, call_id, request.pause_id), spec, params, key
+        )
+    except ApprovalRequired as exc:
+        if not exc.metadata or "proposal" not in exc.metadata:
+            return ToolResult(node_id, error="无法核对本次审批，未执行。")
+        return ToolResult(
+            node_id, action=Action(call_id, "approval", exc.metadata["proposal"])
+        )
+    except CallDeferred:
+        return ToolResult(
+            node_id,
+            action=Action(
+                call_id, "review", {"operation_id": key, "tool": spec["name"]}
+            ),
+        )
+    except PlatformToolError as exc:
+        return ToolResult(node_id, error=exc.public_message)
+    if not usable(result):
+        return ToolResult(
+            node_id, error="没有可交付的完整回执，请核实原操作，勿重复执行。"
+        )
+    value = (
+        result
+        if isinstance(result, str)
+        else json.dumps(result, ensure_ascii=False, allow_nan=False, sort_keys=True)
+    )
+    if len(value) > 16000:
+        return ToolResult(
+            node_id, error="工具已返回，但结果超过节点上限，请核实原操作，勿重复执行。"
+        )
+    return ToolResult(node_id, output=value)
+
+
+async def advance(
+    session: AsyncSession,
+    service: Dispatch,
+    token: Claim,
+    *,
+    answers: dict | None = None,
+    completed: ToolResult | None = None,
+) -> str | ToolRequest | None:
     """Re-read child outcomes after a durable wake. No model turn or polling loop."""
     conv = await owned_conversation(session, token.owner, token.conversation_id)
     task = await authorized(session, token)
+    if completed and completed.action:
+        return await pause(
+            session,
+            token,
+            [completed.action],
+            approval_timeout=service.settings.approval_timeout,
+        )
+    await require_mcp_access(session, task)
     spec = task.inputs.execution_spec
     release = Release.model_validate(spec["workflow"])
     if (
@@ -267,6 +387,7 @@ async def advance(session: AsyncSession, service: Dispatch, token: Claim) -> str
     ).model_dump()
     steps = deepcopy(task.workflow_steps or {})
     waiting = []
+    next_tool: ToolRequest | None = None
     for position, node in enumerate(ordered(release)):
         step = steps.setdefault(
             node.id,
@@ -289,7 +410,8 @@ async def advance(session: AsyncSession, service: Dispatch, token: Claim) -> str
         if node.when and values[node.when[0]]["partial"] != node.when[1]:
             step["status"] = "skipped"
             continue
-        step.setdefault("started_at", now_utc().isoformat())
+        if node.operation != "mcp":
+            step.setdefault("started_at", now_utc().isoformat())
         try:
             if node.binding:
                 grant = spec["workflow_grants"][node.id]
@@ -309,9 +431,9 @@ async def advance(session: AsyncSession, service: Dispatch, token: Claim) -> str
             if node.when:
                 sources.add(node.when[0])
             if any(steps[k].get("private_to_caller") for k in sources & values.keys()):
-                if node.binding:
+                if node.binding or node.operation == "mcp":
                     raise PlatformToolError(
-                        "PRIVATE", "上游包含私有答复，不能转交其他助手。"
+                        "PRIVATE", "上游包含私有答复，不能转交其他助手或工具。"
                     )
                 step["private_to_caller"] = True
             params = (
@@ -319,9 +441,32 @@ async def advance(session: AsyncSession, service: Dispatch, token: Claim) -> str
                 if release.scope == "only" or node.operation == "input"
                 else _parameters(config, values)
             )
+            if config.constants:
+                params = {**params, **config.constants}
             _check_size(params)
             step["inputs"] = params
-            if not node.binding:
+            if node.operation == "mcp":
+                if completed and completed.node_id == node.id:
+                    if completed.error or completed.output is None:
+                        raise PlatformToolError(
+                            "MCP_RESULT", completed.error or "未收到工具结果。"
+                        )
+                    output = {"result": completed.output}
+                else:
+                    decision = (answers or {}).get("mcp/" + node.id)
+                    pid = None
+                    if isinstance(decision, ApprovalDecision):
+                        if not decision.approved:
+                            raise PlatformToolError(
+                                "DENIED", "审批被拒绝或已过期，未执行。"
+                            )
+                        pid = decision.pause_id
+                    # A parallel agent may unlock another tool during approval.
+                    # Finish the outstanding call before starting any new one.
+                    if step["status"] == "waiting" or next_tool is None:
+                        next_tool = ToolRequest(node.id, pid)
+                    continue
+            elif not node.binding:
                 output = compute(config, params)
             elif "task_id" not in step:
                 step["task_id"] = await delegate_node(
@@ -359,8 +504,14 @@ async def advance(session: AsyncSession, service: Dispatch, token: Claim) -> str
             return await lifecycle.finish(
                 session, service, token, "failed", {"error": message}
             )
+    if next_tool:
+        active = steps[next_tool.node_id]
+        active.setdefault("started_at", now_utc().isoformat())
+        active["status"] = "waiting"
     task.workflow_steps = steps
     await session.flush()
+    if next_tool:
+        return next_tool
     if waiting:
         return await pause(
             session,

@@ -23,6 +23,8 @@ import { NativeSelect } from "@/components/ui/native-select";
 import type { components } from "@/lib/api-schema";
 import type { PublishedAgent } from "../catalog";
 import { ComponentIcon } from "./CanvasLibrary";
+import { AgentCapabilities } from "./AgentCapabilities";
+import { ToolFields } from "./ToolAccess";
 import { AgentVersionSelect, stepStates } from "./Inspector";
 import {
   descriptions,
@@ -59,6 +61,12 @@ function CommonInputs({ node, agents, locked, update }: CardData) {
   const hasAgent = ["stock", "packaging", "agent"].includes(op);
   const body = ["agent", "text", "full", "note"].includes(op);
   const math = op === "math" || op === "condition";
+  if (op === "mcp" || op === "extract")
+    return (
+      <div className="omf-params nodrag nopan">
+        <ToolFields node={node} edit={update} disabled={locked} compact />
+      </div>
+    );
   if (!body && !math && !hasAgent) return null;
   return (
     <div className="omf-params nodrag nopan">
@@ -73,6 +81,9 @@ function CommonInputs({ node, agents, locked, update }: CardData) {
             disabled={locked}
           />
         </label>
+      )}
+      {hasAgent && node.binding && (
+        <AgentCapabilities binding={node.binding} compact />
       )}
       {body && (
         <textarea
@@ -210,7 +221,9 @@ export function ComponentCard({ data, selected }: NodeProps<CardNode>) {
               ? node.when
               : key === "needs"
                 ? node.needs?.join("、")
-                : node.fields[key];
+                : node.constants && Object.hasOwn(node.constants, key)
+                  ? "固定 · " + String(node.constants[key])
+                  : node.fields[key];
           const val = step?.output?.[key];
           const info =
             (input ? source : val != null ? display(val) : null) ?? "";

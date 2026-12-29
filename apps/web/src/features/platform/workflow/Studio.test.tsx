@@ -10,6 +10,8 @@ import {
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { platformRequest } from "@/lib/platform";
+import Studio from "./Studio";
+import { createNode } from "./nodes";
 import { Drafts } from "./Drafts";
 import { template } from "./templates";
 vi.mock("@/lib/platform", () => ({ platformRequest: vi.fn() }));
@@ -99,4 +101,117 @@ test("restoring the last archived draft returns to the editable list", async () 
   fireEvent.click(await screen.findByRole("button", { name: "已归档" }));
   fireEvent.click(screen.getByRole("button", { name: "恢复复核工作流" }));
   expect(await screen.findByRole("button", { name: "编辑" })).toBeVisible();
+});
+
+test("selecting a receipt field drafts one step and tests it without invoking the upstream MCP", async () => {
+  const graph = template("empty");
+  const node = createNode("mcp", 0, 0, []);
+  node.tool = {
+    key: "b".repeat(64),
+    name: "receipt",
+    connection: "east",
+    parameters: {},
+    required: [],
+  };
+  graph.nodes.push(node);
+  const draft = {
+    id: "flow",
+    candidate_id: "first",
+    graph,
+    revision: 1,
+    name: graph.name,
+    description: "",
+    updated_at: "",
+    archived: false,
+    current_version: null,
+  };
+  const raw = '{"available_boxes":6,"private":"order-1024"}';
+  const trial = {
+    id: "abc",
+    conversation_id: "conv",
+    candidate_id: "first",
+    scope: "only",
+    target: "mcp",
+    inputs: {},
+    created_at: "2026-12-29",
+    status: "succeeded",
+  };
+  const mock = vi
+    .mocked(platformRequest)
+    .mockImplementation(async (path, method, body) => {
+      if (path === "/tasks/abc")
+        return {
+          status: "succeeded",
+          workflow_steps: [
+            {
+              name: "查库存",
+              status: "succeeded",
+              id: "mcp",
+              output: { result: raw },
+              json_fields: { available_boxes: "integer" },
+            },
+          ],
+        };
+      if (method === "PUT")
+        return {
+          ...draft,
+          ...(body as object),
+          candidate_id: "second",
+          revision: 2,
+        };
+      if (method === "POST")
+        return {
+          ...trial,
+          id: "next",
+          candidate_id: "second",
+          target: "extract",
+        };
+      if (path.endsWith("/trials")) return [trial];
+      if (path.endsWith("/tools")) return [node.tool];
+      if (path.endsWith("/resources"))
+        return { agents: [], skills: [], tools: {} };
+      return [];
+    });
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <Studio initial={draft} agents={[]} onExit={vi.fn()} />
+    </QueryClientProvider>,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "运行日志" }));
+  fireEvent.click(
+    await screen.findByRole("button", { name: /使用字段 available_boxes/ }),
+  );
+  fireEvent.click(screen.getByRole("button", { name: "仅测本节点" }));
+  expect(screen.queryByText("核对 MCP 工具授权")).toBeNull();
+  expect(screen.queryByText(/外部操作/)).toBeNull();
+  expect(screen.getByDisplayValue(raw)).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "开始试跑" }));
+  await waitFor(() =>
+    expect(mock).toHaveBeenCalledWith(
+      "/workflows/drafts/flow/trials",
+      "POST",
+      expect.objectContaining({
+        scope: "only",
+        target: "extract",
+        inputs: { source: raw },
+      }),
+    ),
+  );
+  const save = mock.mock.calls.find(([, method]) => method === "PUT");
+  expect(JSON.stringify(save)).not.toContain("order-1024");
+  expect(save?.[2]).toMatchObject({
+    graph: {
+      nodes: [
+        { id: "mcp" },
+        {
+          fields: { source: "mcp.result" },
+          content: "available_boxes",
+          result_kind: "integer",
+        },
+      ],
+    },
+  });
+  expect(
+    mock.mock.calls.filter(([, method]) => method === "POST"),
+  ).toHaveLength(1);
 });

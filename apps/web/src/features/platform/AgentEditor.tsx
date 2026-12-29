@@ -33,6 +33,8 @@ export function AgentEditor({
   agent,
   onClose,
   onSaved,
+  initialTab = "basic",
+  skillUsage,
   backLabel = "返回智能体库",
   presentation = "page",
   onBusyChange,
@@ -40,6 +42,8 @@ export function AgentEditor({
   agent: Agent;
   onClose: () => void;
   onSaved?: () => void;
+  initialTab?: "basic" | "skills" | "mcp";
+  skillUsage?: (revision: string) => string;
   backLabel?: string;
   presentation?: "page" | "sheet";
   onBusyChange?: (busy: boolean) => void;
@@ -48,7 +52,7 @@ export function AgentEditor({
   const [baseline, setBaseline] = useState(agent);
   const savedDraft = baseline.draft;
   const [draft, setDraft] = useState(agent.draft);
-  const [tab, setTab] = useState("basic");
+  const [tab, setTab] = useState<string>(initialTab);
   const [preview, setPreview] = useState<{
     id: string;
     revision: string;
@@ -429,7 +433,7 @@ export function AgentEditor({
             <div hidden={tab !== "skills"}>
               <FieldGroup>
                 <p className="text-sm text-muted-foreground">
-                  技能（Skills）是可复用的任务操作说明，可包含脚本和参考文件。选择后，智能体就能按这些说明完成任务。
+                  技能（Skills）是可复用的任务操作说明，可包含脚本和参考文件。仅限手动触发的技能无法在工作流委派中使用。
                 </p>
                 {skills.error && (
                   <p role="alert">
@@ -444,6 +448,9 @@ export function AgentEditor({
                   pending={skills.isPending}
                   items={(skills.data ?? []).map((s) => ({
                     ...s,
+                    description: skillUsage
+                      ? skillUsage(s.revision) + " · " + s.description
+                      : s.description,
                     disabled: !s.enabled,
                   }))}
                   selected={bindings.map((b) => b.id)}
@@ -471,6 +478,11 @@ export function AgentEditor({
                         >
                           查看内容 · {bound?.revision.slice(0, 8)}
                         </Button>
+                        {skillUsage && bound && (
+                          <p className="text-xs text-muted-foreground">
+                            {skillUsage(bound.revision)}
+                          </p>
+                        )}
                         {skill?.enabled &&
                         bound?.revision !== skill.revision ? (
                           <Button

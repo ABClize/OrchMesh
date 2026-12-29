@@ -21,14 +21,21 @@ class Tasks(Dispatch):
         self.live: dict[str, list[dict]] = {}
         self._runs: dict[str, asyncio.Event] = {}
         self.model_slots = asyncio.Semaphore(settings.max_active_runs)
+        self.tool_slots = asyncio.Semaphore(settings.max_active_runs)
 
     @property
     def active_runs(self) -> KeysView[str]:
         return self._runs.keys()
 
+    def model_run(self, tid: str):
+        return self._worker(tid, self.model_slots)
+
+    def tool_run(self, tid: str):
+        return self._worker(tid, self.tool_slots)
+
     @asynccontextmanager
-    async def model_run(self, tid: str) -> AsyncIterator[None]:
-        async with self.model_slots:
+    async def _worker(self, tid: str, slots: asyncio.Semaphore) -> AsyncIterator[None]:
+        async with slots:
             if tid in self._runs:
                 raise RuntimeError("Task already running")
             self._runs[tid] = asyncio.Event()

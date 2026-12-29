@@ -10,7 +10,13 @@ from fastapi import HTTPException
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..storage import AgentDefinition, AgentMcpAccess, McpServer, Task
+from ..storage import (
+    AgentDefinition,
+    AgentMcpAccess,
+    McpServer,
+    Task,
+    WorkflowMcpAccess,
+)
 
 
 def public_name(server, name):
@@ -102,7 +108,21 @@ async def connections(
     if not grants or len(grants) != len(bindings):
         return {}
     owner = task.owner_id
-    if task.agent_id:
+    if task.workflow_version_id:
+        access = await session.get(
+            WorkflowMcpAccess,
+            (owner, task.workflow_id, task.workflow_version_id),
+            with_for_update={"read": True} if lock else None,
+            populate_existing=True,
+        )
+        if (
+            not access
+            or access.grant_id != task.inputs.execution_spec.get("workflow_mcp_id")
+            or any(g not in access.bindings for g in bindings)
+        ):
+            return {}
+        servers = await owned_servers(session, owner, grants.keys(), lock=lock)
+    elif task.agent_id:
         version = task.version
         if not version or version.disabled or version.agent_id != task.agent_id:
             return {}
@@ -137,7 +157,7 @@ async def connections(
         servers = await owned_servers(session, owner, grants.keys(), lock=lock)
     result = {}
     for server in servers.values():
-        if not task.agent_id and not server.enabled:
+        if not task.agent_id and not task.workflow_version_id and not server.enabled:
             continue
         grant = grants[server.id]
         mode = grant.get("tool_loading")
@@ -151,7 +171,7 @@ async def connections(
             catalog = {
                 spec["name"] for spec in (server.last_probe or {}).get("tools", [])
             }
-        elif task.agent_id or mode != "eager":
+        elif task.agent_id or task.workflow_version_id or mode != "eager":
             continue
         result[server.id] = Connection(grant, server, catalog)
     return result

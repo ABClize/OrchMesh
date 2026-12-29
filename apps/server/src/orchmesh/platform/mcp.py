@@ -12,7 +12,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..config import Settings
-from ..storage import AgentMcpAccess, McpServer, User
+from ..storage import AgentMcpAccess, McpServer, User, WorkflowMcpAccess
 from .mcp_config import cipher, decrypt, encrypt
 from .mcp_grants import connection_grant, owned_servers, reviewed_servers
 
@@ -74,6 +74,8 @@ async def reset_restored_connections(session: AsyncSession, settings: Settings) 
     """Only for a drained offline restore. Keep secrets, renew every revision."""
     for grant in await session.scalars(select(AgentMcpAccess).with_for_update()):
         revoke_personal_access(grant)
+    for access in await session.scalars(select(WorkflowMcpAccess).with_for_update()):
+        await session.delete(access)
     # Revision is the digest of the ciphertext. Fresh Fernet encryption also
     # invalidates previews with no grant row and previously tested author bindings.
     codec = cipher(settings)

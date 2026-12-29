@@ -86,6 +86,7 @@ async def runtime_page(
                 load_only(
                     Task.id,
                     Task.root_id,
+                    Task.workflow_version_id,
                     Task.owner_id,
                     Task.conversation_id,
                     Task.created_at,
@@ -309,7 +310,7 @@ async def _compare(
                 pending=actions,
                 operation=operation,
                 sandbox=sandbox,
-                model_active=t.id in manager.active_runs,
+                model_active=not t.workflow_version_id and t.id in manager.active_runs,
                 severity=severity,
                 summary=summary,
             )

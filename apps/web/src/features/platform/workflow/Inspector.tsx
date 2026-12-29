@@ -10,10 +10,12 @@ import {
   Play,
   X,
 } from "lucide-react";
+import { AgentCapabilities } from "./AgentCapabilities";
 import { McpAccess } from "../McpAccess";
 import { Textarea } from "@/components/ui/textarea";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { ToolFields, McpParameter } from "./ToolAccess";
 import { NativeSelect } from "@/components/ui/native-select";
 import type { components } from "@/lib/api-schema";
 import type { PublishedAgent } from "../catalog";
@@ -50,6 +52,7 @@ type Props = Editor & {
   onClose: () => void;
   agents: PublishedAgent[];
   step?: components["schemas"]["WorkflowStep"];
+  sampleFrom?: string;
   locked: boolean;
 };
 
@@ -158,6 +161,17 @@ export function Inspector(props: Props) {
           {["agent", "stock", "packaging"].includes(op) && (
             <Binding node={node} agents={props.agents} edit={edit} />
           )}
+          {(op === "mcp" || op === "extract") && (
+            <section>
+              <ToolFields node={node} edit={edit} disabled={locked} />
+              {props.sampleFrom && (
+                <p>
+                  样例来自 {props.sampleFrom}
+                  。点「仅测本节点」可复用回执，整图运行会重新查询。
+                </p>
+              )}
+            </section>
+          )}
           <Settings editor={props} edit={edit} />
           <Ports editor={props} edit={edit} />
           {op !== "input" && op !== "note" && <Scheduling editor={props} />}
@@ -261,6 +275,9 @@ function Binding({ node, agents, edit }: AgentProps) {
         </p>
       ) : (
         current && <p>{current.description}</p>
+      )}
+      {node.binding && (
+        <AgentCapabilities key={version} binding={node.binding} />
       )}
       {current?.requires_mcp && version && (
         <McpAccess agent={{ ...current, published_version: version }} pinned />
@@ -458,7 +475,9 @@ function Ports({ editor, edit }: { editor: Editor; edit: Edit }) {
                   <option value="integer">整数 · −10 亿至 10 亿</option>
                 </NativeSelect>
               ) : (
-                <Source editor={editor} p={p} optionsFor={options} />
+                <McpParameter node={node} edit={edit} port={p}>
+                  <Source editor={editor} p={p} optionsFor={options} />
+                </McpParameter>
               )}
             </div>
           ))}

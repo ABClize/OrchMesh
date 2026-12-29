@@ -6,7 +6,16 @@ import re
 from graphlib import CycleError, TopologicalSorter
 from typing import TYPE_CHECKING, Annotated, Literal
 
-from pydantic import BaseModel, Field, create_model, model_validator
+from pydantic import (
+    BaseModel,
+    Field,
+    StrictBool,
+    StrictStr,
+    create_model,
+    model_validator,
+)
+
+from .result_pages import structured_document
 
 if TYPE_CHECKING:
     from .workflow_catalog import Release
@@ -22,6 +31,7 @@ _RESERVED = {
     "isPrototypeOf",
     "propertyIsEnumerable",
 }
+RESERVED_FIELDS = _RESERVED | {"when", "needs", "done", "add"}
 Operation = Literal[
     "input",
     "pack",
@@ -32,6 +42,8 @@ Operation = Literal[
     "merge",
     "output",
     "agent",
+    "mcp",
+    "extract",
     "text",
     "math",
     "note",
@@ -51,6 +63,38 @@ class Binding(BaseModel, extra="forbid", frozen=True):
     version_id: str = Field(min_length=1, max_length=64)
 
 
+ToolKind = Literal["integer", "text", "boolean"]
+
+
+def extractable_fields(source: str) -> dict[str, tuple[ToolKind, str | int | bool]]:
+    """Offer exactly the scalar keys the extraction step could read."""
+    try:
+        data = structured_document(source)
+    except ValueError:
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    fields: dict[str, tuple[ToolKind, str | int | bool]] = {}
+    for key, value in data.items():
+        if not key.strip() or len(key) > 128 or "\x00" in key:
+            continue
+        if type(value) is bool:
+            fields[key] = ("boolean", value)
+        elif type(value) is int and abs(value) <= _LIMIT:
+            fields[key] = ("integer", value)
+        elif isinstance(value, str) and "\x00" not in value:
+            fields[key] = ("text", value)
+    return fields
+
+
+class WorkflowTool(BaseModel, extra="forbid", frozen=True):
+    key: str = Field(pattern=r"^[a-f0-9]{64}$")
+    connection: str = Field(min_length=1, max_length=32)
+    name: str = Field(min_length=1, max_length=256)
+    parameters: dict[FieldName, ToolKind] = Field(max_length=32)
+    required: list[FieldName] = Field(max_length=32)
+
+
 class GraphNode(BaseModel, extra="forbid", frozen=True):
     id: str = Field(pattern=r"^[a-z][a-z0-9_]{0,39}$")
     name: str = Field(max_length=100)
@@ -59,6 +103,11 @@ class GraphNode(BaseModel, extra="forbid", frozen=True):
     y: Coordinate = 0
     fields: dict[FieldName, Reference] = Field(default_factory=dict, max_length=32)
     binding: Binding | None = None
+    tool: WorkflowTool | None = None
+    constants: dict[FieldName, StrictStr | Integer | StrictBool] = Field(
+        default_factory=dict, max_length=32
+    )
+    result_kind: ToolKind = "text"
     content: str = Field(default="", max_length=4000)
     threshold: Integer = 0
     operator: str = Field(default=">", max_length=2)
@@ -69,12 +118,9 @@ class GraphNode(BaseModel, extra="forbid", frozen=True):
 
     @model_validator(mode="after")
     def safe_keys(self):
-        if _RESERVED.intersection((self.id, *self.fields, *self.inputs)) or {
-            "when",
-            "needs",
-            "done",
-            "add",
-        }.intersection((*self.fields, *self.inputs)):
+        if self.id in _RESERVED or RESERVED_FIELDS.intersection(
+            (*self.fields, *self.inputs, *self.constants)
+        ):
             raise ValueError("节点或字段名与系统保留字冲突")
         return self
 
@@ -216,6 +262,15 @@ _PACK_KEYS = ("boxes", "last_box_cups", "empty_slots")
 def _required(node: GraphNode) -> dict[str, str] | None:
     order = {"cups": "quantity", "capacity": "quantity"}
     match node.operation:
+        case "extract":
+            return {"source": "text"}
+        case "mcp" if node.tool:
+            return {
+                k: v
+                for k, v in node.tool.parameters.items()
+                if k not in node.constants
+                and (k in node.tool.required or k in node.fields)
+            }
         case "input" | "full":
             return {}
         case "pack":
@@ -247,8 +302,10 @@ def _source(graph: WorkflowGraph, ref: str) -> tuple[GraphNode, str, str]:
             ports = {"available_boxes": "integer"}
         case "condition":
             ports = {"partial": "boolean"}
-        case "math":
-            ports = {"result": "integer"}
+        case "extract":
+            ports = {"result": sender.result_kind}
+        case "math" | "mcp":
+            ports = {"result": "text" if sender.operation == "mcp" else "integer"}
         case "output" | "note":
             ports = {}
         case _:
@@ -290,6 +347,23 @@ def _validate_config(node: GraphNode, only: bool):
     op = node.operation
     if not node.name.strip():
         raise ValueError(f"请填写节点 {node.id} 的名称")
+    if op == "extract" and (not node.content.strip() or len(node.content) > 128):
+        raise ValueError("请填写 JSON 字段名，最多 128 字")
+    if op == "mcp" and not node.tool:
+        raise ValueError("请选择已检测的 MCP 工具")
+    if node.constants:
+        if op != "mcp" or not node.tool:
+            raise ValueError("只有 MCP 工具可设置固定值")
+        for field, value in node.constants.items():
+            kind = node.tool.parameters.get(field)
+            if field in node.fields or not kind:
+                raise ValueError(f"固定值 {field} 与工具或连线冲突")
+            if type(value) is not {"integer": int, "text": str, "boolean": bool}[kind]:
+                raise ValueError(f"固定值 {field} 类型不符合工具要求")
+            if isinstance(value, str) and (not value.strip() or len(value) > 4000):
+                raise ValueError(f"固定值 {field} 需填写 1 到 4000 个字符")
+    if op != "mcp" and node.tool:
+        raise ValueError("此节点不接受工具绑定")
     if op in ("stock", "packaging", "agent"):
         if not node.binding:
             raise ValueError("请选择已发布的智能体版本")
@@ -335,8 +409,18 @@ def _pack_sources(graph: WorkflowGraph, node: GraphNode):
             raise ValueError("杯数和容量须与装箱计算的来源相同")
     elif "available_boxes" in node.fields:
         source, port, _ = _source(graph, node.fields["available_boxes"])
-        if source.operation != "stock" or port != "available_boxes":
-            raise ValueError("可用箱数必须取自核对库存节点")
+        direct = (
+            source.operation == "extract"
+            and port == "result"
+            and source.result_kind == "integer"
+            and source.content == "available_boxes"
+            and graph.get(source.fields.get("source", "").partition(".")[0]).operation
+            == "mcp"
+        )
+        if not direct and (source.operation != "stock" or port != "available_boxes"):
+            raise ValueError(
+                "可用箱数必须取自核对库存节点或 MCP 回执的 available_boxes 整数字段"
+            )
         if "sufficient" in node.fields:
             raise ValueError("库存是否充足由系统比较，不能另行指定")
 
@@ -357,7 +441,7 @@ def _dependencies(
         gate, _, side = node.when.partition(".")
         condition = graph.get(gate)
         if (
-            node.operation not in ("full", "packaging", "text", "agent")
+            node.operation not in ("full", "packaging", "text", "agent", "mcp")
             or side not in ("yes", "no")
             or condition.operation != "condition"
         ):

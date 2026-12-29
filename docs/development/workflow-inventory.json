@@ -1,0 +1,40 @@
+{
+  "name": "东仓库存复核",
+  "description": "根据仓库名查询可用箱数。请先选择本人的库存查询工具并连接仓库参数。",
+  "nodes": [
+    {
+      "id": "input",
+      "name": "仓库输入",
+      "operation": "input",
+      "inputs": {
+        "warehouse": "text"
+      }
+    },
+    {
+      "id": "lookup",
+      "name": "查询库存",
+      "operation": "mcp",
+      "x": 366
+    },
+    {
+      "id": "extract",
+      "name": "提取可用箱数",
+      "operation": "extract",
+      "x": 732,
+      "fields": {
+        "source": "lookup.result"
+      },
+      "result_kind": "integer",
+      "content": "available_boxes"
+    },
+    {
+      "id": "output",
+      "name": "交付结果",
+      "operation": "output",
+      "x": 1098,
+      "fields": {
+        "available_boxes": "extract.result"
+      }
+    }
+  ]
+}

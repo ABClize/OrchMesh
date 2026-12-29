@@ -17,6 +17,7 @@ from ..storage import (
     User,
     WorkflowVersion,
 )
+from . import workflow_tools
 from .admission import ExecutionSpec
 from .delivery import available_deliveries
 from .publication import active_agent, live_version
@@ -287,6 +288,7 @@ async def enqueue_workflow(
 ) -> Task:
     tid = str(uuid.uuid4())
     settings = service.settings
+    direct = await workflow_tools.snapshot(session, owner, release)
     spec = ExecutionSpec(
         trial=background_for is None,
         agent_id=None,
@@ -321,6 +323,7 @@ async def enqueue_workflow(
                 **spec.model_dump(),
                 "workflow": release.model_dump(mode="json"),
                 "workflow_grants": grants,
+                **direct,
             },
         ),
     )
@@ -348,6 +351,7 @@ class WorkflowInfo(BaseModel):
     description: str
     bindings: list[WorkflowBinding]
     available: bool
+    tool_error: str | None = None
     previous_access: list[PreviousAccess] = Field(default_factory=list)
 
 
@@ -388,10 +392,16 @@ async def workflow_info(session, owner, release: Release) -> WorkflowInfo:
                 ),
             )
         )
+    try:
+        await workflow_tools.snapshot(session, owner, release)
+        tool_error = None
+    except HTTPException as exc:
+        tool_error = exc.detail
     return WorkflowInfo(
         **release.catalog_entry(),
         bindings=bindings,
-        available=all(b.available for b in bindings),
+        available=not tool_error and all(b.available for b in bindings),
+        tool_error=tool_error,
     )
 
 

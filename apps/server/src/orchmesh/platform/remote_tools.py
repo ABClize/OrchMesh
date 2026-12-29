@@ -6,6 +6,8 @@ import json
 import re
 from collections.abc import Sequence
 from contextlib import AsyncExitStack, asynccontextmanager
+from dataclasses import dataclass
+from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
 import httpx2
@@ -25,7 +27,7 @@ from ..storage import (
     PendingAction,
     utc,
 )
-from .coordination import authorized
+from .coordination import Claim, authorized
 from .delivery import mcp_response
 from .dependencies import RunDeps, operation_key
 from .mcp_config import decrypt
@@ -41,6 +43,20 @@ from .operations import (
 from .outbound import Destination
 from .pauses import clock
 from .tool_errors import PlatformToolError
+
+if TYPE_CHECKING:
+    from .tasks import Tasks
+
+
+@dataclass(frozen=True)
+class RemoteCall:
+    """Process-local context. Both callers use the same reservation and receipt."""
+
+    service: "Tasks"
+    token: Claim
+    call_id: str
+    pause_id: str | None = None
+
 
 MAX_CATALOG_TOOLS = 256
 MAX_CATALOG_BYTES = 1024 * 1024
@@ -180,7 +196,7 @@ async def profiles(session, settings, task, name=None, *, spec=None):
             continue
         connection = live.get(grant["id"])
         if not connection:
-            if name is None and not task.agent_id:
+            if name is None and not task.agent_id and not task.workflow_version_id:
                 # An optional personal connection can be unavailable.
                 result.append({"serverName": grant["name"], "snapshot": None})
                 continue
@@ -261,7 +277,17 @@ def tool(spec: dict) -> Tool[RunDeps]:
             key = (ctx.tool_call_metadata or {}).get("operation_id")
             if not key:
                 raise PlatformToolError("APPROVAL_INVALID", "找不到原始审批。")
-        result = await _execute(ctx, spec, args, key)
+        pid = (
+            (ctx.tool_call_metadata or {}).get("pause_id")
+            if ctx.tool_call_approved
+            else None
+        )
+        if ctx.tool_call_approved and not pid:
+            raise PlatformToolError("APPROVAL_INVALID", "找不到原始审批。")
+        request = RemoteCall(
+            ctx.deps.app, ctx.deps.turn.token, ctx.tool_call_id or "", pid
+        )
+        result = await execute_mcp(request, spec, args, key)
         return mcp_response(ctx.deps.turn.delivery, key, result)
 
     registered = Tool[RunDeps].from_schema(
@@ -307,15 +333,24 @@ async def _verified(config, settings, spec):
         yield server
 
 
-async def _approval(session, ctx, task, config, spec, args, key):
+async def _approval(session, ctx: RemoteCall, task, config, spec, args, key):
     """Validate the same frozen proposal before and after a remote catalog lookup."""
     grant = next(
         g for g in task.inputs.execution_spec["mcps"] if g["name"] == spec["connection"]
     )
     fingerprint = identity(task.version_id, grant, spec, args)
-    if ctx.tool_call_approved:
-        pid = (ctx.tool_call_metadata or {}).get("pause_id")
-        row = await session.get(PendingAction, (task.id, pid, ctx.tool_call_id))
+    if task.workflow_version_id:
+        fingerprint = identity(
+            str(task.owner_id),
+            task.workflow_id,
+            task.workflow_version_id,
+            task.inputs.execution_spec.get("workflow_mcp_id"),
+            ctx.call_id,
+            key,
+            fingerprint,
+        )
+    if ctx.pause_id:
+        row = await session.get(PendingAction, (task.id, ctx.pause_id, ctx.call_id))
         if (
             not row
             or row.kind != "approval"
@@ -364,7 +399,7 @@ async def _approval(session, ctx, task, config, spec, args, key):
             raise PlatformToolError(
                 "APPROVAL_DENIED", "同一操作已被拒绝或过期，请继续其他工作。"
             )
-    if spec["remote"] in ctx.deps.app.settings.mcp_trusted_tools.get(config["url"], []):
+    if spec["remote"] in ctx.service.settings.mcp_trusted_tools.get(config["url"], []):
         return
     if await remote_conflict(session, task, spec["remote"], spec["name"], args):
         raise PlatformToolError("UNCONFIRMED_OPERATION", "操作结果待核实，不能重发。")
@@ -411,8 +446,8 @@ def _receipt(value, key: str):
     return result, wrapped
 
 
-async def _dispatch(ctx: RunContext[RunDeps], spec: dict, args: dict, key: str):
-    service, token = ctx.deps.app, ctx.deps.turn.token
+async def _dispatch(ctx: RemoteCall, spec: dict, args: dict, key: str):
+    service, token = ctx.service, ctx.token
     name = spec["name"]
     async with service.db.sessions.begin() as session:
         task = await authorized(session, token)
@@ -466,11 +501,11 @@ async def _dispatch(ctx: RunContext[RunDeps], spec: dict, args: dict, key: str):
         )
 
 
-async def _execute(ctx: RunContext[RunDeps], spec: dict, args: dict, key: str):
+async def execute_mcp(ctx: RemoteCall, spec: dict, args: dict, key: str):
     try:
         return await _dispatch(ctx, spec, args, key)
     except CallDeferred:
-        service, token = ctx.deps.app, ctx.deps.turn.token
+        service, token = ctx.service, ctx.token
         if not service.settings.mcp_receipt_tools:
             raise
 

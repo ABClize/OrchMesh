@@ -140,11 +140,48 @@ def run():
             )
             conn.execute("DELETE FROM agent_mcp_access WHERE version_id='v4'")
             conn.execute(
-                """INSERT INTO workflow_version
-                (id,owner_id,workflow_id,definition,current,created_at)
-                VALUES ('w', %s, 'shipping', '{}', true, now())""",
+                """INSERT INTO workflow_mcp_access
+                (owner_id, workflow_id, version_id, grant_id, bindings, tools)
+                VALUES (%s, 'd', 'v1', 'g', '[]', '{}')""",
                 (owner,),
             )
+            migrate(
+                env,
+                "downgrade",
+                "ae20261229_studio",
+                expect="Cannot discard workflow tool grants",
+            )
+            conn.execute("DELETE FROM workflow_mcp_access WHERE grant_id='g'")
+            conn.execute(
+                """INSERT INTO workflow_draft
+                (id,owner_id,graph,revision,candidate_id,updated_at,archived)
+                VALUES ('d', %s, '{"nodes":[{"operation":"extract"}]}',
+                        1,'v1',now(),true)""",
+                (owner,),
+            )
+            migrate(
+                env,
+                "downgrade",
+                "ae20261229_studio",
+                expect="Cannot downgrade a workflow",
+            )
+            conn.execute("DELETE FROM workflow_draft WHERE id='d'")
+            conn.execute(
+                """INSERT INTO workflow_version
+                (id,owner_id,workflow_id,definition,current,created_at)
+                VALUES ('w', %s, 'shipping',
+                    '{"graph":{"nodes":[{"operation":"input","tool":null}]}}',
+                    true, now())""",
+                (owner,),
+            )
+            migrate(
+                env,
+                "downgrade",
+                "ae20261229_studio",
+                expect="Cannot downgrade a workflow",
+            )
+            print("PASS downgrade protects grants, archived drafts and version graphs")
+            conn.execute("UPDATE workflow_version SET definition='{}' WHERE id='w'")
             migrate(
                 env,
                 "downgrade",

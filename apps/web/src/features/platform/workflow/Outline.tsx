@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button";
 import { NativeSelect } from "@/components/ui/native-select";
 import type { Canvas } from "./Canvas";
 import { ComponentIcon } from "./CanvasLibrary";
+import { FixedValues } from "./ToolAccess";
 import { Source, stepStates } from "./Inspector";
 import {
   createNode,
@@ -63,6 +64,7 @@ function Mapping({
   const input = node.operation === "input";
   return (
     <div className="omfo-mapping">
+      <FixedValues node={node} />
       {inputs.map((p) => {
         const observed = input ? step?.output?.[p.key] : step?.inputs?.[p.key];
         return (
@@ -169,7 +171,9 @@ export function Outline(props: Props) {
         <p>
           {fields
             ? "选择来源，试运行后核对每个字段的实际值。"
-            : "相同序号可以并行。“是”和“否”只执行命中的分支。"}
+            : graph.nodes.some((n) => n.operation === "mcp")
+              ? "独立的智能体可以并行，MCP 工具逐个调用。条件分支只执行命中项。"
+              : "相同序号可以并行。“是”和“否”只执行命中的分支。"}
         </p>
         {!graph.nodes.length && (
           <div className="omfo-empty">

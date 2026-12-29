@@ -25,6 +25,12 @@ uv run --directory apps/server --locked python ../../scripts/acceptance/history_
 
 [工作流验收](workflows.py)默认使用脚本模型，覆盖编排单价复算、试跑 27、发布后主助手调用得到 88，以及双账号出货复核、改绑、停止、重启和回报。库存使用本地 MCP 夹具。
 
+[工作流工具验收](workflow_tools.py)启动临时 PostgreSQL、DBOS 和本地 MCP 接收端。拒绝、过期、撤权及紧急停止应为零派发。外部结果未知时禁止重复写入，确认已知风险也不能据此发布。另在接收端已登记后强停应用，重启后应按原操作号查证一次并回报一次。
+
+```sh
+uv run --directory apps/server --locked python ../../scripts/acceptance/workflow_tools.py
+```
+
 ## 真实模型
 
 要复验浏览器导出的图，可从「智能体库 → 工作流 → 从出货复核创建」直接导出 JSON。运行下列命令时将路径换成该文件的绝对路径，只使用未修改的测试模板。脚本将流程命名为“东仓装运核单”，绑定两个测试智能体，整图试跑 38 杯，再由主助手调用同一发布版本检查 36 杯。确认两个分支、每单一次本地库存查询和正式订单的一次原对话回报。
@@ -34,6 +40,7 @@ uv run --directory apps/server --locked python ../../scripts/acceptance/history_
 ```sh
 uv run --directory apps/server --locked python ../../scripts/acceptance/workflows.py --live --shipping-graph /absolute/path/to/shipping.json
 uv run --directory apps/server --locked python ../../scripts/acceptance/workflows.py --live
+uv run --directory apps/server --locked python ../../scripts/acceptance/workflow_tools.py --live
 uv run --directory apps/server --locked python ../../scripts/acceptance/live_access.py --live
 uv run --directory apps/server --locked python ../../scripts/acceptance/live_collaboration.py --live
 uv run --directory apps/server --locked python ../../scripts/acceptance/live_model.py --live
