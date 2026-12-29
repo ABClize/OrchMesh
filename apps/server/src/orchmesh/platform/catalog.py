@@ -356,7 +356,7 @@ def router(auth, manager):
                         or any(
                             b["agent_id"] == agent_id
                             and b.get("mcp_access_id") == grant_id
-                            for b in task.workflow_grants.values()
+                            for b in task.all_workflow_grants
                         )
                     ),
                     owner=user.id,
@@ -469,8 +469,7 @@ def router(auth, manager):
                     lambda task: (
                         task.agent_id == agent.id
                         or any(
-                            b["agent_id"] == agent.id
-                            for b in task.workflow_grants.values()
+                            b["agent_id"] == agent.id for b in task.all_workflow_grants
                         )
                     ),
                     owner=None,

@@ -17,7 +17,7 @@ from ..storage import (
     User,
     WorkflowVersion,
 )
-from . import workflow_tools
+from . import workflow_subflows, workflow_tools
 from .admission import ExecutionSpec
 from .delivery import available_deliveries
 from .publication import active_agent, live_version
@@ -258,6 +258,10 @@ async def admit(
                 "DEPENDENCY_UNAVAILABLE",
                 f"{node.name}所需的智能体、技能或个人 MCP 授权不可用，请核对原版本。",
             ) from None
+    try:
+        children = await workflow_subflows.snapshot(session, actor.owner_id, release)
+    except HTTPException as exc:
+        raise PlatformToolError("DEPENDENCY_UNAVAILABLE", exc.detail) from None
     return await enqueue_workflow(
         session,
         service,
@@ -265,7 +269,8 @@ async def admit(
         grants,
         owner=actor.owner_id,
         conversation_id=actor.conversation_id,
-        model=actor.model if grants else {},
+        model=actor.model if grants or workflow_subflows.needs_model(children) else {},
+        children=children,
         limit=actor.inputs.execution_spec["max_tasks_per_root"],
         background_for=actor.id,
         body={**request.model_dump(), "background_title": title or release.name},
@@ -285,12 +290,14 @@ async def enqueue_workflow(
     body,
     background_for=None,
     request_id=None,
+    children=None,
+    parent: Task | None = None,
 ) -> Task:
     tid = str(uuid.uuid4())
     settings = service.settings
     direct = await workflow_tools.snapshot(session, owner, release)
     spec = ExecutionSpec(
-        trial=background_for is None,
+        trial=background_for is None and parent is None,
         agent_id=None,
         agent_name=release.name,
         definition={"name": release.name, "tools": []},
@@ -309,7 +316,8 @@ async def enqueue_workflow(
         id=tid,
         owner_id=owner,
         conversation_id=conversation_id,
-        root_id=tid,
+        root_id=parent.root_id if parent else tid,
+        parent_id=parent.id if parent else None,
         request_key=request_id or tid,
         background_for=background_for,
         workflow_version_id=release.version_id,
@@ -323,6 +331,7 @@ async def enqueue_workflow(
                 **spec.model_dump(),
                 "workflow": release.model_dump(mode="json"),
                 "workflow_grants": grants,
+                "subflows": children or {},
                 **direct,
             },
         ),
@@ -355,7 +364,9 @@ class WorkflowInfo(BaseModel):
     previous_access: list[PreviousAccess] = Field(default_factory=list)
 
 
-async def workflow_info(session, owner, release: Release) -> WorkflowInfo:
+async def workflow_info(
+    session, owner, release: Release, *, exclude: str | None = None
+) -> WorkflowInfo:
     bindings = []
     for node in release.nodes:
         if not (binding := node.binding):
@@ -394,6 +405,7 @@ async def workflow_info(session, owner, release: Release) -> WorkflowInfo:
         )
     try:
         await workflow_tools.snapshot(session, owner, release)
+        await workflow_subflows.snapshot(session, owner, release, exclude=exclude)
         tool_error = None
     except HTTPException as exc:
         tool_error = exc.detail

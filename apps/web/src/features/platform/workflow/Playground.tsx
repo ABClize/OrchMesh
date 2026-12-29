@@ -1,9 +1,12 @@
 import { Fragment, useState } from "react";
+import type { components } from "@/lib/api-schema";
+import { StepDuration } from "./StepDuration";
 import {
   ReceiptFields,
   type Extraction,
   type TrialSample,
 } from "./ReceiptFields";
+import { FreezeButton, SampleList, useFrozenInputs } from "./FrozenSamples";
 import { FixedValues } from "./ToolAccess";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { Play, ArrowRight, CircleCheck, Square, X } from "lucide-react";
@@ -71,7 +74,7 @@ function Arguments({
         );
   const external = graph.nodes.filter(
     (n) =>
-      (n.binding || n.operation === "mcp") &&
+      (n.binding || n.operation === "mcp" || n.operation === "subflow") &&
       (scope === "only" ? n === dest : !scopeIds || scopeIds.has(n.id)),
   );
   const local =
@@ -79,15 +82,37 @@ function Arguments({
       ? sample
       : undefined;
   const fields = source ? resolvedInputs(graph, source) : [];
-  const [data, set] = useState<Record<string, string>>(() =>
+  const frozen = useFrozenInputs(scope === "only" ? source : undefined, fields);
+  const [manual, set] = useState<Record<string, string>>(() =>
     Object.fromEntries(
       Object.entries(
-        previous?.inputs ?? (local ? { source: local.raw } : {}),
+        frozen.warnings.length
+          ? {}
+          : (previous?.inputs ?? (local ? { source: local.raw } : {})),
       ).map(([k, v]) => [k, String(v)]),
     ),
   );
   const merge = scope === "only" && dest?.operation === "merge";
+  const pinnedBranch = merge && Object.keys(frozen.values).length > 0;
+  const data: Record<string, string> = {
+    ...(pinnedBranch ? {} : manual),
+    ...frozen.values,
+  };
+  const invalidMerge =
+    merge && fields.filter((p) => data[p.key]?.trim()).length !== 1;
+  const replayable =
+    replay && !pinnedBranch
+      ? Object.fromEntries(
+          fields
+            .filter(
+              (p) => Object.hasOwn(replay, p.key) && !frozen.origins[p.key],
+            )
+            .map((p) => [p.key, String(replay[p.key])]),
+        )
+      : {};
   const packing =
+    !frozen.origins.cups &&
+    !frozen.origins.capacity &&
     fields.some((f) => f.key === "cups") &&
     fields.some((f) => f.key === "capacity");
   return (
@@ -95,10 +120,11 @@ function Arguments({
       className="space-y-3"
       onSubmit={(e) => {
         e.preventDefault();
+        if (invalidMerge || busy) return;
         const inputs: Record<string, unknown> = {};
         for (const p of fields) {
           const value = data[p.key] ?? "";
-          if (!value && merge) continue;
+          if (merge && !value.trim()) continue;
           inputs[p.key] =
             p.type === "integer" || p.type === "quantity"
               ? Number(value)
@@ -118,11 +144,17 @@ function Arguments({
           {
             whole: "使用当前草稿，在独立任务中执行所有命中的分支。",
             until: "只运行必需的上游和选中的节点，未命中时跳过。",
-            only: "手动提供输入，跳过全部上游。",
+            only: "使用冻结结果或手动填写输入，跳过全部上游。",
           }[scope]
         }
         {merge && "只填写实际执行的一项。"}
       </p>
+      <SampleList scope={scope} />
+      {frozen.warnings.map((w) => (
+        <p key={w} className="text-xs text-amber-700">
+          {w}
+        </p>
+      ))}
       {local && !previous && (
         <p className="text-xs text-primary">
           已填入 {local.origin} 的回执样例，仅用于本节点试跑。不会再次调用上游。
@@ -134,7 +166,13 @@ function Arguments({
           {external.map((n) => (
             <div key={n.id}>
               <strong>{n.name}</strong> ·{" "}
-              {n.tool ? n.tool.connection + " / " + n.tool.name : "智能体"}
+              {n.tool
+                ? n.tool.connection + " / " + n.tool.name
+                : n.operation === "subflow"
+                  ? "子工作流 " +
+                    (n.subflow?.name ?? "") +
+                    "（可能调用智能体或 MCP）"
+                  : "智能体"}
               <FixedValues node={n} />
             </div>
           ))}
@@ -150,20 +188,16 @@ function Arguments({
           )}
         </div>
       )}
-      {replay && Object.keys(replay).length > 0 && (
+      {Object.keys(replayable).length > 0 && (
         <Button
           type="button"
           size="sm"
           variant="outline"
-          onClick={() =>
-            set(
-              Object.fromEntries(
-                Object.entries(replay).map(([k, v]) => [k, String(v)]),
-              ),
-            )
-          }
+          onClick={() => set(merge ? replayable : { ...manual, ...replayable })}
         >
-          填入所选试跑的节点输入
+          {Object.keys(frozen.values).length
+            ? "填入未冻结的节点输入"
+            : "填入所选试跑的节点输入"}
         </Button>
       )}
       {packing && (
@@ -175,7 +209,7 @@ function Arguments({
               type="button"
               variant="outline"
               size="xs"
-              onClick={() => set({ ...data, cups: c, capacity: "9" })}
+              onClick={() => set({ ...manual, cups: c, capacity: "9" })}
             >
               {c} 杯
             </Button>
@@ -190,22 +224,30 @@ function Arguments({
               {typeNames[p.type]}
             </span>
           </span>
-          {scope === "only" && dest?.operation === "extract" ? (
+          {frozen.origins[p.key] && (
+            <span className="block text-xs text-primary">
+              冻结自 {frozen.origins[p.key]}
+            </span>
+          )}
+          {(scope === "only" && dest?.operation === "extract") ||
+          (p.type === "text" && frozen.origins[p.key]) ? (
             <Textarea
+              readOnly={!!frozen.origins[p.key]}
               aria-label={p.label}
               className="max-h-56 font-mono text-xs"
               required
               autoComplete="off"
               maxLength={4000}
               value={data[p.key] ?? ""}
-              onChange={(e) => set({ ...data, [p.key]: e.target.value })}
+              onChange={(e) => set({ ...manual, [p.key]: e.target.value })}
             />
           ) : p.type === "boolean" ? (
             <NativeSelect
+              disabled={!!frozen.origins[p.key]}
               aria-label={p.label}
               value={data[p.key] ?? ""}
               required
-              onChange={(e) => set({ ...data, [p.key]: e.target.value })}
+              onChange={(e) => set({ ...manual, [p.key]: e.target.value })}
             >
               <option value="">请选择</option>
               <option value="true">是</option>
@@ -213,6 +255,7 @@ function Arguments({
             </NativeSelect>
           ) : (
             <Input
+              readOnly={!!frozen.origins[p.key] || pinnedBranch}
               aria-label={p.label}
               autoComplete="off"
               required={!merge}
@@ -226,12 +269,12 @@ function Arguments({
                   }
                 : {})}
               value={data[p.key] ?? ""}
-              onChange={(e) => set({ ...data, [p.key]: e.target.value })}
+              onChange={(e) => set({ ...manual, [p.key]: e.target.value })}
             />
           )}
         </label>
       ))}
-      <Button className="w-full" disabled={busy}>
+      <Button className="w-full" disabled={busy || invalidMerge}>
         <Play />
         {busy ? "提交中…" : "开始试跑"}
       </Button>
@@ -246,7 +289,13 @@ export function Fields({ data }: { data?: Record<string, unknown> | null }) {
         <div key={key} className="flex flex-wrap justify-between gap-x-2">
           <dt className="text-muted-foreground">{key}</dt>
           <dd className="min-w-0 whitespace-pre-wrap [overflow-wrap:anywhere]">
-            {typeof value === "boolean" ? (value ? "是" : "否") : String(value)}
+            {typeof value === "boolean"
+              ? value
+                ? "是"
+                : "否"
+              : typeof value === "object"
+                ? JSON.stringify(value, null, 2)
+                : String(value)}
           </dd>
         </div>
       ))}
@@ -289,25 +338,113 @@ function RunActions({ run }: { run: Trial }) {
   );
 }
 
-function Child({ id }: { id: string }) {
+type Step = components["schemas"]["WorkflowStep"];
+
+function Child({ id, path }: { id: string; path: string[] }) {
   const detail = useDetail(id);
+  const task = detail.data;
+  const workflow = !!task?.workflow_id || !!task?.workflow_steps?.length;
   return (
     <div className="space-y-2 rounded-lg border p-2 text-xs">
+      {detail.error && <p role="alert">{detail.error.message}</p>}
       <strong>
-        助手子任务 ·{" "}
-        {detail.data ? activityLabel(detail.data.status) : "读取中"}
+        {task
+          ? (workflow ? "子工作流" : "助手子任务") +
+            " · " +
+            activityLabel(task.status)
+          : detail.error
+            ? null
+            : "读取子任务…"}
       </strong>
-      {detail.data?.workflow_skills?.map((s) => (
+      {task?.workflow_skills?.map((s) => (
         <p key={s.revision}>
           {s.name} · {s.revision.slice(0, 8)} ·{" "}
           {s.read ? "已读取 SKILL.md" : "可用 · 未确认读取"}
         </p>
       ))}
-      <p className="whitespace-pre-wrap">{detail.data?.prompt}</p>
-      <p>
-        {detail.data?.result || detail.data?.error || detail.error?.message}
-      </p>
+      {task?.prompt && <p className="whitespace-pre-wrap">{task.prompt}</p>}
+      {task?.workflow_steps?.map((step) => (
+        <TrialStep key={step.id} step={step} path={[...path, id]} />
+      ))}
+      {(task?.result || task?.error) && (
+        <p className="whitespace-pre-wrap">{task.result || task.error}</p>
+      )}
     </div>
+  );
+}
+
+function TrialStep({
+  step: s,
+  path,
+  onNode,
+}: {
+  step: Step;
+  path: string[];
+  onNode?: (id: string) => void;
+}) {
+  const [expanded, show] = useState(false);
+  return (
+    <details
+      className="border-t pt-3"
+      open={s.status === "failed"}
+      onToggle={(e) => {
+        if (e.target === e.currentTarget) show(e.currentTarget.open);
+      }}
+    >
+      <summary className="cursor-pointer font-medium [overflow-wrap:anywhere]">
+        <span className="float-right flex items-center gap-2 text-xs text-muted-foreground">
+          <StepDuration step={s} />
+          <span
+            className={s.status === "failed" ? "text-destructive" : undefined}
+          >
+            {s.status === "skipped"
+              ? "已跳过"
+              : s.status === "pending"
+                ? "未执行"
+                : activityLabel(s.status)}
+          </span>
+        </span>
+        <span>{s.name}</span>
+      </summary>
+      <div className="mt-2 space-y-2 [overflow-wrap:anywhere]">
+        {s.error && (
+          <p role="alert" className="text-destructive">
+            {s.error}
+          </p>
+        )}
+        {s.started_at && (
+          <p className="text-xs text-muted-foreground">
+            {new Date(s.started_at).toLocaleTimeString()}
+            {s.finished_at &&
+              " – " + new Date(s.finished_at).toLocaleTimeString()}
+          </p>
+        )}
+        {s.inputs && (
+          <>
+            <strong className="text-xs">输入</strong>
+            <Fields data={s.inputs} />
+          </>
+        )}
+        {s.output && (
+          <>
+            <strong className="text-xs">输出</strong>
+            <Fields data={s.output} />
+          </>
+        )}
+        {onNode && (
+          <div className="flex flex-wrap gap-1">
+            <FreezeButton step={s} />
+            <Button variant="ghost" size="xs" onClick={() => onNode(s.id)}>
+              检查节点
+              <ArrowRight />
+            </Button>
+          </div>
+        )}
+        {expanded && s.task_id && !path.includes(s.task_id) && (
+          <Child id={s.task_id} path={path} />
+        )}
+      </div>
+    </details>
   );
 }
 
@@ -380,7 +517,10 @@ export function Playground({
             replay={
               !old && request.scope === "only"
                 ? detail?.workflow_steps?.find(
-                    (s) => s.id === request.target && s.status === "succeeded",
+                    (s) =>
+                      s.id === request.target &&
+                      (s.status === "succeeded" || s.status === "failed") &&
+                      s.private_to_caller === false,
                   )?.inputs
                 : undefined
             }
@@ -403,13 +543,14 @@ export function Playground({
               </option>
               {runs.map((r) => (
                 <option key={r.id} value={r.id}>
-                  {new Date(r.created_at).toLocaleString()} · {scopes[r.scope]}{" "}
-                  · {activityLabel(r.status)}
+                  {new Date(r.created_at).toLocaleString()} · {r.id.slice(0, 8)}{" "}
+                  · {scopes[r.scope]} · {activityLabel(r.status)}
                 </option>
               ))}
             </NativeSelect>
           </section>
         )}
+        {!request && <SampleList />}
         {!request && !view && (
           <p className="text-muted-foreground">还没有试跑记录。</p>
         )}
@@ -444,6 +585,22 @@ export function Playground({
                   再次试跑
                 </Button>
               </div>
+              {!old &&
+                detail?.workflow_steps
+                  ?.filter((s) => s.status === "failed")
+                  .map((s) => (
+                    <Button
+                      key={s.id}
+                      variant="outline"
+                      size="sm"
+                      className="w-full justify-start text-destructive"
+                      aria-label={"定位失败节点 " + s.name}
+                      onClick={() => onNode(s.id)}
+                    >
+                      <span className="truncate">定位失败节点 · {s.name}</span>
+                      <ArrowRight />
+                    </Button>
+                  ))}
               <Fields data={view.inputs} />
               <RunActions key={view.id} run={view} />
               {(detail?.result || view.result || detail?.error) && (
@@ -453,66 +610,22 @@ export function Playground({
               )}
             </div>
             {detail?.workflow_steps?.map((s) => (
-              <Fragment key={s.id}>
-                <details className="border-t pt-3">
-                  <summary className="cursor-pointer font-medium">
-                    {s.name}{" "}
-                    <span className="float-right text-xs text-muted-foreground">
-                      {s.status === "skipped"
-                        ? "已跳过"
-                        : s.status === "pending"
-                          ? "未执行"
-                          : activityLabel(s.status)}
-                    </span>
-                  </summary>
-                  <div className="mt-2 space-y-2 [overflow-wrap:anywhere]">
-                    {s.error && (
-                      <p role="alert" className="text-destructive">
-                        {s.error}
-                      </p>
-                    )}
-                    {s.started_at && (
-                      <p className="text-xs text-muted-foreground">
-                        {new Date(s.started_at).toLocaleTimeString()}
-                        {s.finished_at &&
-                          " · " +
-                            (Date.parse(s.finished_at) -
-                              Date.parse(s.started_at)) +
-                            " ms"}
-                      </p>
-                    )}
-                    {s.inputs && (
-                      <>
-                        <strong className="text-xs">输入</strong>
-                        <Fields data={s.inputs} />
-                      </>
-                    )}
-                    {s.output && (
-                      <>
-                        <strong className="text-xs">输出</strong>
-                        <Fields data={s.output} />
-                      </>
-                    )}
-                    {s.task_id && <Child id={s.task_id} />}
-                    {!old && (
-                      <Button
-                        variant="ghost"
-                        size="xs"
-                        onClick={() => onNode(s.id)}
-                      >
-                        检查节点
-                        <ArrowRight />
-                      </Button>
-                    )}
-                  </div>
-                </details>
-                {!old && onExtract && graph.nodes.length < 64 && (
-                  <ReceiptFields
-                    step={s}
-                    source={graph.nodes.find((n) => n.id === s.id)}
-                    add={onExtract}
-                  />
-                )}
+              <Fragment key={view.id + ":" + s.id}>
+                <TrialStep
+                  step={s}
+                  path={[view.id]}
+                  onNode={old ? undefined : onNode}
+                />
+                {!old &&
+                  s.private_to_caller === false &&
+                  onExtract &&
+                  graph.nodes.length < 64 && (
+                    <ReceiptFields
+                      step={s}
+                      source={graph.nodes.find((n) => n.id === s.id)}
+                      add={onExtract}
+                    />
+                  )}
               </Fragment>
             ))}
           </>

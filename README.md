@@ -22,7 +22,7 @@
 
 - **创建智能体**：告诉助手它要做什么，编辑生成的草稿，试运行后发布。
 - **协作完成任务**：智能体可以寻找协作者、分配子任务。你可以查看分工、进度和结果。
-- **[编排工作流](docs/development/workflow-studio.md)**　在画布上连接规则、已发布的智能体和[个人 MCP 工具](docs/development/workflow-tools.md)。试跑、发布后，主助手可以在后台执行流程并将结果送回原对话。
+- **[编排工作流](docs/development/workflow-studio.md)**　在画布上连接规则、已发布的智能体、[个人 MCP 工具](docs/development/workflow-tools.md)和[子流程](docs/development/workflow-studio.md#复用一笔报价)。试跑、发布后，主助手可以在后台执行流程并将结果送回原对话。
 - **处理文件**：上传材料，让智能体读取、分析或运行代码，在对话中预览和下载成品。
 - **使用技能**：导入现有 Skill，或让助手帮你编写。自己的技能可以在聊天中使用，通过审核后可分享给其他人。
 - **连接工具**：添加 MCP 服务，让智能体使用外部工具。
@@ -40,7 +40,7 @@
 
 **工作流编排**
 
-在「智能体库 → 工作流」从装箱模板创建个人草稿，查看每个节点的输入、输出和试跑记录。也可以从空白画布[搜索助手和技能](docs/development/workflow-studio.md#在画布上找工具和技能)，[接入 MCP 并从试跑回执选取字段](docs/development/workflow-tools.md#在画布里添加连接)。
+在「智能体库 → 工作流」从模板创建个人草稿，查看每个节点的输入、输出和耗时。冻结上游输出后可以单独测试下游节点。也可以从空白画布[搜索助手和技能](docs/development/workflow-studio.md#在画布上找工具和技能)，[接入 MCP 并从试跑回执选取字段](docs/development/workflow-tools.md#在画布里添加连接)。
 
 ![装箱复核工作流和整图试跑结果](docs/images/workflow-studio.png)
 

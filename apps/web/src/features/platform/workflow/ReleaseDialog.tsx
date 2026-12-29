@@ -49,6 +49,8 @@ function config(node: WorkflowGraph["nodes"][number]) {
     node.operator ?? ">",
     node.tool?.key,
     node.result_kind ?? "text",
+    node.subflow?.workflow_id,
+    node.subflow?.version_id,
     node.binding?.agent_id,
     node.binding?.version_id,
     node.when,
@@ -89,6 +91,14 @@ function Bindings({
               </p>
               <FixedValues node={n} />
             </div>
+          ),
+      )}
+      {graph.nodes.map(
+        (n) =>
+          n.subflow && (
+            <p key={n.id}>
+              {n.name} · {n.subflow.name} · {n.subflow.version_id.slice(0, 8)}
+            </p>
           ),
       )}
       {graph.nodes.map(

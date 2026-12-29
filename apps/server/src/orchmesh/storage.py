@@ -393,8 +393,7 @@ class Task(Base):
         ),
         CheckConstraint("parent_id IS NULL OR parent_id <> id", name="task_not_self"),
         CheckConstraint(
-            "workflow_version_id IS NULL OR "
-            "(version_id IS NULL AND parent_id IS NULL AND NOT is_report)",
+            "workflow_version_id IS NULL OR (version_id IS NULL AND NOT is_report)",
             name="task_workflow_executor",
         ),
         CheckConstraint(
@@ -499,6 +498,22 @@ class Task(Base):
     @property
     def agent_id(self) -> str | None:
         return self.inputs.execution_spec.get("agent_id")
+
+    @property
+    def workflow_specs(self) -> list[dict]:
+        """Include admitted descendants even before a child task is created."""
+        specs = [self.inputs.execution_spec]
+        for spec in specs:
+            specs.extend(spec.get("subflows", {}).values())
+        return specs
+
+    @property
+    def all_workflow_grants(self) -> list[dict]:
+        return [
+            grant
+            for spec in self.workflow_specs
+            for grant in spec.get("workflow_grants", {}).values()
+        ]
 
     @property
     def workflow_grants(self) -> dict[str, dict]:

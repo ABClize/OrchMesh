@@ -18,6 +18,8 @@ import type { components } from "@/lib/api-schema";
 import { McpAccess } from "../McpAccess";
 import type { PublishedAgent } from "../catalog";
 import { template } from "./templates";
+import { LibraryPreferences } from "./LibraryPreferences";
+import { TemplateGallery } from "./TemplateGallery";
 import {
   directory,
   loadDraft,
@@ -137,6 +139,10 @@ export function Drafts({
           <PackageCheck />
           从出货复核创建
         </Button>
+        <TemplateGallery
+          busy={busy}
+          onPick={(key) => void act(() => create(template(key)))}
+        />
         {query.data?.some((row) => row.archived) && (
           <Button
             variant="ghost"
@@ -319,16 +325,18 @@ export function Drafts({
               </p>
             }
           >
-            <Studio
-              initial={draft}
-              openAccess={draft.id === accessId}
-              agents={agents}
-              onExit={() => {
-                setAccessId(undefined);
-                open(undefined);
-                refresh();
-              }}
-            />
+            <LibraryPreferences ownerId={ownerId}>
+              <Studio
+                initial={draft}
+                openAccess={draft.id === accessId}
+                agents={agents}
+                onExit={() => {
+                  setAccessId(undefined);
+                  open(undefined);
+                  refresh();
+                }}
+              />
+            </LibraryPreferences>
           </Suspense>,
           document.body,
         )}

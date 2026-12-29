@@ -10,6 +10,7 @@ from ..storage import AgentDefinition, AgentVersion, Skill, SkillRevision, Workf
 from . import workflow_tools
 from .mcp_grants import connection_grant, owned_servers
 from .skills import published_revision
+from .workflow_graph import Subflow
 
 
 class SkillHint(BaseModel):
@@ -33,6 +34,7 @@ class ToolHint(BaseModel):
 
 
 class WorkflowResources(BaseModel):
+    subflows: list[Subflow]
     agents: list[AgentResources]
     skills: list[SkillHint]
     tools: dict[str, ToolHint]
@@ -134,7 +136,10 @@ async def resources(session: AsyncSession, draft: WorkflowDraft) -> WorkflowReso
             id=key, revision=rev, name=name, description=description[:300], mode=mode
         )
 
+    from .workflow_subflows import reusable
+
     return WorkflowResources(
+        subflows=await reusable(session, owner, draft.id),
         agents=[
             AgentResources(
                 agent_id=a.agent_id,

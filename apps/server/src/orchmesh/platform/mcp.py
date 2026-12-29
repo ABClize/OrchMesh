@@ -408,11 +408,12 @@ def router(auth, manager):
                     lambda task: (
                         any(
                             g["id"] == identifier
-                            for g in task.inputs.execution_spec.get("mcps", [])
+                            for spec in task.workflow_specs
+                            for g in spec.get("mcps", [])
                         )
                         or any(
                             g["id"] == identifier
-                            for b in task.workflow_grants.values()
+                            for b in task.all_workflow_grants
                             for g in b["mcps"]
                         )
                     ),

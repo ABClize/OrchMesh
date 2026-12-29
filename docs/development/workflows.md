@@ -1,6 +1,6 @@
 # 在原对话里调用工作流
 
-2026-12-29 · [Issue #2](https://github.com/ABClize/OrchMesh/issues/2) · [调研、架构图与开发顺序](../research/workflow-20261229.md) · [运行与升级](task-runtime-v2.md#v230-工作流直接调用工具)
+2026-12-30 · [Issue #2](https://github.com/ABClize/OrchMesh/issues/2) · [调研、架构图与开发顺序](../research/workflow-20261229.md) · [运行与升级](task-runtime-v2.md#v231-子流程)
 
 从「智能体库 → 工作流」打开[编排器](workflow-studio.md)，可以从空白或模板开始，连线、调试并发布个人工作流。默认主助手能在正式对话中调用已发布流程。工作在后台运行，用户可以继续聊天。本文介绍两条预设流程和正式调用的验收结果。
 
@@ -53,6 +53,8 @@ flowchart TD
 | --- | --- | --- |
 | 智能体从 v3 更新为 v4，工作流 v1 仍绑定 v3 | 继续使用 v3 | v1 仍使用 v3 |
 | 选择新绑定，确认生成工作流 v2 | v1 的排队、等待和恢复都按 v3 执行 | v2 使用新绑定。旧回执重放仍返回原任务 |
+| 子流程改版 | 使用受理时的版本和原授权 | 父流程仍按绑定版本运行，改绑后需要重新试跑发布 |
+| 子流程下架 | 原授权有效时可继续 | 依赖它的父流程停止受理 |
 | 普通下架智能体 | 若授权仍有效，可按原版本派出尚未开始的节点 | 依赖它的流程停止受理 |
 | 紧急停用智能体 | 禁用该智能体已有版本，向所有受影响的活动任务树请求停止 | 重新试运行并发布安全版本后，还要重新绑定 |
 | 撤销 v3 的个人 MCP 授权 | 后续需要 v3 授权时拒绝访问。紧急模式同时请求停止受影响的树 | v4 的独立授权保留。可从「曾绑定的智能体授权」撤销历史授权 |
@@ -64,13 +66,13 @@ flowchart TD
 - [目录与版本](../../apps/server/src/orchmesh/platform/workflow_catalog.py)提供 `GET /api/workflows` 和 `POST /api/workflows/shipping`。后者提交 `stock` 与 `packaging`，分别包含 `agent_id` 和当前发布的 `version_id`。更换绑定还须提供 `expected_version_id`。服务端校验版本冲突和交付能力。此接口仅配置预设流程。
 - [个人草稿与版本](../../apps/server/src/orchmesh/platform/workflow_studio.py)通过 `/api/workflows/drafts` 保存受控图，提供试跑、历史、发布、下架与归档。[图编译器](../../apps/server/src/orchmesh/platform/workflow_graph.py)校验连接及执行计划。图中不能提交可执行脚本。
 - [派工](../../apps/server/src/orchmesh/platform/background.py)按工具调用标识防重。用户明确再次发起的另一笔订单可以使用相同输入。受理时冻结流程定义、输入、绑定与连接引用。每次派发和恢复还要复核权限，过期授权不会被新授权自动替换。
-- [执行器](../../apps/server/src/orchmesh/platform/workflow_runtime.py)使用 Python 标准库对受控有向无环图排序，最多 64 个节点。当前两条模板分别为 3 和 8 个节点。小图采用 `task.workflow_steps` 存储节点状态和结果，与任务、委派回执及等待一起提交。调研中考虑的独立节点表暂未引入。若开放大图、长输出或按节点检索，需复评存储方式。
-- [任务详情](../../apps/server/src/orchmesh/platform/observation.py)通过 `GET /api/tasks/{task_id}` 返回 `workflow_id`、`version_id` 和 `workflow_steps`。规则节点没有模型请求记录。智能体节点关联自己的子任务。DBOS 使用原有队列，Pydantic AI 只执行智能体轮次。
+- [执行器](../../apps/server/src/orchmesh/platform/workflow_runtime.py)使用 Python 标准库对受控有向无环图排序，最多 64 个节点。预设装箱和出货流程分别为 3 和 8 个节点。小图采用 `task.workflow_steps` 存储节点状态和结果，与任务、委派回执及等待一起提交。调研中考虑的独立节点表暂未引入。若开放大图、长输出或按节点检索，需复评存储方式。
+- [任务详情](../../apps/server/src/orchmesh/platform/observation.py)通过 `GET /api/tasks/{task_id}` 返回 `workflow_id`、`version_id` 和 `workflow_steps`。规则节点没有模型请求记录。智能体节点和子流程节点分别关联自己的子任务。DBOS 使用原有队列，Pydantic AI 只执行智能体轮次。
 - [回报](../../apps/server/src/orchmesh/platform/lifecycle.py)沿用原对话的投递和未读机制。工作流结果由平台直接写入对话历史，合批时模型只汇总其他助手的部分。已核验的数字与包装助手建议分别显示。
 
 ## 验收记录
 
-2026-12-29 在 Mac mini 的 `research` 工作区验证，通过静态检查、OpenAPI 一致性检查、前端生产构建和全部 1,497 项测试（后端 844、验收脚本 23、前端 630）。服务级验收另计。PostgreSQL 使用 OrbStack 临时容器。
+2026-12-30 在 Mac mini 的 `research` 工作区验证，通过静态检查、OpenAPI 一致性检查、前端生产构建和全部 1,540 项测试（后端 861、验收脚本 23、前端 656）。服务级验收另计。PostgreSQL 使用 OrbStack 临时容器。
 
 在仓库根目录使用锁定依赖。服务级脚本会创建并清理独立 PostgreSQL。默认使用脚本模型和可计数的本地 MCP。
 
@@ -79,6 +81,9 @@ flowchart TD
 ./scripts/test.sh
 uv run --directory apps/server --locked python ../../scripts/acceptance/migration.py
 uv run --directory apps/server --locked python ../../scripts/acceptance/workflows.py
+uv run --directory apps/server --locked python ../../scripts/acceptance/workflow_tools.py
+uv run --directory apps/server --locked python ../../scripts/acceptance/workflow_order.py
+uv run --directory apps/server --locked python ../../scripts/acceptance/workflow_subflows.py
 ```
 
 以下命令会调用配置的真实模型并产生费用。夹具智能体试运行使用脚本模型，业务订单由真实模型派工和执行。库存仍由本地测试 MCP 提供。脚本只会用预设材料回答测试包装助手的普通问题。
@@ -95,6 +100,13 @@ uv run --directory apps/server --locked python ../../scripts/acceptance/workflow
 | Ego Lite 浏览器 | 在临时实例启用并绑定出货复核，检查装箱缺参追问、任务详情、跳过分支、子任务和原对话回报。浏览器检查在最后一次包装提示词调整和旧授权入口加入之前完成，后者另有前端测试 |
 | [编排与发布](workflow-studio.md) | Ego Lite 临时管理员在正式界面从空白接线、拖拽后刷新、试跑 36 杯。装箱模板试跑 38 杯、确认发布、导出、导入独立草稿、复用节点输入单测，390 像素宽度检查步骤视图。使用真实 API 和临时 PostgreSQL，未在浏览器调用付费模型 |
 | 作者发布和实际派工 | 脚本模型与 Qwen4-Max 分别验证单价复算草稿试跑 27，发布后主助手调用得到 88。另将浏览器导出的出货模板绑定到两个测试智能体，Qwen4-Max 试跑 38 杯后发布，用 36 杯复查同一版本，包装节点跳过，原对话仅一份回报。每笔查询本地 MCP 一次 |
+| [不点名的订单复核](workflow-order-acceptance.md) | Qwen4-Max 最终两轮按“订单”发现并派工，审批后各查询一次本地 MCP，助手使用固定的 Skill，原对话收到一次回报，追问得到缺箱数 1。另测相似流程并存，两种问法分别选中包装复核和签收 |
+| [子流程](../../scripts/acceptance/workflow_subflows.py) | 脚本模型、临时 PostgreSQL、DBOS 和本地 MCP 验证审批中重启、库存查询、助手读取 Skill、结构化交付、原对话单次回报、停止和紧急撤权。另在 Ego Lite 里从报价模板发布，再从空白画布引用它，验证自动连线、冻结、单测和整图发布 |
+| [工作流直接调用 MCP](../../scripts/acceptance/workflow_tools.py) | 拒绝、过期、撤权和紧急停止没有派发。回执未知时，用户确认风险不能让失败试跑获得发布资格。模拟外部写入成功后应用退出，恢复时按原操作号查证，只有一次写入和一次回报 |
 | [迁移](../../scripts/acceptance/migration.py) | 保留升级前授权，验证两版本共存及拒绝丢失历史的降级。没有迁移开发库或生产库 |
 
-本次没有访问真实仓储系统，没有在目标生产环境压测，也没有运行全套 gVisor 验收。升级前须按[运行手册](task-runtime-v2.md#跨版本升级)排空旧版任务及待投递回报并备份，所有执行进程一起切换到 `orchmesh-v2.30`。
+## 发布前还要核对什么
+
+本地结果支持在隔离环境试用上述场景。真实模型只测过少量订单和相似流程，尚不能推断其他业务的命中率。正式接入前应在目标环境核对业务权限、工具写入和回执约定，以及大目录检索和并发时的响应时间。
+
+本次没有访问真实仓储系统，没有在目标生产环境压测，也没有运行全套 gVisor 验收。升级前须按[运行手册](task-runtime-v2.md#跨版本升级)排空旧版任务及待投递回报并备份，所有执行进程一起切换到 `orchmesh-v2.31`。

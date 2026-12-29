@@ -1,6 +1,6 @@
 # V2 运行、升级与验收
 
-2026-12-29 · 适用于 `orchmesh-v2.30` · [执行架构](../architecture/agent-platform-v2.md) · [安装入口](../../README.md) · [环境变量](../../.env.example)
+2026-12-30 · 适用于 `orchmesh-v2.31` · [执行架构](../architecture/agent-platform-v2.md) · [安装入口](../../README.md) · [环境变量](../../.env.example)
 
 **范围**　单机、一个 FastAPI 业务进程和一个本机沙盒执行进程。PostgreSQL 保存业务、DBOS 与 Harness 数据，本机目录保存密钥、文件、镜像清单与封存的工作区。代码推送不会迁移已有服务。启动 `make dev` 或 `make run` 会先运行 `alembic upgrade head`。
 
@@ -112,6 +112,12 @@ ORCHMESH_SEARCH_API_KEY='your-search-key'
 - 对应 API 可传 `emergency=true`。返回的 `stopping` 是本次新请求停止的组数。遇到 409 先刷新核对授权、版本和任务，再重试。锁冲突或入队失败时不会只完成一半。
 - 在「管理后台 → 运行诊断」检查任务编号。看到「正在停止」时，执行资格已经失效，仍可能需要等待本机工具或沙盒退出。各分支独立回收，父任务最后结算。不要手工清除绑定、直接改状态或强删磁盘来释放名额。
 - 对正常等待，保存普通文件后释放沙盒，回答后按需恢复。停止或紧急撤权不会把未提交修改带入下一个 Task。退出证据不足时保留名额。先核对原引擎、容器全 ID、启动时间、运行时和挂载。保持原镜像与策略，在同一引擎、版本和数据目录重启服务，让 DBOS 继续核验。别手工重启已退出的容器，tmpfs 文件不会回来。
+
+### v2.31 子流程
+
+[迁移](../../apps/server/migrations/platform_versions/ag20261229_subflows.py)允许工作流作为子任务，保留根归属、执行方互斥和回报约束。没有新服务或队列。按[跨版本升级](#跨版本升级)先排空任务和待投递回报，停写、备份、迁移后一起切换所有执行进程与前端。已保存的子流程草稿、版本、任务快照或子流程任务都会阻止降级。回退应恢复对应备份和旧程序，核实备份后的外部操作。
+
+排障从根任务逐层打开节点的关联任务。子流程可以等待审批或回答，停止根任务会覆盖整棵树。权限失效先核对实际引用的子流程版本及该版本的 MCP 授权。工作流改版不会替换已受理的执行计划。参见[子流程验收](../../scripts/acceptance/workflow_subflows.py)。
 
 ### v2.30 工作流直接调用工具
 
@@ -324,7 +330,7 @@ uv run --directory apps/server --locked orchmesh finalize-restore orchmesh_resto
 
 **区分 DBOS 库升级与工作流协议升级。** DBOS 3.3.0 → 3.9.0 的实验沿用相同工作流代码和应用版本，验证已保存步骤和等待可接管。V1 → V2 更换了 Agent 和业务工作流，必须离线排空。
 
-本次执行版本为 [`orchmesh-v2.30`](../../apps/server/src/orchmesh/platform/dispatch.py)，继续使用 `orchmesh-tasks-v2` 队列。先用旧服务排空上述 V2 检查项和待投递回报，再停旧服务、备份、同步切换前后端。启动入口会执行 `alembic upgrade head`。不要改写存量工作流的版本号来强制重放。
+本次执行版本为 [`orchmesh-v2.31`](../../apps/server/src/orchmesh/platform/dispatch.py)，继续使用 `orchmesh-tasks-v2` 队列。先用旧服务排空上述 V2 检查项和待投递回报，再停旧服务、备份、同步切换前后端。启动入口会执行 `alembic upgrade head`。不要改写存量工作流的版本号来强制重放。
 
 - [v2.14 委派迁移](../../apps/server/migrations/platform_versions/t20261222_task_discovery.py)移除子任务工作键索引，保留根请求唯一性。原有发布版本默认关闭共享，需要作者显式开启并发布。
 - [v2.15 人工介入迁移](../../apps/server/migrations/platform_versions/u20261222_human_actions.py)增加单次审批，将旧的已知悉标记迁到独立时间字段，保留真实回执。回退需恢复切换前备份。旧客户端的问答格式已移除，打开中的页面需刷新。

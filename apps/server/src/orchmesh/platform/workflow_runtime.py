@@ -10,10 +10,17 @@ from jsonschema import Draft202012Validator
 from pydantic_ai import ApprovalRequired, CallDeferred
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..storage import now_utc
-from . import lifecycle, workflow_tools
+from ..storage import Task, now_utc
+from . import lifecycle, workflow_subflows, workflow_tools
 from .admission import DelegatedSubmission, owned_conversation
-from .coordination import Claim, authorized, collect_result, delegate_node
+from .coordination import (
+    Claim,
+    authorized,
+    collect_result,
+    delegate_node,
+    delegate_subflow,
+    same_tree,
+)
 from .delivery import usable
 from .dispatch import Dispatch
 from .interactions import ApprovalDecision
@@ -187,6 +194,16 @@ def summary(release: Release, steps: dict, result: dict) -> str:
     if (
         release.scope != "only"
         and output.operation == "output"
+        and (
+            not release.graph
+            or (
+                "boxes" in output.fields
+                and release.graph.get(
+                    output.fields["boxes"].partition(".")[0]
+                ).operation
+                == "pack"
+            )
+        )
         and {"boxes", "empty_slots", "last_box_cups"} <= result.keys()
     ):
         source = output.fields["boxes"].partition(".")[0]
@@ -267,6 +284,27 @@ async def receive(session, service, task, node, step):
         return None
     if receipt.get("private_to_caller"):
         step["private_to_caller"] = True
+    if node.operation == "subflow":
+        child = await session.scalar(same_tree(task).where(Task.id == step["task_id"]))
+        release = Release.model_validate(
+            task.inputs.execution_spec["subflows"][node.id]["workflow"]
+        )
+        if (
+            not child
+            or child.parent_id != task.id
+            or child.workflow_id != release.workflow_id
+            or child.workflow_version_id != release.version_id
+        ):
+            raise ValueError("Subflow identity mismatch")
+        result = (child.resolution or {}).get("workflow_result")
+        if (
+            not isinstance(result, dict)
+            or result.keys() != workflow_subflows.interface(release).outputs.keys()
+        ):
+            raise ValueError("Invalid subflow result")
+        if child.workflow_steps[release.target].get("private_to_caller"):
+            step["private_to_caller"] = True
+        return result
     value = receipt.get("result")
     if stock and receipt.get("verified") and type(value) is int and value >= 0:
         return {"available_boxes": value}
@@ -422,6 +460,10 @@ async def advance(
                     raise ValueError("Dependency mismatch")
                 if "task_id" in step:
                     await resolve(session, task.owner_id, grant, admitted=True)
+            if node.operation == "subflow":
+                await workflow_subflows.recheck(
+                    session, task.owner_id, spec["subflows"][node.id]
+                )
             if step["status"] == "succeeded":
                 continue
             config = _config(release, node)
@@ -431,7 +473,7 @@ async def advance(
             if node.when:
                 sources.add(node.when[0])
             if any(steps[k].get("private_to_caller") for k in sources & values.keys()):
-                if node.binding or node.operation == "mcp":
+                if node.binding or node.operation in ("mcp", "subflow"):
                     raise PlatformToolError(
                         "PRIVATE", "上游包含私有答复，不能转交其他助手或工具。"
                     )
@@ -466,7 +508,12 @@ async def advance(
                     if step["status"] == "waiting" or next_tool is None:
                         next_tool = ToolRequest(node.id, pid)
                     continue
-            elif not node.binding:
+            elif node.operation == "subflow" and "task_id" not in step:
+                step["task_id"] = await delegate_subflow(
+                    session, service, task, token, node.id, params
+                )
+                output = None
+            elif not node.binding and node.operation != "subflow":
                 output = compute(config, params)
             elif "task_id" not in step:
                 step["task_id"] = await delegate_node(

@@ -147,6 +147,7 @@ test("selecting a receipt field drafts one step and tests it without invoking th
               name: "查库存",
               status: "succeeded",
               id: "mcp",
+              private_to_caller: false,
               output: { result: raw },
               json_fields: { available_boxes: "integer" },
             },
@@ -214,4 +215,32 @@ test("selecting a receipt field drafts one step and tests it without invoking th
   expect(
     mock.mock.calls.filter(([, method]) => method === "POST"),
   ).toHaveLength(1);
+});
+
+test("select a ready-to-run template by intent", async () => {
+  const request = vi
+    .mocked(platformRequest)
+    .mockImplementation(async (path, method, body) => {
+      if (path === "/workflows/drafts" && method === "POST")
+        return { graph: body, id: "quote", candidate_id: "v1", revision: 1 };
+      return [];
+    });
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <Drafts ownerId="mine" agents={[]} flows={[]} />
+    </QueryClientProvider>,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "模板库" }));
+  fireEvent.change(screen.getByRole("searchbox", { name: "搜索模板" }), {
+    target: { value: "单价" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "使用报价核算模板" }));
+  await waitFor(() =>
+    expect(request).toHaveBeenCalledWith(
+      "/workflows/drafts",
+      "POST",
+      template("quote"),
+    ),
+  );
+  expect(screen.queryByRole("dialog", { name: "工作流模板库" })).toBeNull();
 });

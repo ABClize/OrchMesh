@@ -51,6 +51,7 @@ import { appendExtraction, type TrialSample } from "./ReceiptFields";
 import { issues } from "./nodes";
 import { Playground, useDetail, submitTrial, type Target } from "./Playground";
 import { ReleaseDialog, type Modal } from "./ReleaseDialog";
+import { FrozenSamples } from "./FrozenSamples";
 import "./studio.css";
 
 type Mode = "canvas" | "steps" | "fields";
@@ -653,7 +654,9 @@ export default function Studio({
       onConnect={(name, pick) => manage({ name, pick })}
       onAccess={() => open("access")}
     >
-      {surface}
+      <FrozenSamples doc={doc} dirty={dirty} view={view}>
+        {surface}
+      </FrozenSamples>
       {connections && (
         <WorkflowConnections
           target={connections}

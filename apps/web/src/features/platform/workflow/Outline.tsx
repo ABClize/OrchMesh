@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button";
 import { NativeSelect } from "@/components/ui/native-select";
 import type { Canvas } from "./Canvas";
 import { ComponentIcon } from "./CanvasLibrary";
+import { useLibraryPreferences } from "./LibraryPreferences";
 import { FixedValues } from "./ToolAccess";
 import { Source, stepStates } from "./Inspector";
 import {
@@ -120,6 +121,7 @@ export function Outline(props: Props) {
     steps,
   } = props;
   const fields = mode === "fields";
+  const preferences = useLibraryPreferences();
   const optionsFor = useMemo(
     () => (fields ? sourceOptions(graph) : null),
     [fields, graph],
@@ -150,6 +152,7 @@ export function Outline(props: Props) {
                 : 0;
               const node = createNode(op, x, 120, graph.nodes);
               onChange({ ...graph, nodes: [...graph.nodes, node] });
+              preferences?.remember(op);
               onSelect(node.id);
             }}
           >

@@ -729,8 +729,7 @@ def router(auth, manager):
                             for b in task.definition.get("skills", [])
                         )
                         or any(
-                            identifier in b["skills"]
-                            for b in task.workflow_grants.values()
+                            identifier in b["skills"] for b in task.all_workflow_grants
                         )
                     ),
                     owner=None,

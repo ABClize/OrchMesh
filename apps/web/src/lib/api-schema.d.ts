@@ -2235,6 +2235,7 @@ export interface components {
         | "merge"
         | "output"
         | "agent"
+        | "subflow"
         | "mcp"
         | "extract"
         | "text"
@@ -2256,6 +2257,7 @@ export interface components {
       };
       binding?: components["schemas"]["Binding"] | null;
       tool?: components["schemas"]["WorkflowTool"] | null;
+      subflow?: components["schemas"]["Subflow"] | null;
       /** Constants */
       constants?: {
         [key: string]: string | number | boolean;
@@ -2878,6 +2880,23 @@ export interface components {
       /** Task Id */
       task_id: string;
     };
+    /** Subflow */
+    Subflow: {
+      /** Workflow Id */
+      workflow_id: string;
+      /** Version Id */
+      version_id: string;
+      /** Name */
+      name: string;
+      /** Inputs */
+      inputs: {
+        [key: string]: "integer" | "quantity" | "text";
+      };
+      /** Outputs */
+      outputs: {
+        [key: string]: "integer" | "text" | "quantity" | "boolean";
+      };
+    };
     /** SubmissionCreate */
     SubmissionCreate: {
       /** Version */
@@ -3237,6 +3256,8 @@ export interface components {
     };
     /** WorkflowResources */
     WorkflowResources: {
+      /** Subflows */
+      subflows: components["schemas"]["Subflow"][];
       /** Agents */
       agents: components["schemas"]["AgentResources"][];
       /** Skills */
@@ -3263,6 +3284,11 @@ export interface components {
     };
     /** WorkflowStep */
     WorkflowStep: {
+      /**
+       * Private To Caller
+       * @default false
+       */
+      private_to_caller: boolean;
       /** Inputs */
       inputs?: {
         [key: string]: unknown;

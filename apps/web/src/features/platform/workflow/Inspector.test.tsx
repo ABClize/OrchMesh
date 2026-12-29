@@ -141,6 +141,7 @@ test("locked inspector displays actual step inputs and does not accept graph edi
         id: "pack",
         name: "计算装箱",
         status: "succeeded",
+        private_to_caller: false,
         inputs: { cups: 123 },
         output: { boxes: 14 },
       }}
@@ -161,4 +162,50 @@ test("empty input can opt into a shipping order without bringing unused paramete
     capacity: "quantity",
     warehouse: "text",
   });
+});
+
+test("typing placeholders creates unique ports and removes only generated, unwired ones", () => {
+  const graph = template("empty");
+  graph.nodes = [
+    {
+      id: "input",
+      name: "输入",
+      x: 0,
+      y: 0,
+      operation: "input",
+      fields: {},
+      inputs: { order_id: "text" },
+    },
+    {
+      id: "message",
+      name: "消息",
+      x: 350,
+      y: 0,
+      operation: "text",
+      fields: { manual: "" },
+    },
+  ];
+  const { draft } = open(graph, "message");
+  const editor = screen.getByLabelText("模板内容");
+  const fill = (value: string) =>
+    fireEvent.change(editor, { target: { value } });
+  fill("{order_id} / {order_id} / {manual} / {name}");
+  expect(draft().nodes[1].fields).toEqual({
+    manual: "",
+    order_id: "",
+    name: "",
+  });
+  fireEvent.change(screen.getByLabelText("order_id来源"), {
+    target: { value: "input.order_id" },
+  });
+  fill("{next} / {constructor} / {when} / {broken");
+  expect(draft().nodes[1].fields).toEqual({
+    manual: "",
+    order_id: "input.order_id",
+    next: "",
+  });
+  expect(screen.getByText(/模板引用格式错误/)).toBeVisible();
+  fill(Array.from({ length: 40 }, (_, i) => "{k" + i + "}").join(" "));
+  expect(Object.keys(draft().nodes[1].fields)).toHaveLength(32);
+  expect(screen.getByText(/最多 32/)).toBeVisible();
 });

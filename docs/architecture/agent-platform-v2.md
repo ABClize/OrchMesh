@@ -1,6 +1,6 @@
 # OrchMesh V2 执行架构
 
-2026-12-29 · `orchmesh-v2.30` · [运行和切换手册](../development/task-runtime-v2.md) · [产品术语](../../GLOSSARY.md)
+2026-12-30 · `orchmesh-v2.31` · [运行和切换手册](../development/task-runtime-v2.md) · [产品术语](../../GLOSSARY.md)
 
 ## 后台工作如何回到原对话
 
@@ -55,8 +55,11 @@ sequenceDiagram
 
 ## 主助手与业务工作流如何互相调用
 
-有派工权限的正式前台可以通过 `discover_workflows` 查找可用流程、版本和字段约束，再通过 `start_background_workflow` 创建独立后台根。流程不能再派独立后台根。智能体节点走原有委派机制，创建边归属于工作流根。这样停止用户请求、停止工作流、停止一个节点分别作用于不同的任务树或子树。
+有派工权限的正式前台可以通过 `discover_workflows` 查找可用流程、版本和字段约束，再通过 `start_background_workflow` 创建独立后台根。流程不能再派独立后台根。智能体节点走原有委派机制，创建边归属于直接调用它的工作流任务。这样停止用户请求、停止工作流、停止一个节点分别作用于不同的任务树或子树。
 
+- 主助手只收到本人有无发布记录的提示。有新业务请求时先按业务词查，未命中再浏览目录。工作流名称、说明和字段通过发现工具按权限返回。
+- [子流程](../../apps/server/src/orchmesh/platform/workflow_subflows.py)只接受已发布版本引用。受理时按账号逐层解析，核对端口、依赖和授权，固定完整计划。沿调用路径排除递归，最多 4 层、合计 64 个执行节点。急停检查包含尚未派出的依赖。下架阻止新受理，恢复和继续派工复查原授权。
+- [工作流执行器](../../apps/server/src/orchmesh/platform/workflow_runtime.py)按任务和节点标识在同一事务中记下委派、子任务和等待。关联任务必须是本树内版本匹配的直接子任务。父节点取已结算的结构化结果，继续传递私有答复限制。子流程和助手共用任务预算、停止和恢复机制。只有最外层后台任务安排对话回报。
 - [编排和试跑](../../apps/server/src/orchmesh/platform/workflow_studio.py)将个人草稿、候选版本与已发布快照分开。保存按修订号检查冲突。移动、折叠和便签只改变布局。试跑在独立对话里创建前台根任务，仍使用原有队列、停止与恢复。发布时核对本人当前候选、成功的整图试跑、可执行定义、固定依赖和授权。版本历史保留发布时的布局。
 - [图编译](../../apps/server/src/orchmesh/platform/workflow_graph.py)从目标节点反向收集字段来源、执行顺序与条件依赖，验证引用、类型、分支和可达性。执行器只接受已知操作。单节点调试使用显式输入，局部调试包含上游，二者都不能用来发布。
 - [目录与受理](../../apps/server/src/orchmesh/platform/workflow_catalog.py)只接收已发布的受控定义。工作流使用 `Task.workflow_version_id`，智能体沿用 `Task.version_id`，接口通过 `workflow_id` 区分。正式派工的 `kind` 为 `background`。同一次派工的操作回执、输入快照和入队在同一事务提交。

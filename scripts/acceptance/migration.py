@@ -165,6 +165,16 @@ def run():
                 "ae20261229_studio",
                 expect="Cannot downgrade a workflow",
             )
+            conn.execute(
+                """UPDATE workflow_draft
+                SET graph='{"nodes":[{"operation":"subflow"}]}' WHERE id='d'"""
+            )
+            migrate(
+                env,
+                "downgrade",
+                "af20261229_workflow_mcp",
+                expect="Cannot downgrade a workflow using subflows",
+            )
             conn.execute("DELETE FROM workflow_draft WHERE id='d'")
             conn.execute(
                 """INSERT INTO workflow_version

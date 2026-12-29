@@ -22,6 +22,7 @@ import type { PublishedAgent } from "../catalog";
 import { ComponentIcon } from "./CanvasLibrary";
 import {
   conditional,
+  contentPatch,
   connect,
   connectionError,
   descriptions,
@@ -40,6 +41,8 @@ import {
   validKey,
 } from "./nodes";
 import type { WorkflowGraph, GraphNode, Port } from "./types";
+import { FreezeButton } from "./FrozenSamples";
+import { StepDuration } from "./StepDuration";
 import "./inspector.css";
 
 type Editor = {
@@ -161,7 +164,7 @@ export function Inspector(props: Props) {
           {["agent", "stock", "packaging"].includes(op) && (
             <Binding node={node} agents={props.agents} edit={edit} />
           )}
-          {(op === "mcp" || op === "extract") && (
+          {(op === "mcp" || op === "extract" || op === "subflow") && (
             <section>
               <ToolFields node={node} edit={edit} disabled={locked} />
               {props.sampleFrom && (
@@ -540,9 +543,15 @@ function Settings({ editor, edit }: { editor: Editor; edit: Edit }) {
                   ? "写明任务目标和交付要求"
                   : ""
             }
-            onChange={(e) => edit({ content: e.target.value })}
+            onChange={(e) => edit(contentPatch(node, e.target.value))}
           />
         </label>
+        {op === "text" && (
+          <p>
+            输入 {"{order_id}"}{" "}
+            自动添加字段。删除占位符时保留手动字段和已接好的连线。
+          </p>
+        )}
         {op === "text" && !!Object.keys(node.fields).length && (
           <div className="flex flex-wrap gap-1">
             {Object.keys(node.fields).map((key) => (
@@ -551,7 +560,9 @@ function Settings({ editor, edit }: { editor: Editor; edit: Edit }) {
                 size="xs"
                 variant="outline"
                 onClick={() =>
-                  edit({ content: (node.content ?? "") + "{" + key + "}" })
+                  edit(
+                    contentPatch(node, (node.content ?? "") + "{" + key + "}"),
+                  )
                 }
                 disabled={(node.content?.length ?? 0) + key.length + 2 > 4000}
               >
@@ -695,7 +706,8 @@ function Evidence({ step }: { step: NonNullable<Props["step"]> }) {
         试运行结果{" "}
         <span data-status={step.status}>
           {stepStates[step.status] ?? step.status}
-        </span>
+        </span>{" "}
+        <StepDuration step={step} />
       </h3>
       {step.error && <p className="omfi-error">{step.error}</p>}
       {step.status === "skipped" && <p>未命中此分支。</p>}
@@ -717,6 +729,7 @@ function Evidence({ step }: { step: NonNullable<Props["step"]> }) {
           </div>
         ) : null;
       })}
+      <FreezeButton step={step} />
     </section>
   );
 }

@@ -26,8 +26,11 @@ import { ComponentIcon } from "./CanvasLibrary";
 import { AgentCapabilities } from "./AgentCapabilities";
 import { ToolFields } from "./ToolAccess";
 import { AgentVersionSelect, stepStates } from "./Inspector";
+import { StepDuration } from "./StepDuration";
+import { FreezeButton } from "./FrozenSamples";
 import {
   descriptions,
+  contentPatch,
   inputPorts,
   outputPorts,
   typeNames,
@@ -61,7 +64,7 @@ function CommonInputs({ node, agents, locked, update }: CardData) {
   const hasAgent = ["stock", "packaging", "agent"].includes(op);
   const body = ["agent", "text", "full", "note"].includes(op);
   const math = op === "math" || op === "condition";
-  if (op === "mcp" || op === "extract")
+  if (op === "mcp" || op === "extract" || op === "subflow")
     return (
       <div className="omf-params nodrag nopan">
         <ToolFields node={node} edit={update} disabled={locked} compact />
@@ -95,14 +98,14 @@ function CommonInputs({ node, agents, locked, update }: CardData) {
               : op === "agent"
                 ? "输入委派要求…"
                 : op === "text"
-                  ? "输入文本，可插入 {字段名}…"
+                  ? "输入 {order_id} 自动添加字段…"
                   : "输入固定文本…"
           }
           rows={op === "note" ? 5 : 2}
           maxLength={4000}
           value={node.content ?? ""}
           disabled={locked}
-          onChange={(ev) => update({ content: ev.target.value })}
+          onChange={(ev) => update(contentPatch(node, ev.target.value))}
         />
       )}
       {math && (
@@ -316,6 +319,7 @@ export function ComponentCard({ data, selected }: NodeProps<CardNode>) {
           </button>
         )}
         <div className="nodrag inline-flex" onClick={select}>
+          {step && <FreezeButton step={step} compact />}
           {!note && (
             <Button
               variant="ghost"
@@ -361,6 +365,7 @@ export function ComponentCard({ data, selected }: NodeProps<CardNode>) {
         >
           <ListFilter size={14} />
           {stepStates[step.status] || step.status}
+          <StepDuration step={step} />
           <span>
             {step.error ??
               orderedFields(step.output ?? {})

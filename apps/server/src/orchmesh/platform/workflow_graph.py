@@ -42,6 +42,7 @@ Operation = Literal[
     "merge",
     "output",
     "agent",
+    "subflow",
     "mcp",
     "extract",
     "text",
@@ -95,6 +96,16 @@ class WorkflowTool(BaseModel, extra="forbid", frozen=True):
     required: list[FieldName] = Field(max_length=32)
 
 
+class Subflow(BaseModel, extra="forbid", frozen=True):
+    workflow_id: str = Field(min_length=1, max_length=64)
+    version_id: str = Field(min_length=1, max_length=64)
+    name: str = Field(max_length=100)
+    inputs: dict[FieldName, InputKind] = Field(max_length=32)
+    outputs: dict[FieldName, Literal["integer", "text", "quantity", "boolean"]] = Field(
+        max_length=33
+    )
+
+
 class GraphNode(BaseModel, extra="forbid", frozen=True):
     id: str = Field(pattern=r"^[a-z][a-z0-9_]{0,39}$")
     name: str = Field(max_length=100)
@@ -104,6 +115,7 @@ class GraphNode(BaseModel, extra="forbid", frozen=True):
     fields: dict[FieldName, Reference] = Field(default_factory=dict, max_length=32)
     binding: Binding | None = None
     tool: WorkflowTool | None = None
+    subflow: Subflow | None = Field(default=None, exclude_if=lambda v: v is None)
     constants: dict[FieldName, StrictStr | Integer | StrictBool] = Field(
         default_factory=dict, max_length=32
     )
@@ -264,6 +276,8 @@ def _required(node: GraphNode) -> dict[str, str] | None:
     match node.operation:
         case "extract":
             return {"source": "text"}
+        case "subflow" if node.subflow:
+            return dict(node.subflow.inputs)
         case "mcp" if node.tool:
             return {
                 k: v
@@ -304,6 +318,8 @@ def _source(graph: WorkflowGraph, ref: str) -> tuple[GraphNode, str, str]:
             ports = {"partial": "boolean"}
         case "extract":
             ports = {"result": sender.result_kind}
+        case "subflow":
+            ports = dict(sender.subflow.outputs) if sender.subflow else {}
         case "math" | "mcp":
             ports = {"result": "text" if sender.operation == "mcp" else "integer"}
         case "output" | "note":
@@ -313,6 +329,13 @@ def _source(graph: WorkflowGraph, ref: str) -> tuple[GraphNode, str, str]:
     if port not in ports:
         raise ValueError(f"字段来源 {ref} 已失效")
     return sender, port, ports[port]
+
+
+def output_types(graph: WorkflowGraph, target: str) -> dict:
+    fields = {k: _source(graph, ref)[2] for k, ref in graph.get(target).fields.items()}
+    if {*_PACK_KEYS, "available_boxes"} <= fields.keys():
+        fields["sufficient"] = "boolean"
+    return fields
 
 
 def _dynamic_keys(graph: WorkflowGraph, node: GraphNode) -> dict[str, str]:
@@ -349,6 +372,8 @@ def _validate_config(node: GraphNode, only: bool):
         raise ValueError(f"请填写节点 {node.id} 的名称")
     if op == "extract" and (not node.content.strip() or len(node.content) > 128):
         raise ValueError("请填写 JSON 字段名，最多 128 字")
+    if (op == "subflow") != (node.subflow is not None):
+        raise ValueError("请选择已发布的子流程，仅子流程节点可以绑定流程")
     if op == "mcp" and not node.tool:
         raise ValueError("请选择已检测的 MCP 工具")
     if node.constants:
@@ -400,9 +425,10 @@ def _pack_sources(graph: WorkflowGraph, node: GraphNode):
     if not set(_PACK_KEYS) <= node.fields.keys():
         return
     pack = graph.get(node.fields["boxes"].partition(".")[0])
-    if pack.operation != "pack" or any(
-        node.fields[key] != f"{pack.id}.{key}" for key in _PACK_KEYS
-    ):
+    if (
+        pack.operation != "pack"
+        and not (node.operation == "output" and pack.operation == "subflow")
+    ) or any(node.fields[key] != f"{pack.id}.{key}" for key in _PACK_KEYS):
         raise ValueError("箱数、尾箱杯数和空位须分别来自同一个装箱节点的对应字段")
     if node.operation == "packaging":
         if any(node.fields[k] != pack.fields.get(k) for k in ("cups", "capacity")):
@@ -417,7 +443,15 @@ def _pack_sources(graph: WorkflowGraph, node: GraphNode):
             and graph.get(source.fields.get("source", "").partition(".")[0]).operation
             == "mcp"
         )
-        if not direct and (source.operation != "stock" or port != "available_boxes"):
+        if (
+            not direct
+            and not (
+                source.id == pack.id
+                and source.operation == "subflow"
+                and port == "available_boxes"
+            )
+            and (source.operation != "stock" or port != "available_boxes")
+        ):
             raise ValueError(
                 "可用箱数必须取自核对库存节点或 MCP 回执的 available_boxes 整数字段"
             )
@@ -441,7 +475,8 @@ def _dependencies(
         gate, _, side = node.when.partition(".")
         condition = graph.get(gate)
         if (
-            node.operation not in ("full", "packaging", "text", "agent", "mcp")
+            node.operation
+            not in ("full", "packaging", "text", "agent", "mcp", "subflow")
             or side not in ("yes", "no")
             or condition.operation != "condition"
         ):

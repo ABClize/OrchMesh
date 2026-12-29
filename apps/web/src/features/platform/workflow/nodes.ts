@@ -5,6 +5,7 @@ export const titles: Record<Operation, string> = {
   input: "工作流输入",
   output: "交付结果",
   agent: "智能体",
+  subflow: "子流程",
   mcp: "MCP 工具",
   extract: "提取 JSON 字段",
   text: "文本模板",
@@ -21,6 +22,7 @@ export const operations = Object.keys(titles) as Operation[];
 export const descriptions: Record<Operation, string> = {
   input: "主助手发起工作流前需要收集的字段。",
   output: "将选定的字段交给主助手，作为工作流结果。",
+  subflow: "调用已发布的工作流，按固定版本返回各字段。",
   mcp: "使用个人连接，执行到这里时调用指定工具。",
   extract: "从 JSON 对象中读取一个字段，按指定类型交给下游。",
   agent: "把指令和选定字段交给已发布的智能体，获取文字答复。",
@@ -69,7 +71,9 @@ export const typeNames: Record<Port["type"], string> = {
 export const dynamic = (node: GraphNode) =>
   ["agent", "text", "output"].includes(node.operation);
 export const conditional = (node: GraphNode) =>
-  ["agent", "text", "full", "packaging", "mcp"].includes(node.operation);
+  ["agent", "text", "full", "packaging", "mcp", "subflow"].includes(
+    node.operation,
+  );
 export function validKey(key: string) {
   return (
     /^[a-zA-Z][a-zA-Z0-9_]{0,39}$/.test(key) &&
@@ -77,6 +81,38 @@ export function validKey(key: string) {
     !["prototype", "when", "done", "needs", "add"].includes(key)
   );
 }
+const placeholder = /\{([a-zA-Z][a-zA-Z0-9_]*)\}/g;
+// Drafts and exports contain only regular input mappings. Keep track of
+// fields introduced during this edit, so deleting text never deletes a
+// manual field, an imported mapping, or a wire.
+const generated = Symbol("template parameters");
+type EditableNode = GraphNode & { [generated]?: string[] };
+
+export function contentPatch(
+  node: EditableNode,
+  content: string,
+): Partial<EditableNode> {
+  if (node.operation !== "text") return { content };
+  const fields = { ...node.fields };
+  const names = new Set(Array.from(content.matchAll(placeholder), (m) => m[1]));
+  const implicit = (node[generated] ?? []).filter((key) => {
+    if (fields[key] !== "") return false;
+    if (names.has(key)) return true;
+    delete fields[key];
+    return false;
+  });
+  let size = Object.keys(fields).length;
+  for (const key of names) {
+    if (size >= 32) break;
+    if (validKey(key) && !Object.hasOwn(fields, key)) {
+      fields[key] = "";
+      implicit.push(key);
+      size++;
+    }
+  }
+  return { content, fields, [generated]: implicit };
+}
+
 export function eligibleAgents(node: GraphNode, agents: PublishedAgent[]) {
   return agents.filter(
     (a) =>
@@ -149,15 +185,17 @@ export function orderedEntries(
 export function inputPorts(node: GraphNode): Port[] {
   const ports = dynamic(node)
     ? orderedFields(node.fields).map((k) => port(k, "any"))
-    : node.operation === "mcp"
-      ? Object.entries(node.tool?.parameters ?? {}).map(([key, type]) => ({
-          key,
-          type,
-          label: key + (node.tool?.required.includes(key) ? "" : "（可选）"),
-        }))
-      : Object.entries(inputs[node.operation] ?? {}).map(([k, t]) =>
-          port(k, t),
-        );
+    : node.operation === "subflow"
+      ? Object.entries(node.subflow?.inputs ?? {}).map(([k, t]) => port(k, t))
+      : node.operation === "mcp"
+        ? Object.entries(node.tool?.parameters ?? {}).map(([key, type]) => ({
+            key,
+            type,
+            label: key + (node.tool?.required.includes(key) ? "" : "（可选）"),
+          }))
+        : Object.entries(inputs[node.operation] ?? {}).map(([k, t]) =>
+            port(k, t),
+          );
   if (dynamic(node) && ports.length < 32) ports.push(port("add", "any"));
   if (conditional(node)) ports.push(port("when", "branch"));
   if (!["input", "note"].includes(node.operation))
@@ -168,9 +206,11 @@ export function outputPorts(node: GraphNode): Port[] {
   const data =
     node.operation === "input"
       ? node.inputs
-      : node.operation === "extract"
-        ? { result: node.result_kind ?? "text" }
-        : outputs[node.operation];
+      : node.operation === "subflow"
+        ? node.subflow?.outputs
+        : node.operation === "extract"
+          ? { result: node.result_kind ?? "text" }
+          : outputs[node.operation];
   const ports = Object.entries(data ?? {}).map(([k, t]) => port(k, t));
   if (!["note", "output"].includes(node.operation) && !node.when)
     ports.push(port("done", "control"));
@@ -267,12 +307,19 @@ function incompatible(from: GraphNode, p: Port, to: GraphNode, q: Port) {
   if (to.operation === "packaging" || isPacked(to)) {
     if (
       Object.hasOwn(packOutput, targetKey) &&
-      (from.operation !== "pack" || targetKey !== sourceKey)
+      ((from.operation !== "pack" &&
+        !(to.operation === "output" && from.operation === "subflow")) ||
+        targetKey !== sourceKey)
     )
       return "请选择对应的装箱结果";
     if (
       targetKey === "available_boxes" &&
       from.operation !== "stock" &&
+      !(
+        to.operation === "output" &&
+        from.operation === "subflow" &&
+        sourceKey === "available_boxes"
+      ) &&
       !(
         from.operation === "extract" &&
         from.content === "available_boxes" &&
@@ -439,6 +486,8 @@ export function issues(graph: WorkflowGraph) {
     const warn = (message: string) => errors.push({ id, message });
     if (!node.name.trim()) warn("请填写节点名称");
     if (output && !used.has(id)) warn("未连接到交付结果");
+    if (op === "subflow" && !node.subflow) warn("请选择已发布的工作流");
+    if (op !== "subflow" && node.subflow) warn("此节点不能绑定子流程");
     if (op === "mcp" && !node.tool) warn("请选择已检测的 MCP 工具");
     for (const [key, value] of Object.entries(node.constants ?? {})) {
       const type = node.tool?.parameters[key];
@@ -485,12 +534,23 @@ export function issues(graph: WorkflowGraph) {
     if (["agent", "text", "full"].includes(op) && !node.content?.trim())
       warn(op === "agent" ? "请填写委派说明" : "请填写文本");
     if (op === "text") {
-      const placeholder = /\{([a-zA-Z][a-zA-Z0-9_]*)\}/g;
       const template = node.content ?? "";
       if (/\{[a-zA-Z]/.test(template.replace(placeholder, "")))
         warn("模板引用格式错误，请使用 {字段名}");
-      for (const [, key] of template.matchAll(placeholder))
-        if (!Object.hasOwn(fields, key)) warn("模板参数 " + key + " 未定义");
+      for (const [, key] of template.matchAll(placeholder)) {
+        if (!validKey(key)) {
+          warn("模板参数名 " + key + " 不可用");
+          break;
+        }
+        if (!Object.hasOwn(fields, key)) {
+          warn(
+            Object.keys(fields).length >= 32
+              ? "模板最多 32 个字段，请移除未使用的字段"
+              : "模板参数 " + key + " 未定义",
+          );
+          break;
+        }
+      }
     }
     if (op === "input" && !Object.keys(node.inputs ?? {}).length)
       warn("请添加至少一个输入字段");
@@ -605,7 +665,11 @@ export function editField(
     nodes: graph.nodes.map((n) => {
       if (n.id === node.id) {
         if (input) return { ...n, inputs: change(n.inputs ?? {}, "text") };
-        const next = { ...n, fields: change(n.fields, "") };
+        const next: EditableNode = { ...n, fields: change(n.fields, "") };
+        if (next[generated])
+          next[generated] = next[generated].filter(
+            (key) => key !== from && key !== to,
+          );
         if (n.operation === "text" && from && to && n.content)
           next.content = n.content.replaceAll("{" + from + "}", "{" + to + "}");
         return next;

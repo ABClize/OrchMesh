@@ -7,7 +7,8 @@ import {
   connectionError,
   operations,
 } from "./nodes";
-import type { GraphNode, Port, Operation, WorkflowGraph } from "./types";
+import type { GraphNode, Port, WorkflowGraph } from "./types";
+import { presetOp, presetToken, type Preset } from "./resourcePicker";
 
 export type Socket = { nodeId: string; side: "source" | "target"; key: string };
 export function newConnection(
@@ -22,25 +23,38 @@ export function newConnection(
 
 // Use the same port validation for a proposed component as for a wire
 // between existing components. Each compatible parameter is an explicit choice.
-export function matches(graph: WorkflowGraph, socket: Socket) {
-  const options = new Map<Operation, Port[]>();
+export function matches(
+  graph: WorkflowGraph,
+  socket: Socket,
+  presets: Preset[] = [],
+) {
+  const options = new Map<string, Port[]>();
+  function check(token: string, node: GraphNode) {
+    const draft = { ...graph, nodes: [...graph.nodes, node] };
+    const ports =
+      socket.side === "source" ? inputPorts(node) : outputPorts(node);
+    options.set(
+      token,
+      ports.filter(
+        (port) =>
+          !connectionError(draft, ...newConnection(socket, node.id, port.key)),
+      ),
+    );
+  }
   for (const op of operations) {
     if (
       (op === "input" || op === "output") &&
       graph.nodes.some((n) => n.operation === op)
     )
       continue;
-    const node = createNode(op, 0, 0, graph.nodes);
-    const draft = { ...graph, nodes: [...graph.nodes, node] };
-    const ports =
-      socket.side === "source" ? inputPorts(node) : outputPorts(node);
-    options.set(
-      op,
-      ports.filter(
-        (port) =>
-          !connectionError(draft, ...newConnection(socket, node.id, port.key)),
-      ),
-    );
+    check(op, createNode(op, 0, 0, graph.nodes));
+  }
+  for (const preset of presets) {
+    const op = presetOp(preset);
+    const token = presetToken(preset);
+    // Published assistants use the same dynamic ports as a new agent node.
+    if (op === "agent") options.set(token, options.get(op) ?? []);
+    else check(token, { ...createNode(op, 0, 0, graph.nodes), ...preset });
   }
   return options;
 }

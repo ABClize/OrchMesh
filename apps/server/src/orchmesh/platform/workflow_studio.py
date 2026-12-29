@@ -18,7 +18,7 @@ from ..storage import (
     now_utc,
     utc,
 )
-from . import workflow_resources, workflow_tools
+from . import workflow_resources, workflow_subflows, workflow_tools
 from .admission import admission_session, conversation_model
 from .delivery import available_deliveries
 from .operations import identity
@@ -257,6 +257,7 @@ async def start_trial(manager, session, owner, key, body: WorkflowTrialRequest):
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from None
     grants = await check_bindings(session, owner, release)
+    children = await workflow_subflows.snapshot(session, owner, release)
     chat = Conversation(
         id=str(uuid.uuid4()),
         user_id=owner,
@@ -268,7 +269,11 @@ async def start_trial(manager, session, owner, key, body: WorkflowTrialRequest):
     )
     session.add(chat)
     try:
-        model = conversation_model(manager.settings, chat) if grants else {}
+        model = (
+            conversation_model(manager.settings, chat)
+            if grants or workflow_subflows.needs_model(children)
+            else {}
+        )
     except ValueError as exc:
         raise HTTPException(422, "请先配置可用的模型。") from exc
     task = await enqueue_workflow(
@@ -279,6 +284,7 @@ async def start_trial(manager, session, owner, key, body: WorkflowTrialRequest):
         owner=owner,
         conversation_id=chat.id,
         model=model,
+        children=children,
         limit=manager.settings.max_tasks_per_root,
         request_id=body.request_id,
         body={
@@ -410,8 +416,9 @@ def router(auth, manager):
                 count = await stop_affected(
                     session,
                     manager,
-                    lambda task: (
-                        task.inputs.execution_spec.get("workflow_mcp_id") == grant_id
+                    lambda task: any(
+                        spec.get("workflow_mcp_id") == grant_id
+                        for spec in task.workflow_specs
                     ),
                     owner=user.id,
                 )
@@ -511,6 +518,9 @@ def router(auth, manager):
             direct = await workflow_tools.snapshot(session, user.id, release)
             if any(task.inputs.execution_spec.get(k) != v for k, v in direct.items()):
                 raise HTTPException(409, "MCP 工具授权已变化，请重新试跑。")
+            children = await workflow_subflows.snapshot(session, user.id, release)
+            if children != task.inputs.execution_spec.get("subflows", {}):
+                raise HTTPException(409, "子流程依赖或授权已变化，请重新试跑。")
             if await check_bindings(session, user.id, release) != task.workflow_grants:
                 raise HTTPException(409, "助手授权已变化，请重新试跑。")
             live = await current_version(session, user.id, key, write=True)

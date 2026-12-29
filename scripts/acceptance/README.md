@@ -25,6 +25,13 @@ uv run --directory apps/server --locked python ../../scripts/acceptance/history_
 
 [工作流验收](workflows.py)默认使用脚本模型，覆盖编排单价复算、试跑 27、发布后主助手调用得到 88，以及双账号出货复核、改绑、停止、重启和回报。库存使用本地 MCP 夹具。
 
+[订单包装复核](../../docs/development/workflow-order-acceptance.md)用同一条不点名的业务请求检查发现、审批、MCP、助手使用技能、原对话回报和追问。默认用脚本模型，加 `--live` 会调用付费模型。[子流程验收](workflow_subflows.py)用脚本模型运行父子流程，覆盖审批期间重启、原对话仅一次回报、停止和紧急撤权。库存来自本地测试服务。
+
+```sh
+uv run --directory apps/server --locked python ../../scripts/acceptance/workflow_order.py
+uv run --directory apps/server --locked python ../../scripts/acceptance/workflow_subflows.py
+```
+
 [工作流工具验收](workflow_tools.py)启动临时 PostgreSQL、DBOS 和本地 MCP 接收端。拒绝、过期、撤权及紧急停止应为零派发。外部结果未知时禁止重复写入，确认已知风险也不能据此发布。另在接收端已登记后强停应用，重启后应按原操作号查证一次并回报一次。
 
 ```sh

@@ -8092,6 +8092,7 @@
               "merge",
               "output",
               "agent",
+              "subflow",
               "mcp",
               "extract",
               "text",
@@ -8139,6 +8140,16 @@
             "anyOf": [
               {
                 "$ref": "#/components/schemas/WorkflowTool"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "subflow": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Subflow"
               },
               {
                 "type": "null"
@@ -9816,6 +9827,68 @@
         ],
         "title": "StopTask"
       },
+      "Subflow": {
+        "properties": {
+          "workflow_id": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Workflow Id"
+          },
+          "version_id": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Version Id"
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 100,
+            "title": "Name"
+          },
+          "inputs": {
+            "patternProperties": {
+              "^[a-zA-Z][a-zA-Z0-9_]{0,39}$": {
+                "type": "string",
+                "enum": [
+                  "integer",
+                  "quantity",
+                  "text"
+                ]
+              }
+            },
+            "type": "object",
+            "maxProperties": 32,
+            "title": "Inputs"
+          },
+          "outputs": {
+            "patternProperties": {
+              "^[a-zA-Z][a-zA-Z0-9_]{0,39}$": {
+                "type": "string",
+                "enum": [
+                  "integer",
+                  "text",
+                  "quantity",
+                  "boolean"
+                ]
+              }
+            },
+            "type": "object",
+            "maxProperties": 33,
+            "title": "Outputs"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "workflow_id",
+          "version_id",
+          "name",
+          "inputs",
+          "outputs"
+        ],
+        "title": "Subflow"
+      },
       "SubmissionCreate": {
         "properties": {
           "version": {
@@ -10910,6 +10983,13 @@
       },
       "WorkflowResources": {
         "properties": {
+          "subflows": {
+            "items": {
+              "$ref": "#/components/schemas/Subflow"
+            },
+            "type": "array",
+            "title": "Subflows"
+          },
           "agents": {
             "items": {
               "$ref": "#/components/schemas/AgentResources"
@@ -10934,6 +11014,7 @@
         },
         "type": "object",
         "required": [
+          "subflows",
           "agents",
           "skills",
           "tools"
@@ -10982,6 +11063,11 @@
       },
       "WorkflowStep": {
         "properties": {
+          "private_to_caller": {
+            "type": "boolean",
+            "title": "Private To Caller",
+            "default": false
+          },
           "inputs": {
             "anyOf": [
               {

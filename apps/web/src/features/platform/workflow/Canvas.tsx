@@ -35,7 +35,16 @@ import { Button } from "@/components/ui/button";
 import type { components } from "@/lib/api-schema";
 import type { PublishedAgent } from "../catalog";
 import { CanvasLibrary, componentMime } from "./CanvasLibrary";
-import { resolvePreset, type Preset } from "./resourcePicker";
+import { useLibraryPreferences } from "./LibraryPreferences";
+import {
+  resolvePreset,
+  agentPreset,
+  toolPreset,
+  flowPreset,
+  presetOp,
+  presetToken,
+  type Preset,
+} from "./resourcePicker";
 import { useResources } from "./ToolAccess";
 import { ComponentCard, type CardNode } from "./ComponentCard";
 import {
@@ -153,7 +162,9 @@ function WorkArea({
   onInspect,
   steps,
 }: Props) {
-  const { options: tools } = useResources();
+  const { options: tools, resources } = useResources();
+  const flows = resources?.subflows;
+  const preferences = useLibraryPreferences();
   const view = useReactFlow<CardNode>();
   const pane = useRef<HTMLDivElement>(null);
   const search = useRef<HTMLInputElement>(null);
@@ -176,8 +187,15 @@ function WorkArea({
   const chosen = graph.nodes.filter((n) => ids.includes(n.id));
   const problems = useMemo(() => issues(graph), [graph]);
   const choices = useMemo(
-    () => (active ? matches(graph, active) : undefined),
-    [active, graph],
+    () =>
+      active
+        ? matches(graph, active, [
+            ...agents.map(agentPreset),
+            ...tools.map(toolPreset),
+            ...(flows ?? []).map(flowPreset),
+          ])
+        : undefined,
+    [active, graph, agents, tools, flows],
   );
   const edges = useMemo(() => wires(graph), [graph]);
   const byId = new Map(steps.map((step) => [step.id, step]));
@@ -310,6 +328,7 @@ function WorkArea({
     tell("");
     if (!active) {
       arm({ graph, socket: pin });
+      if (window.innerWidth >= 900) showLibrary(true);
       return;
     }
     arm(undefined);
@@ -364,6 +383,11 @@ function WorkArea({
     preset?: Preset,
   ) {
     if (locked || !operations.includes(op)) return;
+    const token = preset ? presetToken(preset) : op;
+    if ((active || key) && !choices?.get(token)?.some((p) => p.key === key)) {
+      tell("端口已变化，请重新选择");
+      return;
+    }
     if (window.innerWidth < 900) showLibrary(false);
     const { nodes } = graph;
     if (op === "input" || op === "output") {
@@ -420,6 +444,7 @@ function WorkArea({
         ? connect(draft, ...newConnection(active, node.id, key))
         : draft,
     );
+    preferences?.remember(token);
     choose([node.id]);
     selectEdges([]);
     if (!at && nodes.length)
@@ -576,23 +601,17 @@ function WorkArea({
         }}
         onDrop={(ev) => {
           ev.preventDefault();
-          const token = ev.dataTransfer.getData(componentMime);
+          const [token, key] = ev.dataTransfer
+            .getData(componentMime)
+            .split("|");
+          const at = { x: ev.clientX, y: ev.clientY };
           if (token.includes(":")) {
-            const preset = resolvePreset(token, agents, tools);
-            if (preset)
-              insert(
-                preset.tool ? "mcp" : "agent",
-                undefined,
-                { x: ev.clientX, y: ev.clientY },
-                preset,
-              );
+            const preset = resolvePreset(token, agents, tools, flows);
+            if (preset) insert(presetOp(preset), key, at, preset);
+            else tell("组件已不可用，请重新选择");
             return;
           }
-          const [op, key] = token.split(".");
-          insert(op as Operation, key, {
-            x: ev.clientX,
-            y: ev.clientY,
-          });
+          insert(token as Operation, key, at);
         }}
       >
         <ReactFlow<CardNode>

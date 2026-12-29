@@ -1,8 +1,9 @@
 import type { components } from "@/lib/api-schema";
 import type { PublishedAgent } from "../catalog";
-import type { GraphNode } from "./types";
+import type { GraphNode, Port } from "./types";
 
-export type Preset = Pick<GraphNode, "name" | "binding" | "tool">;
+export type Preset = Pick<GraphNode, "name" | "binding" | "tool" | "subflow">;
+type Flow = NonNullable<GraphNode["subflow"]>;
 type Tool = NonNullable<GraphNode["tool"]>;
 type Info = components["schemas"]["WorkflowResources"];
 export const agentPreset = (agent: PublishedAgent): Preset => ({
@@ -14,24 +15,49 @@ export const toolPreset = (tool: Tool): Preset => ({
   tool,
 });
 
+export const flowPreset = (subflow: Flow): Preset => ({
+  name: subflow.name.slice(0, 100),
+  subflow,
+});
+
+export const presetOp = (preset: Preset) =>
+  preset.subflow ? "subflow" : preset.tool ? "mcp" : "agent";
+export const presetToken = (preset: Preset) =>
+  presetOp(preset) +
+  ":" +
+  (preset.subflow?.version_id ??
+    preset.tool?.key ??
+    preset.binding?.version_id);
+
 // Resolve drop data against the current, user-scoped lists. A drag can originate
 // outside the app. Never accept a graph or a binding from the data transfer.
 export function resolvePreset(
   key: string,
   agents: PublishedAgent[],
   tools: Tool[],
+  flows: Flow[] = [],
 ) {
   const agent = agents.find((a) => "agent:" + a.published_version === key);
   if (agent) return agentPreset(agent);
   const tool = tools.find((t) => "mcp:" + t.key === key);
   if (tool) return toolPreset(tool);
+  const flow = flows.find((f) => "subflow:" + f.version_id === key);
+  if (flow) return flowPreset(flow);
 }
 export function picker(
   agents: PublishedAgent[],
   tools: Tool[],
   data: Info | undefined,
   q: string,
+  options?: Map<string, Port[]>,
 ) {
+  const ports = (preset: Preset) => options?.get(presetToken(preset)) ?? [];
+  const available = (preset: Preset) => !options || ports(preset).length > 0;
+  const fieldNames = (preset: Preset, ...fields: Record<string, unknown>[]) =>
+    options
+      ? ports(preset).flatMap((p) => [p.key, p.label])
+      : fields.flatMap((f) => Object.keys(f));
+  agents = agents.filter((a) => available(agentPreset(a)));
   const matches = (...labels: string[]) =>
     labels.join(" ").toLowerCase().includes(q);
   const versions = new Map((data?.agents ?? []).map((a) => [a.version_id, a]));
@@ -40,6 +66,7 @@ export function picker(
   );
   const servers = new Map<string, Tool[]>();
   for (const t of tools) {
+    if (!available(toolPreset(t))) continue;
     const hint = data?.tools?.[t.key];
     if (
       !matches(
@@ -47,7 +74,7 @@ export function picker(
         t.connection,
         t.name,
         hint?.description ?? "",
-        ...Object.keys(t.parameters),
+        ...fieldNames(toolPreset(t), t.parameters),
       )
     )
       continue;
@@ -85,5 +112,14 @@ export function picker(
       ),
     );
   });
-  return { agents: matchedAgents, servers, skills, assistants };
+  const flows = (data?.subflows ?? []).filter(
+    (f) =>
+      available(flowPreset(f)) &&
+      matches(
+        "工作流 子流程 subflow",
+        f.name,
+        ...fieldNames(flowPreset(f), f.inputs, f.outputs),
+      ),
+  );
+  return { agents: matchedAgents, servers, skills, assistants, flows };
 }

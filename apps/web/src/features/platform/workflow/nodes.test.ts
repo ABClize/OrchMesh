@@ -9,7 +9,7 @@ import {
   removeNodes,
   resolvedInputs,
 } from "./nodes";
-import { template } from "./templates";
+import { starters, template } from "./templates";
 
 test("an empty flow can be wired to pack an order and emit all three quantities", () => {
   const g = template("empty");
@@ -170,4 +170,32 @@ test("fixed values skip manual trial inputs, a wire replaces only its own value"
   ]);
   wired.nodes[1].constants = { commit: "false" };
   expect(JSON.stringify(issues(wired))).toContain("固定值");
+});
+
+test("starter templates use fresh graphs and no hidden agent or credential bindings", () => {
+  for (const { key, name } of starters) {
+    const graph = template(key);
+    expect(graph.name).toBe(name + "副本");
+    expect(graph.nodes.length).toBeGreaterThan(2);
+    expect(graph.nodes.every((node) => !node.binding && !node.tool)).toBe(true);
+    if (key === "review" || key === "receipt" || key === "shipping") {
+      for (const node of graph.nodes) {
+        if (["agent", "stock", "packaging"].includes(node.operation))
+          node.binding = { agent_id: "author", version_id: "published" };
+        if (node.operation === "mcp") {
+          node.tool = {
+            key: "c".repeat(64),
+            connection: "warehouse",
+            name: "receipt",
+            parameters: { order: "text" },
+            required: ["order"],
+          };
+          node.fields.order = "input.order";
+        }
+      }
+    }
+    expect(issues(graph)).toEqual([]);
+    graph.nodes[1].name = "修改名称";
+    expect(template(key).nodes[1].name).not.toBe("修改名称");
+  }
 });

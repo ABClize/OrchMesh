@@ -125,6 +125,52 @@ export function ToolFields({
     grantStatus,
   } = useContext(Tools);
   const name = compact ? node.name + "的" : "";
+  if (node.operation === "subflow") {
+    const choices = resources?.subflows ?? [];
+    const pinned = node.subflow;
+    const known = choices.some(
+      (item) =>
+        item.version_id === pinned?.version_id &&
+        item.workflow_id === pinned?.workflow_id,
+    );
+    return (
+      <label>
+        已发布的工作流
+        <NativeSelect
+          className="w-full"
+          size="sm"
+          aria-label={name + "子流程版本"}
+          disabled={disabled || pending}
+          value={pinned?.version_id ?? ""}
+          onChange={(e) => {
+            const selected = choices.find(
+              (item) => item.version_id === e.target.value,
+            );
+            edit({ subflow: selected ?? null, fields: {} });
+          }}
+        >
+          <option value="">选择工作流</option>
+          {pinned && !known && (
+            <option value={pinned.version_id}>
+              {pinned.name} · {pinned.version_id.slice(0, 8)}（已固定）
+            </option>
+          )}
+          {choices.map((item) => (
+            <option key={item.version_id} value={item.version_id}>
+              {item.name} · {item.version_id.slice(0, 8)}
+            </option>
+          ))}
+        </NativeSelect>
+        {!compact && (
+          <span className="text-xs text-muted-foreground">
+            {error
+              ? "暂时无法读取工作流。"
+              : "固定使用所选版本。更换版本会清空本节点的输入连线。子流程须保持上架和授权。"}
+          </span>
+        )}
+      </label>
+    );
+  }
   if (node.operation === "extract")
     return (
       <>

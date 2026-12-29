@@ -10,16 +10,53 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { platformRequest } from "@/lib/platform";
+import { ToolLibrary } from "./ToolAccess";
 import { Canvas } from "./Canvas";
+import { componentMime } from "./CanvasLibrary";
+import { LibraryPreferences } from "./LibraryPreferences";
 import { template } from "./templates";
 import type { WorkflowGraph } from "./types";
 
+vi.mock("@/lib/platform", () => ({ platformRequest: vi.fn() }));
+const assistant = {
+  id: "a",
+  published_version: "a1",
+  name: "仓库助手",
+  description: "查询库存",
+  tools: [],
+  shareable: false,
+};
+const lookup = {
+  name: "lookup",
+  connection: "orders",
+  key: "c".repeat(64),
+  parameters: { order_id: "text", warehouse_id: "text", amount: "integer" },
+  required: ["order_id", "amount"],
+};
+const subflow = {
+  workflow_id: "stock",
+  version_id: "ws1",
+  name: "库存检查",
+  inputs: { sku: "text" },
+  outputs: { count: "integer" },
+};
+
 afterEach(() => {
   cleanup();
+  localStorage.clear();
+  vi.resetAllMocks();
   vi.unstubAllGlobals();
 });
 
-function open(graph: WorkflowGraph, locked = false) {
+function open(graph: WorkflowGraph, locked = false, owner?: string) {
+  vi.stubGlobal(
+    "DOMMatrixReadOnly",
+    class {
+      m22 = 1;
+    },
+  );
   const observed = new Map<Element, Set<() => void>>();
   vi.stubGlobal(
     "ResizeObserver",
@@ -65,14 +102,30 @@ function open(graph: WorkflowGraph, locked = false) {
         selected={id}
         onSelect={choose}
         locked={locked}
-        agents={[]}
+        agents={owner ? [assistant] : []}
         onRun={onRun}
         steps={[]}
       />
     );
   }
-  render(<Editor />);
-  return { onChange, onRun, size };
+  const client = new QueryClient();
+  if (owner) {
+    vi.mocked(platformRequest).mockImplementation(async (path) =>
+      path.endsWith("/tools")
+        ? [lookup]
+        : { subflows: [subflow], agents: [], skills: [] },
+    );
+    render(
+      <QueryClientProvider client={client}>
+        <ToolLibrary enabled draftId="trial">
+          <LibraryPreferences ownerId={owner}>
+            <Editor />
+          </LibraryPreferences>
+        </ToolLibrary>
+      </QueryClientProvider>,
+    );
+  } else render(<Editor />);
+  return { onChange, onRun, size, client };
 }
 
 test("component search adds a note, supports inline edits and removes the selection", () => {
@@ -268,12 +321,6 @@ test("automatic layout leaves dynamic and branch connections intact", () => {
 });
 
 test("initial fit waits for the last card, follows panel resize and respects manual zoom", async () => {
-  vi.stubGlobal(
-    "DOMMatrixReadOnly",
-    class {
-      m22 = 1;
-    },
-  );
   const { size } = open(template("packing"));
   const pane = screen.getByRole("region", { name: "流程画布" });
   const zoom = screen.getByRole("button", { name: "恢复 100%" });
@@ -295,4 +342,117 @@ test("initial fit waits for the last card, follows panel resize and respects man
     await new Promise(requestAnimationFrame);
   });
   expect(zoom).toHaveTextContent("100%");
+});
+
+test("connects the actual tool parameter, a new assistant field and the selected subflow output", async () => {
+  const { onChange } = open(example, false, "alice");
+  fireEvent.click(screen.getByLabelText("订单输出仓库"));
+  fireEvent.click(
+    await screen.findByRole("button", {
+      name: "添加工具 orders / lookup并连接order_id",
+    }),
+  );
+  expect(onChange.mock.lastCall?.[0].nodes.at(-1)).toMatchObject({
+    tool: lookup,
+    fields: { order_id: "start.warehouse" },
+  });
+  fireEvent.click(screen.getByLabelText("订单输出每箱容量"));
+  expect(
+    screen.queryByRole("button", { name: /lookup并连接order_id/ }),
+  ).toBeNull();
+  fireEvent.click(
+    screen.getByRole("button", { name: "添加助手 仓库助手并自动添加字段" }),
+  );
+  expect(onChange.mock.lastCall?.[0].nodes.at(-1)).toMatchObject({
+    binding: { agent_id: "a", version_id: "a1" },
+    fields: { capacity: "start.capacity" },
+  });
+  fireEvent.click(screen.getByLabelText("复核输入每箱容量"));
+  const search = screen.getByRole("searchbox");
+  fireEvent.change(search, { target: { value: "count" } });
+  const data = new Map<string, string>();
+  const dataTransfer = {
+    setData: (key: string, value: string) => data.set(key, value),
+    getData: (key: string) => data.get(key),
+  };
+  fireEvent.dragStart(
+    screen.getByRole("button", { name: "添加子流程 库存检查并连接count" }),
+    { dataTransfer },
+  );
+  expect(data.get(componentMime)).not.toContain("库存检查");
+  fireEvent.drop(screen.getByRole("region", { name: "流程画布" }), {
+    dataTransfer,
+  });
+  const next = onChange.mock.lastCall?.[0];
+  expect(next.nodes.at(-1)).toMatchObject({ operation: "subflow", subflow });
+  expect(next.nodes[1].fields.capacity).toBe("subflow.count");
+});
+
+test("favorites and recent inserts are account scoped and restore only live resources", async () => {
+  const click = (name: string) =>
+    fireEvent.click(screen.getByRole("button", { name }));
+  open(example, false, "alice");
+  fireEvent.click(
+    await screen.findByRole("button", { name: "收藏 工具 orders / lookup" }),
+  );
+  click("收藏 文本模板");
+  click("收藏");
+  expect(screen.queryByRole("button", { name: "添加便签" })).toBeNull();
+  click("添加文本模板");
+  click("添加工具 orders / lookup");
+  click("添加文本模板");
+  click("最近");
+  expect(
+    screen
+      .getAllByRole("button", { name: /^添加(工具 orders|文本模板)/ })
+      .map((b) => b.getAttribute("aria-label")),
+  ).toEqual(["添加文本模板", "添加工具 orders / lookup"]);
+  expect(JSON.stringify(localStorage)).not.toContain("lookup");
+  cleanup();
+  open(example, false, "bob");
+  click("收藏");
+  expect(screen.getByText("点击星标收藏常用组件")).toBeVisible();
+  click("最近");
+  expect(screen.getByText("最近添加的组件会显示在这里")).toBeVisible();
+  cleanup();
+  const { client, onChange } = open(example, false, "alice");
+  click("收藏");
+  await screen.findByRole("button", { name: "添加工具 orders / lookup" });
+  click("收藏 文本模板");
+  expect(screen.queryByRole("button", { name: "添加文本模板" })).toBeNull();
+  click("最近");
+  expect(screen.getByRole("button", { name: "添加文本模板" })).toBeVisible();
+  client.setQueryData(["workflow-tools", "trial"], []);
+  await waitFor(() =>
+    expect(
+      screen.queryByRole("button", { name: "添加工具 orders / lookup" }),
+    ).toBeNull(),
+  );
+  click("收藏");
+  expect(
+    screen.queryByRole("button", { name: "添加工具 orders / lookup" }),
+  ).toBeNull();
+  fireEvent.drop(screen.getByRole("region", { name: "流程画布" }), {
+    dataTransfer: { getData: () => "mcp:" + lookup.key },
+  });
+  expect(onChange).not.toHaveBeenCalled();
+  expect(screen.getByRole("status")).toHaveTextContent("组件已不可用");
+});
+
+test("enter chooses the searched compatible parameter, and a stale drop cannot insert a disconnected resource", async () => {
+  const { onChange } = open(example, false, "alice");
+  fireEvent.click(screen.getByLabelText("订单输出仓库"));
+  const input = screen.getByRole("searchbox");
+  fireEvent.change(input, { target: { value: "warehouse_id" } });
+  await screen.findByRole("button", { name: /lookup并连接warehouse_id/ });
+  fireEvent.keyDown(input, { key: "Enter" });
+  expect(onChange.mock.lastCall?.[0].nodes.at(-1)).toMatchObject({
+    tool: lookup,
+    fields: { warehouse_id: "start.warehouse" },
+  });
+  fireEvent.drop(screen.getByRole("region", { name: "流程画布" }), {
+    dataTransfer: { getData: () => "mcp:" + lookup.key + "|warehouse_id" },
+  });
+  expect(onChange).toHaveBeenCalledTimes(1);
+  expect(screen.getByRole("status")).toHaveTextContent("端口已变化");
 });

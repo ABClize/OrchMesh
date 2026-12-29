@@ -337,7 +337,7 @@ async def delegate_node(
 ) -> str:
     """One creation edge per frozen node, in the same transaction as the wait."""
     token.verify(actor)
-    if not actor.workflow_version_id or actor.id != token.root_id:
+    if not actor.workflow_version_id:
         raise NoLongerActive
 
     async def create(session, actor, data):
@@ -369,6 +369,67 @@ async def delegate_node(
         "workflow_agent",
         request.model_dump(mode="json"),
         create,
+    )
+    return result["task_id"]
+
+
+async def delegate_subflow(
+    session: AsyncSession,
+    service,
+    actor: Task,
+    token: Claim,
+    node_id: str,
+    params: dict,
+) -> str:
+    """Only a workflow executor can dispatch its server-resolved, immutable plan."""
+    from .workflow_catalog import Release, enqueue_workflow
+
+    token.verify(actor)
+    if not actor.workflow_version_id:
+        raise NoLongerActive
+    spec = actor.inputs.execution_spec["subflows"][node_id]
+    release = Release.model_validate(spec["workflow"])
+    body = {
+        "workflow_id": release.workflow_id,
+        "version_id": release.version_id,
+        "inputs": release.input_type.model_validate(params).model_dump(),
+        "workflow_node": node_id,
+        "delivery": "report",
+    }
+
+    async def create(session, actor, data):
+        tree = await _tree(session, actor)
+        limit = tree[actor.root_id].inputs.execution_spec["max_tasks_per_root"]
+        if len(tree) >= limit or await session.scalar(unconfirmed_tasks(actor)):
+            raise PlatformToolError(
+                "LIMIT", "任务数已达上限或有操作尚未核实，无法启动子流程。"
+            )
+        target = await enqueue_workflow(
+            session,
+            service,
+            release,
+            spec["workflow_grants"],
+            owner=actor.owner_id,
+            conversation_id=actor.conversation_id,
+            model=actor.model,
+            limit=limit,
+            children=spec["subflows"],
+            parent=actor,
+            body=body,
+        )
+        session.add(
+            Delegation(
+                caller_id=actor.id,
+                turn_id=token.turn_id,
+                call_id=node_id,
+                target_id=target.id,
+                reused=False,
+            )
+        )
+        return {"task_id": target.id}
+
+    result = await apply_local(
+        session, actor, identity(actor.id, node_id), "workflow_subflow", body, create
     )
     return result["task_id"]
 

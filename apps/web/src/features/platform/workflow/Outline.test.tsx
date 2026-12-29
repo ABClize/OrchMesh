@@ -44,6 +44,7 @@ test("field view preserves zero trial values and can rewire a parameter", () => 
           id: "output",
           name: "交付结果",
           status: "succeeded",
+          private_to_caller: false,
           inputs: { empty_slots: 0 },
         },
       ]}
