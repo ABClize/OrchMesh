@@ -1,0 +1,487 @@
+"""The same graph schema and execution path are used in the editor and chat."""
+
+import pytest
+from pydantic import ValidationError
+
+from orchmesh.platform.workflow_catalog import Release
+from orchmesh.platform.workflow_graph import GraphNode, WorkflowGraph, compile_graph
+
+
+def node(key, operation, **config):
+    return GraphNode(id=key, name=key, operation=operation, x=0, y=0, **config)
+
+
+def graph(*nodes):
+    return WorkflowGraph(name="计算", description="测试", nodes=list(nodes))
+
+
+def packing():
+    return graph(
+        node("start", "input", inputs={"cups": "quantity", "capacity": "quantity"}),
+        node(
+            "count", "pack", fields={"cups": "start.cups", "capacity": "start.capacity"}
+        ),
+        node(
+            "end",
+            "output",
+            fields={
+                "boxes": "count.boxes",
+                "last_box_cups": "count.last_box_cups",
+                "empty_slots": "count.empty_slots",
+            },
+        ),
+    )
+
+
+def test_author_graph_release_round_trips_and_exposes_only_contract():
+    original = compile_graph(packing(), "custom", "v1")
+    restored = Release.model_validate_json(original.model_dump_json())
+    assert restored == original
+    assert restored.target == "end"
+    public = restored.catalog_entry()
+    assert "graph" not in public and "nodes" not in public
+    assert set(public["inputs"]["required"]) == {"cups", "capacity"}
+    assert set(public["outputs"]) == {"boxes", "last_box_cups", "empty_slots"}
+    schema = restored.input_type
+    order = {"cups": 38, "capacity": 9}
+    assert schema.model_validate(order).model_dump() == order
+    for invalid in (True, 0, "38", 10**9 + 1):
+        with pytest.raises(ValidationError):
+            schema.model_validate({**order, "cups": invalid})
+    with pytest.raises(ValidationError):
+        schema.model_validate({**order, "extra": 1})
+
+
+def branches():
+    return graph(
+        node("order", "input", inputs={"cups": "quantity", "capacity": "quantity"}),
+        node(
+            "calc", "pack", fields={"cups": "order.cups", "capacity": "order.capacity"}
+        ),
+        node("gate", "condition", fields={"value": "calc.empty_slots"}),
+        node(
+            "yes_part",
+            "text",
+            when="gate.yes",
+            fields={"count": "calc.empty_slots"},
+            content="补 {count} 位",
+        ),
+        node("no_part", "full", when="gate.no", content="全部装满。"),
+        node(
+            "join", "merge", fields={"yes": "yes_part.advice", "no": "no_part.advice"}
+        ),
+        node("result", "output", fields={"message": "join.advice"}),
+    )
+
+
+def test_only_until_and_branch_routes_are_frozen_at_compile_time():
+    plan = compile_graph(branches(), "test", "v1")
+    by_id = {n.id: n for n in plan.nodes}
+    assert by_id["yes_part"].when == ("gate", True)
+    assert by_id["no_part"].when == ("gate", False)
+    assert by_id["join"].needs == ("no_part", "yes_part")
+    sub = compile_graph(branches(), "test", "v1", scope="until", target="yes_part")
+    assert {n.id for n in sub.nodes} == {"gate", "yes_part", "order", "calc"}
+    lone = compile_graph(branches(), "test", "v1", scope="only", target="calc")
+    assert len(lone.nodes) == 1 and not lone.nodes[0].needs
+    assert (
+        lone.input_type.model_validate(dict(cups=9, capacity=7)).model_dump()[
+            "capacity"
+        ]
+        == 7
+    )
+
+
+@pytest.mark.parametrize(
+    ("key", "update", "error"),
+    [
+        ("calc", {"fields": {"cups": "order.cups"}}, "capacity"),
+        (
+            "calc",
+            {"fields": {"cups": "join.advice", "capacity": "order.capacity"}},
+            "类型",
+        ),
+        ("gate", {"needs": ["join"]}, "循环"),
+        ("gate", {"operator": "**"}, "比较"),
+        ("yes_part", {"when": "gate.no"}, "分支"),
+        ("no_part", {"when": "gate.yes"}, "分支"),
+        ("result", {"fields": {"mistake": "yes_part.advice"}}, "汇合"),
+        ("result", {"fields": {"stale": "calc.amount"}}, "失效"),
+        ("yes_part", {"content": "{unknown}"}, "unknown"),
+        (
+            "join",
+            {"fields": {"yes": "no_part.advice", "no": "yes_part.advice"}},
+            "分支",
+        ),
+        ("gate", {"threshold": 7}, "满箱"),
+    ],
+)
+def test_invalid_wires_and_branch_meanings_are_rejected(key, update, error):
+    flow = branches()
+    flow = flow.model_copy(
+        update={
+            "nodes": [
+                s.model_copy(update=update) if s.id == key else s for s in flow.nodes
+            ]
+        }
+    )
+    with pytest.raises(ValueError, match=error):
+        compile_graph(flow, "test", "v1")
+
+
+async def trial(client, flow, values, **scope):
+    path = "/api/workflows/drafts"
+    created = (
+        (await client.post(path, json=flow.model_dump(mode="json")))
+        .raise_for_status()
+        .json()
+    )
+    route = f"{path}/{created['id']}/trials"
+    payload = {"revision": 1, "request_id": created["id"], "inputs": values, **scope}
+    return (await client.post(route, json=payload)).raise_for_status().json()["id"]
+
+
+@pytest.mark.parametrize(
+    ("cups", "expected", "skipped"),
+    [(38, "补 7 位", "no_part"), (36, "全部装满。", "yes_part")],
+)
+async def test_user_graph_trial_uses_only_mapped_values_and_chosen_branch(
+    app, cups, expected, skipped
+):
+    from contextlib import aclosing
+
+    from conftest import authenticated
+    from test_task_coordination import configure
+    from test_workflows import run_step
+
+    service = configure(app)
+    async with aclosing(await authenticated(app)) as client:
+        tid = await trial(client, branches(), {"cups": cups, "capacity": 9})
+        assert await run_step(service, tid) is None
+        detail = (await client.get(f"/api/tasks/{tid}")).raise_for_status().json()
+        assert detail["status"] == "succeeded"
+        steps = {s["id"]: s for s in detail["workflow_steps"]}
+        assert steps[skipped]["status"] == "skipped"
+        assert steps["result"]["output"] == {"message": expected}
+        assert steps["join"]["inputs"] == {("yes" if cups == 38 else "no"): expected}
+
+
+async def test_trial_single_merge_and_skipped_target(app):
+    from contextlib import aclosing
+
+    from conftest import authenticated
+    from test_task_coordination import configure
+    from test_workflows import run_step
+
+    service = configure(app)
+    async with aclosing(await authenticated(app)) as client:
+        tid = await trial(
+            client, branches(), {"yes": "已完成"}, scope="only", target="join"
+        )
+        assert await run_step(service, tid) is None
+        detail = (await client.get(f"/api/tasks/{tid}")).raise_for_status().json()
+        (result,) = detail["workflow_steps"]
+        assert result["output"] == {"advice": "已完成"}
+        tid = await trial(
+            client,
+            branches(),
+            {"cups": 36, "capacity": 9},
+            scope="until",
+            target="yes_part",
+        )
+        assert await run_step(service, tid) is None
+        detail = (await client.get(f"/api/tasks/{tid}")).raise_for_status().json()
+        assert [s["id"] for s in detail["workflow_steps"]] == [
+            "order",
+            "calc",
+            "gate",
+            "yes_part",
+        ]
+        assert detail["workflow_steps"][-1]["status"] == "skipped"
+        assert "跳过" in detail["result"]
+
+
+def test_integer_arithmetic_failures_and_template_growth_are_bounded():
+    from orchmesh.platform.tool_errors import PlatformToolError
+    from orchmesh.platform.workflow_runtime import compute
+
+    for op, values, error in (
+        ("//", {"a": 9, "b": 0}, "零"),
+        ("*", {"a": 10**9, "b": 2}, "范围"),
+    ):
+        with pytest.raises(PlatformToolError, match=error):
+            compute(node("calc", "math", operator=op), values)
+    with pytest.raises(PlatformToolError, match="过长"):
+        compute(node("word", "text", content="{a}" * 1000), {"a": "字" * 3900})
+    assert compute(
+        node("word", "text", content="{a}"), {"a": "{b}", "b": "已替换"}
+    ) == {"advice": "{b}"}
+
+
+def shipping_graph(bindings):
+    book = branches()
+    order, pack, gate, _, full, merge, _ = book.nodes
+    order.inputs["warehouse"] = "text"
+    stock = node(
+        "supply",
+        "stock",
+        binding=bindings["stock"],
+        fields={"warehouse": "order.warehouse"},
+        needs=["calc"],
+    )
+    amounts = {k: "calc." + k for k in ("boxes", "last_box_cups", "empty_slots")}
+    packaging = node(
+        "yes_part",
+        "packaging",
+        when="gate.yes",
+        binding=bindings["packaging"],
+        fields={**amounts, **pack.fields},
+    )
+    output = node(
+        "deliver",
+        "output",
+        fields={
+            **amounts,
+            "advice": "join.advice",
+            "available_boxes": "supply.available_boxes",
+        },
+    )
+    return graph(order, pack, stock, gate, packaging, full, merge, output)
+
+
+async def test_shipping_trial_joins_verified_inventory_with_separate_agent_result(app):
+    from contextlib import aclosing
+
+    from conftest import authenticated
+    from test_child_delivery import settle
+    from test_task_coordination import series
+    from test_workflows import resume_flow, run_step, shipping_setup
+
+    from orchmesh.platform import artifacts
+    from orchmesh.platform.coordination import claim
+    from orchmesh.platform.lifecycle import finish
+    from orchmesh.platform.operations import local_receipt
+    from orchmesh.storage import Task
+
+    async with aclosing(await authenticated(app)) as client:
+        service, root = await series(app, client, 0)
+        _, bindings = await shipping_setup(service, root, client)
+        flow = shipping_graph(bindings)
+        tid = await trial(
+            client, flow, {"warehouse": "东仓", "cups": 38, "capacity": 9}
+        )
+        pid = await run_step(service, tid)
+        detail = (await client.get(f"/api/tasks/{tid}")).raise_for_status().json()
+        steps = {step["id"]: step for step in detail["workflow_steps"]}
+        assert steps["supply"]["status"] == steps["yes_part"]["status"] == "waiting"
+        assert steps["supply"]["inputs"] == {"warehouse": "东仓"}
+        assert steps["no_part"]["status"] == "skipped"
+        assert "warehouse" not in steps["yes_part"]["inputs"]
+        packaging = steps["yes_part"]["task_id"]
+        inventory = steps["supply"]["task_id"]
+        async with service.db.sessions.begin() as session:
+            token = await claim(session, inventory)
+            task = await session.get(Task, inventory)
+            item = await artifacts.store(
+                service.settings.data_dir,
+                inventory,
+                "inv",
+                0,
+                "stock.json",
+                b'{"available_boxes":0}',
+            )
+            session.add(
+                local_receipt(
+                    task,
+                    "inv",
+                    "present",
+                    {},
+                    {"kind": "orchmesh.files.v1", "files": [item]},
+                )
+            )
+            await session.flush()
+            await settle(session, service, token, "present", item["id"])
+        pid = await resume_flow(service, tid, pid)
+        assert pid
+        async with service.db.sessions.begin() as session:
+            token = await claim(session, packaging)
+            await finish(session, service, token, "succeeded", {"summary": "填充空位"})
+        assert await resume_flow(service, tid, pid) is None
+        detail = (await client.get(f"/api/tasks/{tid}")).raise_for_status().json()
+        assert detail["status"] == "succeeded"
+        assert detail["workflow_steps"][-1]["output"] == {
+            "boxes": 5,
+            "last_box_cups": 2,
+            "empty_slots": 7,
+            "available_boxes": 0,
+            "advice": "填充空位",
+            "sufficient": False,
+        }
+        assert "库存不足" in detail["result"]
+        assert "填充空位" in detail["result"]
+
+
+async def test_same_specialist_can_run_twice_with_separate_inputs_and_receipts(app):
+    from contextlib import aclosing
+
+    from conftest import authenticated
+    from test_task_coordination import series
+    from test_workflows import resume_flow, run_step, shipping_setup
+
+    from orchmesh.platform.coordination import claim
+    from orchmesh.platform.lifecycle import finish
+    from orchmesh.storage import Task
+
+    async with aclosing(await authenticated(app)) as client:
+        service, root = await series(app, client, 0)
+        _, bindings = await shipping_setup(service, root, client)
+        items = {"first": "报价", "second": "复核"}
+        flow = graph(
+            node("start", "input", inputs={"item": "text", "private": "text"}),
+            *(
+                node(
+                    key,
+                    "agent",
+                    content=prompt,
+                    binding=bindings["packaging"],
+                    fields={"product": "start.item"},
+                )
+                for key, prompt in items.items()
+            ),
+            node("end", "output", fields={key: f"{key}.advice" for key in items}),
+        )
+        tid = await trial(client, flow, {"item": "杯子", "private": "保密"})
+        pid = await run_step(service, tid)
+        detail = (await client.get(f"/api/tasks/{tid}")).raise_for_status().json()
+        steps = {s["id"]: s for s in detail["workflow_steps"]}
+        ids = {steps[key]["task_id"] for key in items}
+        assert len(ids) == 2
+        for key, text in items.items():
+            child = steps[key]["task_id"]
+            async with service.db.sessions.begin() as session:
+                token = await claim(session, child)
+                prompt = (await session.get(Task, child)).inputs.request_body["prompt"]
+                assert text in prompt and "杯子" in prompt and "保密" not in prompt
+                await finish(
+                    session, service, token, "succeeded", {"summary": text + "已完成"}
+                )
+        assert await resume_flow(service, tid, pid) is None
+        detail = (await client.get(f"/api/tasks/{tid}")).raise_for_status().json()
+        assert detail["workflow_steps"][-1]["output"] == {
+            "first": "报价已完成",
+            "second": "复核已完成",
+        }
+
+
+async def test_private_delivery_cannot_reach_another_agent_via_template(app):
+    from contextlib import aclosing
+
+    from conftest import authenticated
+    from test_task_coordination import answer_for, question, series
+    from test_workflows import resume_flow, run_step, shipping_setup
+
+    from orchmesh.platform.coordination import claim
+    from orchmesh.platform.lifecycle import advance, finish
+    from orchmesh.platform.pauses import pause
+
+    async with aclosing(await authenticated(app)) as client:
+        service, root = await series(app, client, 0)
+        _, bindings = await shipping_setup(service, root, client)
+        flow = graph(
+            node("start", "input", inputs={"item": "text"}),
+            node(
+                "collect",
+                "agent",
+                content="确认地区",
+                binding=bindings["packaging"],
+                fields={"product": "start.item"},
+            ),
+            node(
+                "brief",
+                "text",
+                content="地区 {place}",
+                fields={"place": "collect.advice"},
+            ),
+            node(
+                "send",
+                "agent",
+                content="报价",
+                binding=bindings["packaging"],
+                fields={"context": "brief.advice"},
+            ),
+            node("end", "output", fields={"price": "send.advice"}),
+        )
+        tid = await trial(client, flow, {"item": "杯子"})
+        pid = await run_step(service, tid)
+        detail = (await client.get(f"/api/tasks/{tid}")).raise_for_status().json()
+        child = detail["workflow_steps"][1]["task_id"]
+        async with service.db.sessions.begin() as session:
+            token = await claim(session, child)
+            ask = await pause(session, token, [question()])
+        (
+            await client.post(f"/api/tasks/{child}/answers", json=answer_for(ask))
+        ).raise_for_status()
+        async with service.db.sessions.begin() as session:
+            decision = await advance(session, service, child, ask)
+            await finish(
+                session, service, decision.token, "succeeded", {"summary": "华东"}
+            )
+        await resume_flow(service, tid, pid)
+        detail = (await client.get(f"/api/tasks/{tid}")).raise_for_status().json()
+        assert detail["status"] == "failed"
+        send = next(row for row in detail["workflow_steps"] if row["id"] == "send")
+        assert send["task_id"] is None and "私有" in send["error"]
+
+
+@pytest.mark.parametrize(
+    "name", ["constructor", "__proto__", "prototype", "toString", "needs", "add"]
+)
+def test_reserved_names_are_not_accepted_in_port_maps(name):
+    with pytest.raises(ValidationError):
+        node("message", "input", inputs={name: "text"})
+
+
+def test_input_boundaries_are_specific_to_the_selected_execution_scope():
+    flow = graph(
+        node("task", "input", inputs={"customer": "text"}),
+        node("example", "full", content="固定"),
+    )
+    plan = compile_graph(flow, "test", "v1", scope="until", target="example")
+    assert plan.input_type.model_validate({}).model_dump() == {}
+    plan = compile_graph(flow, "test", "v1", scope="until", target="task")
+    with pytest.raises(ValidationError):
+        plan.input_type.model_validate({"customer": "name\x00"})
+    huge = graph(
+        node(
+            "task", "input", inputs={"a": "text", "b": "text", "c": "text", "d": "text"}
+        )
+    )
+    plan = compile_graph(huge, "test", "v1", scope="only", target="task")
+    with pytest.raises(ValidationError):
+        plan.input_type.model_validate(dict.fromkeys("abcd", "x" * 4000))
+
+
+def test_malformed_template_is_not_silently_shown_as_literal():
+    draft = graph(node("template", "text", fields={"a": "input.a"}, content="结果 {a"))
+    with pytest.raises(ValueError, match="模板"):
+        compile_graph(draft, "test", "v1", scope="only", target="template")
+
+
+async def test_output_does_not_credit_an_assistant_for_author_text(app):
+    from contextlib import aclosing
+
+    from conftest import authenticated
+    from test_task_coordination import configure
+    from test_workflows import run_step
+
+    service = configure(app)
+    flow = packing()
+    flow.get("end").fields["advice"] = "copy.advice"
+    flow.nodes.append(node("copy", "full", content="门店自提"))
+    async with aclosing(await authenticated(app)) as client:
+        tid = await trial(client, flow, {"cups": 38, "capacity": 9})
+        await run_step(service, tid)
+        detail = (await client.get(f"/api/tasks/{tid}")).raise_for_status().json()
+        assert detail["status"] == "succeeded"
+        assert "门店自提" in detail["result"]
+        assert "包装助手" not in detail["result"]

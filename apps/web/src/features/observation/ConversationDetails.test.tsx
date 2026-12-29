@@ -1635,3 +1635,44 @@ test("an explicit background assignment opens its own history even after a newer
     ),
   );
 });
+
+test("workflow shows the exact version and node outputs without a fake model turn", async () => {
+  graph.calls = [
+    first,
+    {
+      ...child,
+      kind: "background",
+      workflow_id: "packing",
+      version_id: "packing-v1",
+      parent_id: null,
+      root_id: child.id,
+      background_for: first.id,
+      name: "装箱复核",
+      status: "succeeded",
+    },
+    second,
+  ];
+  taskOverrides[child.id] = {
+    result: "5 箱，尾箱 2 杯，空 7 位。",
+    workflow_steps: [
+      {
+        id: "input",
+        name: "校验订单",
+        status: "succeeded",
+        output: { cups: 38, capacity: 9 },
+      },
+      {
+        id: "packing",
+        name: "计算装箱",
+        status: "succeeded",
+        output: { boxes: 5 },
+      },
+    ],
+  };
+  mount({ conversationId: "conversation", taskId: child.id });
+  const steps = await screen.findByRole("region", { name: "工作流执行记录" });
+  expect(steps).toHaveTextContent("packing-v1");
+  expect(steps).toHaveTextContent("计算装箱");
+  expect(steps).toHaveTextContent("尾箱 2 杯");
+  expect(steps).toHaveTextContent("38");
+});

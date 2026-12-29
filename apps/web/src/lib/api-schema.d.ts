@@ -719,6 +719,165 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/workflows": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** List Workflows */
+    get: operations["list_workflows_api_workflows_get"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/workflows/shipping": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Publish Shipping
+     * @description Publish only the predefined private template. No client-supplied graph.
+     */
+    post: operations["publish_shipping_api_workflows_shipping_post"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/workflows/drafts": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** Drafts */
+    get: operations["drafts_api_workflows_drafts_get"];
+    put?: never;
+    /** Create */
+    post: operations["create_api_workflows_drafts_post"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/workflows/drafts/{key}": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** Read */
+    get: operations["read_api_workflows_drafts__key__get"];
+    /** Save */
+    put: operations["save_api_workflows_drafts__key__put"];
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/workflows/drafts/{key}/trials": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** Runs */
+    get: operations["runs_api_workflows_drafts__key__trials_get"];
+    put?: never;
+    /** Run */
+    post: operations["run_api_workflows_drafts__key__trials_post"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/workflows/drafts/{key}/versions": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** History */
+    get: operations["history_api_workflows_drafts__key__versions_get"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/workflows/drafts/{key}/publish": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Publish */
+    post: operations["publish_api_workflows_drafts__key__publish_post"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/workflows/drafts/{key}/unpublish": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Unpublish */
+    post: operations["unpublish_api_workflows_drafts__key__unpublish_post"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/workflows/drafts/{key}/archive": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Archive */
+    post: operations["archive_api_workflows_drafts__key__archive_post"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/conversations/{conversation_id}/inputs": {
     parameters: {
       query?: never;
@@ -1527,6 +1686,13 @@ export interface components {
       /** Arguments */
       arguments: string;
     };
+    /** Binding */
+    Binding: {
+      /** Agent Id */
+      agent_id: string;
+      /** Version Id */
+      version_id: string;
+    };
     /** Body_login_api_login_access_token_post */
     Body_login_api_login_access_token_post: {
       /** Grant Type */
@@ -1831,6 +1997,29 @@ export interface components {
       /** Request Id */
       request_id: string;
     };
+    /** DraftDocument */
+    DraftDocument: {
+      /** Id */
+      id: string;
+      /** Name */
+      name: string;
+      /** Description */
+      description: string;
+      /** Revision */
+      revision: number;
+      /** Candidate Id */
+      candidate_id: string;
+      /** Current Version */
+      current_version: string | null;
+      /** Archived */
+      archived: boolean;
+      /**
+       * Updated At
+       * Format: date-time
+       */
+      updated_at: string;
+      graph: components["schemas"]["WorkflowGraph"];
+    };
     /** DraftFile */
     DraftFile: {
       /** Version */
@@ -1839,6 +2028,39 @@ export interface components {
       path: string;
       /** Content */
       content: string;
+    };
+    /** DraftSummary */
+    DraftSummary: {
+      /** Id */
+      id: string;
+      /** Name */
+      name: string;
+      /** Description */
+      description: string;
+      /** Revision */
+      revision: number;
+      /** Candidate Id */
+      candidate_id: string;
+      /** Current Version */
+      current_version: string | null;
+      /** Archived */
+      archived: boolean;
+      /**
+       * Updated At
+       * Format: date-time
+       */
+      updated_at: string;
+    };
+    /** DraftUpdate */
+    DraftUpdate: {
+      /** Revision */
+      revision: number;
+      graph: components["schemas"]["WorkflowGraph"];
+      /**
+       * Reset
+       * @default false
+       */
+      reset: boolean;
     };
     /** EditDraft */
     EditDraft: {
@@ -1910,6 +2132,73 @@ export interface components {
       content: string;
       /** Revision */
       revision: string;
+    };
+    /** GraphNode */
+    GraphNode: {
+      /** Id */
+      id: string;
+      /** Name */
+      name: string;
+      /**
+       * Operation
+       * @enum {string}
+       */
+      operation:
+        | "input"
+        | "pack"
+        | "condition"
+        | "stock"
+        | "packaging"
+        | "full"
+        | "merge"
+        | "output"
+        | "agent"
+        | "text"
+        | "math"
+        | "note";
+      /**
+       * X
+       * @default 0
+       */
+      x: number;
+      /**
+       * Y
+       * @default 0
+       */
+      y: number;
+      /** Fields */
+      fields?: {
+        [key: string]: string;
+      };
+      binding?: components["schemas"]["Binding"] | null;
+      /**
+       * Content
+       * @default
+       */
+      content: string;
+      /**
+       * Threshold
+       * @default 0
+       */
+      threshold: number;
+      /**
+       * Operator
+       * @default >
+       */
+      operator: string;
+      /** Inputs */
+      inputs?: {
+        [key: string]: "integer" | "quantity" | "text";
+      };
+      /** When */
+      when?: string | null;
+      /** Needs */
+      needs?: string[];
+      /**
+       * Collapsed
+       * @default false
+       */
+      collapsed: boolean;
     };
     /** HTTPValidationError */
     HTTPValidationError: {
@@ -2084,6 +2373,17 @@ export interface components {
       /** Acknowledged */
       acknowledged: boolean;
     };
+    /** PreviousAccess */
+    PreviousAccess: {
+      /** Agent Id */
+      agent_id: string;
+      /** Version Id */
+      version_id: string;
+      /** Name */
+      name: string;
+      /** Grant Id */
+      grant_id: string;
+    };
     /** ProjectRead */
     ProjectRead: {
       /**
@@ -2137,6 +2437,13 @@ export interface components {
       expected_revision: number;
       /** Trial Task Id */
       trial_task_id: string;
+    };
+    /** Publish */
+    Publish: {
+      /** Revision */
+      revision: number;
+      /** Proof Id */
+      proof_id: string;
     };
     /** QuestionCard */
     QuestionCard: {
@@ -2221,6 +2528,11 @@ export interface components {
       tool: string;
       /** Operation Id */
       operation_id: string;
+    };
+    /** Revision */
+    Revision: {
+      /** Revision */
+      revision: number;
     };
     /** RevisionCheck */
     RevisionCheck: {
@@ -2373,6 +2685,13 @@ export interface components {
       /** Finished At */
       finished_at: string | null;
     };
+    /** ShippingPublication */
+    ShippingPublication: {
+      stock: components["schemas"]["Binding"];
+      packaging: components["schemas"]["Binding"];
+      /** Expected Version Id */
+      expected_version_id?: string | null;
+    };
     /** SkillBinding */
     SkillBinding: {
       /** Id */
@@ -2486,6 +2805,8 @@ export interface components {
       agent_id: string | null;
       /** Version Id */
       version_id: string | null;
+      /** Workflow Id */
+      workflow_id?: string | null;
       /** Name */
       name: string;
       /** Prompt */
@@ -2512,6 +2833,8 @@ export interface components {
       reasons?: string[];
       /** Reused Tasks */
       reused_tasks?: string[];
+      /** Workflow Steps */
+      workflow_steps?: components["schemas"]["WorkflowStep"][];
       /** Messages */
       messages: {
         [key: string]: unknown;
@@ -2556,6 +2879,8 @@ export interface components {
       agent_id: string | null;
       /** Version Id */
       version_id: string | null;
+      /** Workflow Id */
+      workflow_id?: string | null;
       /** Name */
       name: string;
       /** Prompt */
@@ -2700,6 +3025,21 @@ export interface components {
       /** Expected Published Version */
       expected_published_version: string;
     };
+    /** WorkflowBinding */
+    WorkflowBinding: {
+      /** Agent Id */
+      agent_id: string;
+      /** Version Id */
+      version_id: string;
+      /** Node Id */
+      node_id: string;
+      /** Name */
+      name: string;
+      /** Needs Consent */
+      needs_consent: boolean;
+      /** Available */
+      available: boolean;
+    };
     /** WorkflowCheck */
     WorkflowCheck: {
       /** Id */
@@ -2710,6 +3050,123 @@ export interface components {
       app_version: string | null;
       /** Updated At */
       updated_at: string | null;
+    };
+    /** WorkflowGraph */
+    WorkflowGraph: {
+      /** Name */
+      name: string;
+      /**
+       * Description
+       * @default
+       */
+      description: string;
+      /** Nodes */
+      nodes: components["schemas"]["GraphNode"][];
+    };
+    /** WorkflowInfo */
+    WorkflowInfo: {
+      /** Workflow Id */
+      workflow_id: string;
+      /** Version Id */
+      version_id: string;
+      /** Name */
+      name: string;
+      /** Description */
+      description: string;
+      /** Bindings */
+      bindings: components["schemas"]["WorkflowBinding"][];
+      /** Available */
+      available: boolean;
+      /** Previous Access */
+      previous_access?: components["schemas"]["PreviousAccess"][];
+    };
+    /** WorkflowSnapshot */
+    WorkflowSnapshot: {
+      /** Id */
+      id: string;
+      graph: components["schemas"]["WorkflowGraph"];
+      /** Current */
+      current: boolean;
+      /**
+       * Created At
+       * Format: date-time
+       */
+      created_at: string;
+      /** Proof Id */
+      proof_id: string | null;
+    };
+    /** WorkflowStep */
+    WorkflowStep: {
+      /** Inputs */
+      inputs?: {
+        [key: string]: unknown;
+      } | null;
+      /** Started At */
+      started_at?: string | null;
+      /** Finished At */
+      finished_at?: string | null;
+      /** Id */
+      id: string;
+      /** Name */
+      name: string;
+      /** Status */
+      status: string;
+      /** Output */
+      output?: {
+        [key: string]: unknown;
+      } | null;
+      /** Task Id */
+      task_id?: string | null;
+      /** Error */
+      error?: string | null;
+    };
+    /** WorkflowTrial */
+    WorkflowTrial: {
+      /** Id */
+      id: string;
+      /** Candidate Id */
+      candidate_id: string;
+      /** Conversation Id */
+      conversation_id: string;
+      /**
+       * Scope
+       * @enum {string}
+       */
+      scope: "whole" | "only" | "until";
+      /** Target */
+      target: string | null;
+      /** Inputs */
+      inputs: {
+        [key: string]: unknown;
+      };
+      /** Status */
+      status: string;
+      /**
+       * Created At
+       * Format: date-time
+       */
+      created_at: string;
+      /** Result */
+      result: string | null;
+    };
+    /** WorkflowTrialRequest */
+    WorkflowTrialRequest: {
+      /** Revision */
+      revision: number;
+      /** Request Id */
+      request_id: string;
+      /**
+       * Scope
+       * @default whole
+       * @enum {string}
+       */
+      scope: "whole" | "only" | "until";
+      /** Target */
+      target?: string | null;
+      /** Inputs */
+      inputs: {
+        [key: string]: string | number | boolean;
+      };
     };
   };
   responses: never;
@@ -4030,7 +4487,9 @@ export interface operations {
   };
   preview_access_api_agents__agent_id__mcp_access_get: {
     parameters: {
-      query?: never;
+      query?: {
+        version_id?: string | null;
+      };
       header?: never;
       path: {
         agent_id: string;
@@ -4379,7 +4838,9 @@ export interface operations {
   };
   unpublish_api_agents__agent_id__unpublish_post: {
     parameters: {
-      query?: never;
+      query?: {
+        emergency?: boolean;
+      };
       header?: never;
       path: {
         agent_id: string;
@@ -4670,6 +5131,382 @@ export interface operations {
           "application/json": {
             [key: string]: unknown;
           };
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["HTTPValidationError"];
+        };
+      };
+    };
+  };
+  list_workflows_api_workflows_get: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["WorkflowInfo"][];
+        };
+      };
+    };
+  };
+  publish_shipping_api_workflows_shipping_post: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["ShippingPublication"];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": {
+            [key: string]: unknown;
+          };
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["HTTPValidationError"];
+        };
+      };
+    };
+  };
+  drafts_api_workflows_drafts_get: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["DraftSummary"][];
+        };
+      };
+    };
+  };
+  create_api_workflows_drafts_post: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["WorkflowGraph"];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["DraftDocument"];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["HTTPValidationError"];
+        };
+      };
+    };
+  };
+  read_api_workflows_drafts__key__get: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        key: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["DraftDocument"];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["HTTPValidationError"];
+        };
+      };
+    };
+  };
+  save_api_workflows_drafts__key__put: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        key: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["DraftUpdate"];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["DraftDocument"];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["HTTPValidationError"];
+        };
+      };
+    };
+  };
+  runs_api_workflows_drafts__key__trials_get: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        key: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["WorkflowTrial"][];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["HTTPValidationError"];
+        };
+      };
+    };
+  };
+  run_api_workflows_drafts__key__trials_post: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        key: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["WorkflowTrialRequest"];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      202: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["WorkflowTrial"];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["HTTPValidationError"];
+        };
+      };
+    };
+  };
+  history_api_workflows_drafts__key__versions_get: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        key: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["WorkflowSnapshot"][];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["HTTPValidationError"];
+        };
+      };
+    };
+  };
+  publish_api_workflows_drafts__key__publish_post: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        key: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["Publish"];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["DraftDocument"];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["HTTPValidationError"];
+        };
+      };
+    };
+  };
+  unpublish_api_workflows_drafts__key__unpublish_post: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        key: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["Revision"];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["DraftDocument"];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["HTTPValidationError"];
+        };
+      };
+    };
+  };
+  archive_api_workflows_drafts__key__archive_post: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        key: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["Revision"];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["DraftDocument"];
         };
       };
       /** @description Validation Error */

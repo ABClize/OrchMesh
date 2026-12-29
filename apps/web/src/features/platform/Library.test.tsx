@@ -80,7 +80,7 @@ afterEach(() => {
   useChat.getState().reset();
   vi.resetAllMocks();
 });
-function page(entry = agent, trials = successful_trials) {
+function page(entry = agent, trials = successful_trials, market = [published]) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity } },
   });
@@ -91,7 +91,7 @@ function page(entry = agent, trials = successful_trials) {
       return { id: "trial-one" };
     if (path === "/conversations") return [];
     if (path.endsWith("/mcp")) return [];
-    if (path === "/agents") return [published];
+    if (path === "/agents") return market;
     if (path === `/agents/${entry.id}`)
       return { ...entry, successful_trials: trials, mcp_names: ["报表"] };
     return [entry];
@@ -392,3 +392,94 @@ test.each([false, true])(
       expect(screen.getByText(/已请求停止 2 组任务/)).toBeVisible();
   },
 );
+
+test("private shipping template binds exactly the selected published versions", async () => {
+  const stock = {
+    ...published,
+    id: "stock",
+    name: "库存助手",
+    published_version: "stock-v3",
+    mcp_count: 1,
+  };
+  page(agent, successful_trials, [published, stock]);
+  vi.mocked(platformRequest).mockImplementation(async (path, method) => {
+    if (path === "/agents") return [published, stock];
+    if (path === "/workflows")
+      return [
+        {
+          workflow_id: "packing",
+          name: "装箱复核",
+          version_id: "packing-v1",
+          description: "计算箱数",
+          bindings: [],
+          available: true,
+        },
+      ];
+    if (path === "/workflows/shipping" && method === "POST")
+      return { version_id: "ship-v1" };
+    return [];
+  });
+  fireEvent.mouseDown(screen.getByRole("tab", { name: "工作流" }), {
+    button: 0,
+  });
+  expect(await screen.findByText("装箱复核")).toBeVisible();
+  const select = await screen.findByRole("combobox", { name: "库存助手" });
+  fireEvent.change(select, { target: { value: "stock-v3" } });
+  fireEvent.change(screen.getByRole("combobox", { name: "包装助手" }), {
+    target: { value: "published" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "启用出货复核" }));
+  await waitFor(() =>
+    expect(platformRequest).toHaveBeenCalledWith(
+      "/workflows/shipping",
+      "POST",
+      {
+        stock: { agent_id: "stock", version_id: "stock-v3" },
+        packaging: { agent_id: "research-agent", version_id: "published" },
+        expected_version_id: null,
+      },
+    ),
+  );
+});
+
+test("a grant from a previous shipping release can be revoked without offering to authorize it again", async () => {
+  page(agent, successful_trials, [published]);
+  vi.mocked(platformRequest).mockImplementation(async (path) => {
+    if (path === "/agents") return [published];
+    if (path === "/workflows")
+      return [
+        {
+          workflow_id: "shipping",
+          version_id: "ship-v2",
+          name: "出货复核",
+          description: "",
+          bindings: [],
+          available: true,
+          previous_access: [
+            {
+              agent_id: "stock",
+              name: "旧库存助手",
+              version_id: "stock-v3",
+              grant_id: "grant-old",
+            },
+          ],
+        },
+      ];
+    if (path === "/agents/stock/mcp-access?grant_id=grant-old")
+      return { stopping: 0 };
+    return [];
+  });
+  fireEvent.mouseDown(screen.getByRole("tab", { name: "工作流" }), {
+    button: 0,
+  });
+  fireEvent.click(await screen.findByRole("button", { name: "管理旧版授权" }));
+  expect(screen.getByRole("dialog")).toHaveTextContent("stock-v3");
+  expect(screen.queryByRole("button", { name: "授权此版本" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "撤销授权" }));
+  await waitFor(() =>
+    expect(platformRequest).toHaveBeenCalledWith(
+      "/agents/stock/mcp-access?grant_id=grant-old",
+      "DELETE",
+    ),
+  );
+});

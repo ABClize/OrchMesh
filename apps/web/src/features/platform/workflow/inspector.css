@@ -1,0 +1,156 @@
+.omfi {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+  color: var(--foreground);
+  background: var(--background);
+  font-size: 13px;
+}
+.omfi header,
+.omfi footer,
+.omfi h3,
+.omfi-row,
+.omfi-field > div:first-child {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.omfi header,
+.omfi footer {
+  padding: 14px 16px;
+  flex-shrink: 0;
+}
+.omfi header {
+  border-bottom: 1px solid var(--border);
+}
+.omfi header h2 {
+  font-size: 14px;
+  font-weight: 600;
+  flex: 1;
+}
+.omfi footer {
+  border-top: 1px solid var(--border);
+}
+.omfi footer button {
+  flex: 1;
+}
+.omfi-scroll {
+  min-height: 0;
+  overflow-y: auto;
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+.omfi fieldset {
+  min-width: 0;
+}
+.omfi section {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  padding: 16px;
+}
+.omfi section + section {
+  border-top: 1px solid var(--border);
+}
+.omfi h3,
+.omfi strong {
+  font-weight: 500;
+}
+.omfi h3 {
+  font-weight: 600;
+}
+.omfi p,
+.omfi code,
+.omfi small {
+  color: var(--muted-foreground);
+  font-size: 12px;
+  line-height: 1.6;
+}
+.omfi small {
+  margin-left: auto;
+  white-space: nowrap;
+}
+.omfi label,
+.omfi-field {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+}
+.omfi label {
+  font-weight: 500;
+}
+.omfi :is(input, select, textarea) {
+  width: 100%;
+  min-width: 0;
+  border-radius: 8px;
+  font-weight: 400;
+  font-size: 13px;
+}
+.omfi :is(select, input) {
+  height: 32px;
+}
+.omfi textarea {
+  max-height: 260px;
+}
+.omfi .omfi-error {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  color: var(--destructive);
+}
+.omfi .omfi-error svg {
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+.omfi .omfi-key {
+  display: grid;
+  gap: 6px;
+}
+.omfi .omfi-evidence {
+  border-bottom: 1px solid var(--border);
+  background: var(--sidebar);
+}
+.omfi-evidence h3 span {
+  font-weight: 500;
+  color: var(--muted-foreground);
+}
+.omfi-evidence h3 [data-status="succeeded"] {
+  color: var(--success);
+}
+.omfi-evidence h3 [data-status="waiting"] {
+  color: var(--warning);
+}
+.omfi-evidence h3 [data-status="failed"] {
+  color: var(--destructive);
+}
+.omfi-evidence h4 {
+  font-weight: 500;
+  margin-bottom: 6px;
+}
+.omfi-evidence dl {
+  display: grid;
+  gap: 4px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--card);
+}
+.omfi-evidence dl > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  justify-content: space-between;
+}
+.omfi-evidence dt {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--muted-foreground);
+}
+.omfi-evidence dd {
+  white-space: pre-wrap;
+  font-variant-numeric: tabular-nums;
+}

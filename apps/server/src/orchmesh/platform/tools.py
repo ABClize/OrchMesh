@@ -40,6 +40,8 @@ def functions(group: Group, allowed: BuiltinTools) -> tuple[Tool[RunDeps], ...]:
         case "basic":
             if allowed.background:
                 tools.add_function(collaboration_tools.start_background_task)
+                tools.add_function(collaboration_tools.discover_workflows)
+                tools.add_function(collaboration_tools.start_background_workflow)
                 tools.add_function(collaboration_tools.list_background_tasks)
                 tools.add_function(collaboration_tools.answer_background_question)
                 tools.add_function(collaboration_tools.send_background_message)

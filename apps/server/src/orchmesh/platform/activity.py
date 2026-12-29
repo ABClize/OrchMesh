@@ -102,6 +102,7 @@ async def activity(db: Database, owner: UUID) -> list[ActivityItem]:
                 Task.parent_id.is_(None),
                 Conversation.user_id == owner,
                 Conversation.archived.is_(False),
+                Conversation.workflow_draft_id.is_(None),
                 Conversation.legacy.is_(False),
             )
         )

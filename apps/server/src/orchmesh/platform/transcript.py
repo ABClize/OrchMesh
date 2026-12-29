@@ -325,6 +325,8 @@ async def task_steps(session, task: Task, live=None) -> list[dict]:
 
 
 async def display(session, task: Task, live=None) -> list[dict]:
+    if task.workflow_version_id:
+        return []
     steps = await task_steps(session, task, live)
     if task.legacy:
         return steps
@@ -373,7 +375,11 @@ async def stream(ctx, events):
 
 
 async def effective_prompt(session, task):
-    if task.legacy or session.get_bind().dialect.name != "postgresql":
+    if (
+        task.workflow_version_id
+        or task.legacy
+        or session.get_bind().dialect.name != "postgresql"
+    ):
         return None
     root = await (await store(session)).load(task.session_id, scope=str(task.owner_id))
     if not root:

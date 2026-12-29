@@ -132,6 +132,7 @@ def router(settings, auth, db):
                 t.model.get("key", "default") == profile.key
                 or (body.make_default and "key" not in t.model)
                 for t in active
+                if not t.workflow_version_id or t.model
             ):
                 raise HTTPException(
                     409, "该模型仍有运行或等待中的任务，请结束后再编辑。"

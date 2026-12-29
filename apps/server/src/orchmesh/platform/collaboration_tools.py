@@ -281,3 +281,48 @@ async def send_background_message(
     return await background.supplement(
         ctx.deps.app, ctx.deps.turn.token, operation_key(ctx), task_id, message
     )
+
+
+async def discover_workflows(
+    ctx: RunContext[RunDeps],
+    query: Keywords = "",
+    limit: PageSize = 5,
+    offset: PageOffset = 0,
+) -> dict:
+    """Find callable published workflows by name or ID, including required inputs.
+
+    Browse with an empty query. Discovery never starts a run.
+    """
+    from .workflow_catalog import discover
+
+    async with ctx.deps.app.db.sessions.begin() as session:
+        actor = await authorized(session, ctx.deps.turn.token, collaboration=True)
+        if not background.can_dispatch(actor):
+            raise HTTPException(403, "只有正式对话的主助手可以查询工作流。")
+        return await discover(session, actor.owner_id, query, limit, offset)
+
+
+async def start_background_workflow(
+    ctx: RunContext[RunDeps],
+    workflow_id: Annotated[str, Field(min_length=1, max_length=64)],
+    version_id: Annotated[str, Field(min_length=1, max_length=64)],
+    inputs: dict,
+    title: ShareTitle | None = None,
+    input_ids: list[str] | None = None,
+) -> dict:
+    """Dispatch a discovered workflow. Supply only its declared inputs.
+
+    Ask for missing fields before dispatch. Never invent inputs or substitute an agent.
+    The receipt means accepted only. Return to chat immediately. Results arrive later.
+    """
+    from .workflow_catalog import WorkflowRequest
+
+    request = WorkflowRequest(
+        workflow_id=workflow_id,
+        version_id=version_id,
+        inputs=inputs,
+        input_ids=input_ids or [],
+    )
+    return await background.start(
+        ctx.deps.app, ctx.deps.turn.token, operation_key(ctx), request, title
+    )

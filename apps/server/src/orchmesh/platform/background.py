@@ -11,6 +11,7 @@ from sqlalchemy.orm import defer
 from ..model_registry import lock_model_catalog
 from ..prompt_settings import read_prompts
 from ..storage import Conversation, PendingAction, Task, TaskInput, User
+from . import workflow_catalog
 from .admission import (
     ExecutionSpec,
     Submission,
@@ -38,7 +39,11 @@ def can_dispatch(task: Task) -> bool:
 
 
 async def start(
-    service, token: Claim, key: str, request: Submission, title: str | None = None
+    service,
+    token: Claim,
+    key: str,
+    request: Submission | workflow_catalog.WorkflowRequest,
+    title: str | None = None,
 ) -> dict:
     """Use the same receipt and transaction as a normal delegation, without a join."""
 
@@ -55,6 +60,21 @@ async def start(
         )
         if (count or 0) >= actor.inputs.execution_spec["max_tasks_per_root"]:
             raise HTTPException(409, "后台任务已达到上限，请等待已有任务结束。")
+        if isinstance(request, workflow_catalog.WorkflowRequest):
+            job = await workflow_catalog.admit(session, service, actor, request, title)
+            name = job.inputs.execution_spec["agent_name"]
+            return {
+                "task_id": job.id,
+                "name": name,
+                "background": True,
+                "status": "accepted",
+                "executor": {
+                    "kind": "workflow",
+                    "id": job.workflow_id,
+                    "version_id": job.workflow_version_id,
+                    "name": name,
+                },
+            }
         job = await create_task(
             session,
             service.settings,
@@ -80,13 +100,18 @@ async def start(
             or chat.trial_revision is not None
         ):
             raise HTTPException(403, "只有正式对话的主助手可以安排后台任务。")
-        if request.version_id and not request.agent_id:
+        workflow = isinstance(request, workflow_catalog.WorkflowRequest)
+        if (
+            isinstance(request, Submission)
+            and request.version_id
+            and not request.agent_id
+        ):
             raise HTTPException(422, "指定版本时需要提供助手 ID。")
         return await apply_local(
             session,
             actor,
             key,
-            "start_background_task",
+            "start_background_workflow" if workflow else "start_background_task",
             {**request.model_dump(mode="json"), "title": title},
             assign,
         )
@@ -174,6 +199,20 @@ async def report_ready(session: AsyncSession, dispatch: Dispatch, tid: str) -> N
     await _admit_report(session, dispatch, chat, last, pending)
 
 
+def workflow_report(task: Task) -> str:
+    if not task.outcome:
+        raise ValueError("Only settled workflows can be reported")
+    labels = {
+        "succeeded": "已完成",
+        "failed": "失败",
+        "cancelled": "已停止",
+        "expired": "已超时",
+    }
+    text = (task.resolution or {}).get("summary") or task.error
+    heading = f"{task.inputs.execution_spec['agent_name']} · {labels[task.outcome]}"
+    return f"{heading}\n\n{text}" if text else heading
+
+
 async def _admit_report(
     session: AsyncSession,
     dispatch: Dispatch,
@@ -187,6 +226,12 @@ async def _admit_report(
         "prompt": "后台任务回报",
         "report_sources": [item.id for item in pending],
     }
+    # Publish exact, committed workflow facts alongside any agent review.
+    # Neither the reviewer's guesses nor an unavailable model can change them.
+    fixed = [workflow_report(item) for item in pending if item.workflow_version_id]
+    if fixed:
+        body["workflow_report"] = "\n\n".join(fixed)
+        body["workflow_only"] = len(fixed) == len(pending)
     try:
         user = await session.get(User, chat.user_id)
         if not user or not user.is_active:
@@ -290,9 +335,26 @@ async def reports(session: AsyncSession, report: Task) -> list[dict]:
     results = []
     for job in jobs:
         summary = (job.resolution or {}).get("summary") or ""
+        flow = {}
+        if job.workflow_version_id:
+            flow = {
+                "workflow_id": job.workflow_id,
+                "workflow_version_id": job.workflow_version_id,
+                "task_id": job.id,
+            }
+            summary = (
+                summary
+                or job.error
+                or (
+                    "工作流已停止。"
+                    if job.outcome == "cancelled"
+                    else "工作流未交付结果。"
+                )
+            )
         asked, direct, relayed = answers.get(job.id, (0, 0, 0))
         results.append(
             {
+                **flow,
                 "assignment": job.prompt[:1000],
                 "title": job.inputs.request_body.get("background_title"),
                 "name": job.inputs.execution_spec["agent_name"],
@@ -461,6 +523,10 @@ async def supplement(
         if not allowed:
             raise PlatformToolError("UNKNOWN_WORK", "找不到本对话的后台工作。")
         job = await locked_task(session, task_id, actor.owner_id)
+        if job.workflow_version_id:
+            raise PlatformToolError(
+                "FIXED_INPUT", "工作流输入已固定。修改参数须经用户确认后另行发起。"
+            )
         if (
             job.outcome
             or job.stop_requested_at

@@ -49,6 +49,7 @@ class TaskNode(BaseModel):
     session_legacy: bool
     agent_id: str | None
     version_id: str | None
+    workflow_id: str | None = None
     name: str
     prompt: str
     status: str
@@ -105,6 +106,8 @@ class AgentGraph(BaseModel):
 
 
 def agent_key(task: Task) -> str:
+    if task.workflow_id:
+        return "workflow:" + task.workflow_id
     if task.agent_id:
         return "agent:" + task.agent_id
     if task.background_for:
@@ -217,7 +220,20 @@ def aggregate_graph(tasks: list[Task], calls: list[TaskNode]) -> AgentGraph:
     return AgentGraph(nodes=nodes, edges=edges, calls=calls)
 
 
+class WorkflowStep(BaseModel):
+    inputs: dict | None = None
+    started_at: str | None = None
+    finished_at: str | None = None
+    id: str
+    name: str
+    status: str
+    output: dict | None = None
+    task_id: str | None = None
+    error: str | None = None
+
+
 class TaskDetail(TaskNode):
+    workflow_steps: list[WorkflowStep] = Field(default_factory=list)
     messages: list[dict]
     actions: list[HumanAction]
     notices: list[OperationNotice]
@@ -407,7 +423,8 @@ class Observation:
             else task.conversation_id,
             session_legacy=task.legacy,
             agent_id=task.agent_id,
-            version_id=task.version_id,
+            version_id=task.workflow_version_id or task.version_id,
+            workflow_id=task.workflow_id,
             name=task.definition.get("name", "Agent"),
             prompt=task.prompt,
             status=task.status,
@@ -512,6 +529,13 @@ class Observation:
                 page = event_page(task, saved, after, 100)
             detail = TaskDetail(
                 **node.model_dump(),
+                workflow_steps=[
+                    WorkflowStep.model_validate(item)
+                    for item in sorted(
+                        (task.workflow_steps or {}).values(),
+                        key=lambda item: item["position"],
+                    )
+                ],
                 messages=messages,
                 actions=human_actions(pending[task_id]),
                 notices=await operation_notices(

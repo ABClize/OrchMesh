@@ -175,6 +175,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(auth.router)
     app.include_router(workspace_router(settings, auth, db))
     app.include_router(catalog_router(auth, manager))
+    from .platform.workflow_catalog import router as workflow_router
+
+    app.include_router(workflow_router(auth, manager))
+    from .platform.workflow_studio import router as workflow_studio_router
+
+    app.include_router(workflow_studio_router(auth, manager))
     from .platform.inputs import router as inputs_router
 
     app.include_router(inputs_router(auth, db, settings))
@@ -313,7 +319,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     & (spec["agent_id"].as_string() == Conversation.agent_id)
                     & spec["trial"].as_boolean().is_(True),
                 )
-                .where(Conversation.user_id == user.id)
+                .where(
+                    Conversation.user_id == user.id,
+                    Conversation.workflow_draft_id.is_(None),
+                )
             )
 
         # Empty conversations and newly forked histories have no request yet.
@@ -471,7 +480,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 )
                 .with_for_update()
             )
-            if source is None:
+            if source is None or source.workflow_draft_id:
                 raise HTTPException(404, "Conversation not found")
             if await session.scalar(
                 select(Task.id)

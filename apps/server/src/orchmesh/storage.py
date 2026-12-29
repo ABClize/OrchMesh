@@ -72,6 +72,7 @@ class Conversation(Base):
     trial_revision: Mapped[int | None] = mapped_column(BigInteger)
     # Presentation link only. This never grants access to a trial or a draft.
     trial_card_id: Mapped[uuid.UUID | None] = mapped_column()
+    workflow_draft_id: Mapped[str | None] = mapped_column(String(64), index=True)
     memory_enabled: Mapped[bool] = mapped_column(default=True)
     skill_trial: Mapped[dict | None] = mapped_column(JSON)
 
@@ -140,6 +141,7 @@ class AgentVersion(Base):
     agent_id: Mapped[str] = mapped_column(String(64), index=True)
     definition: Mapped[dict] = mapped_column(JSON)
     accepted_trial_task_id: Mapped[str | None] = mapped_column(String(64))
+    disabled: Mapped[bool] = mapped_column(server_default=false())
     published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[str] = mapped_column(
         default=lambda: datetime.now(UTC).isoformat()
@@ -239,7 +241,7 @@ class AgentMcpAccess(Base):
     __tablename__ = "agent_mcp_access"
     owner_id: Mapped[uuid.UUID] = mapped_column(primary_key=True)
     agent_id: Mapped[str] = mapped_column(String(64), primary_key=True)
-    version_id: Mapped[str] = mapped_column(String(64))
+    version_id: Mapped[str] = mapped_column(String(64), primary_key=True)
     grant_id: Mapped[str] = mapped_column(String(64))
     bindings: Mapped[list[dict]] = mapped_column(JSON)
 
@@ -275,6 +277,46 @@ def utc(value: datetime) -> datetime:
     return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
 
 
+class WorkflowDraft(Base):
+    """Mutable editor document. Trial inputs and outcomes belong to Tasks."""
+
+    __tablename__ = "workflow_draft"
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    owner_id: Mapped[uuid.UUID] = mapped_column(index=True)
+    graph: Mapped[dict] = mapped_column(JSON_VALUE)
+    revision: Mapped[int] = mapped_column(BigInteger)
+    candidate_id: Mapped[str] = mapped_column(String(64))
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=now_utc
+    )
+    archived: Mapped[bool] = mapped_column(default=False)
+
+
+class WorkflowVersion(Base):
+    """Private releases. The content is immutable, only the live pointer moves."""
+
+    __tablename__ = "workflow_version"
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    owner_id: Mapped[uuid.UUID] = mapped_column()
+    workflow_id: Mapped[str] = mapped_column(String(64))
+    definition: Mapped[dict] = mapped_column(JSON_VALUE)
+    current: Mapped[bool] = mapped_column()
+    proof_id: Mapped[str | None] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=now_utc
+    )
+    __table_args__ = (
+        Index(
+            "uq_workflow_current",
+            owner_id,
+            workflow_id,
+            unique=True,
+            postgresql_where=current.is_(True),
+            sqlite_where=current.is_(True),
+        ),
+    )
+
+
 class TaskInput(Base):
     """Frozen once on admission. Secrets are resolved by reference at dispatch."""
 
@@ -300,6 +342,8 @@ class Task(Base):
     # An assignment is a separate root, never a join or cancellation edge.
     background_for: Mapped[str | None] = mapped_column(String(64))
     reported_by: Mapped[str | None] = mapped_column(String(64))
+    workflow_version_id: Mapped[str | None] = mapped_column(String(64))
+    workflow_steps: Mapped[dict | None] = mapped_column(JSON_VALUE)
     is_report: Mapped[bool] = mapped_column(server_default=false())
     supplements: Mapped[list[dict] | None] = mapped_column(JSON_VALUE)
     stopped_by_owner: Mapped[bool] = mapped_column(server_default=false())
@@ -336,6 +380,11 @@ class Task(Base):
             "(parent_id IS NULL) = (root_id = id)", name="task_root_identity"
         ),
         CheckConstraint("parent_id IS NULL OR parent_id <> id", name="task_not_self"),
+        CheckConstraint(
+            "workflow_version_id IS NULL OR "
+            "(version_id IS NULL AND parent_id IS NULL AND NOT is_report)",
+            name="task_workflow_executor",
+        ),
         CheckConstraint(
             "NOT is_report OR (parent_id IS NULL AND background_for IS NULL)",
             name="task_report_foreground",
@@ -438,6 +487,16 @@ class Task(Base):
     @property
     def agent_id(self) -> str | None:
         return self.inputs.execution_spec.get("agent_id")
+
+    @property
+    def workflow_grants(self) -> dict[str, dict]:
+        return self.inputs.execution_spec.get("workflow_grants", {})
+
+    @property
+    def workflow_id(self) -> str | None:
+        if self.workflow_version_id:
+            return self.inputs.request_body["workflow_id"]
+        return None
 
     @property
     def frozen_grants(self) -> dict[str, dict]:

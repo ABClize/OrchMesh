@@ -1,5 +1,7 @@
 const collaborationTools = {
   discover_agents: "查找智能体",
+  discover_workflows: "查找工作流",
+  start_background_workflow: "安排后台工作流",
   list_agent_tasks: "查看协作任务",
   list_background_tasks: "查看后台待办",
   answer_background_question: "转交回答",

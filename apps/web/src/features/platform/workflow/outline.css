@@ -1,0 +1,131 @@
+.omfo {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  overflow: auto;
+  background: var(--sidebar);
+  container-type: inline-size;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.omfo-body {
+  width: min(100%, 840px);
+  padding: 20px 16px;
+  margin: 0 auto;
+}
+.omfo p,
+.omfo-select > span,
+.omfo-empty,
+.omfo-mapping code,
+.omfo-mapping span {
+  color: var(--muted-foreground);
+  font-size: 13px;
+}
+.omfo-heading,
+.omfo-head,
+.omfo-select {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.omfo-head {
+  justify-content: space-between;
+  margin-bottom: 10px;
+}
+.omfo-head h2 {
+  font-size: 16px;
+  font-weight: 600;
+}
+.omfo-empty {
+  margin: 24px 0;
+  border: 1px dashed var(--control-border);
+  padding: 24px;
+  border-radius: 12px;
+  text-align: center;
+}
+.omfo-node {
+  padding: 10px 14px;
+  background: var(--card);
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  margin: 12px 0;
+}
+.omfo-node[data-selected="true"] {
+  border-color: var(--primary);
+}
+.omfo-node > p {
+  margin: 4px 0;
+}
+.omfo-select {
+  min-width: 0;
+  flex: 1;
+  text-align: left;
+  cursor: pointer;
+}
+.omfo-select strong {
+  flex: 1;
+  font-weight: 550;
+}
+.omfo-select svg,
+.omfo-select small {
+  flex-shrink: 0;
+}
+.omfo-select small[data-status="succeeded"] {
+  color: var(--success);
+}
+.omfo-select small[data-status="waiting"] {
+  color: var(--warning);
+}
+.omfo-select small[data-status="failed"],
+.omfo .omfo-error {
+  color: var(--destructive);
+}
+.omfo .omfo-route {
+  color: var(--primary);
+}
+.omfo .omfo-value {
+  color: var(--foreground);
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.omfo-field {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.8fr) minmax(0, 1fr);
+  align-items: center;
+  gap: 8px 16px;
+  padding: 10px 0;
+  border-top: 1px solid var(--border);
+}
+.omfo-field select {
+  font-size: 13px;
+  border-radius: 8px;
+}
+.omfo-field output {
+  white-space: pre-wrap;
+  font-size: 13px;
+}
+.omfo-field code {
+  font-size: 12px;
+}
+@container (max-width:560px) {
+  .omfo-body {
+    padding: 14px 10px;
+  }
+  .omfo-node {
+    padding: 8px 10px;
+  }
+  .omfo-heading {
+    gap: 2px;
+  }
+  .omfo-field {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .omfo-field output {
+    background: var(--sidebar);
+    border-radius: 6px;
+    padding: 6px 8px;
+  }
+}

@@ -4,7 +4,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field, StringConstraints, ValidationError
-from sqlalchemy import Subquery, case, func, or_, select
+from sqlalchemy import Subquery, case, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..storage import (
@@ -261,13 +261,49 @@ def router(auth, manager):
                 result.append(item)
             return result
 
+    async def consent_target(session, owner, agent_id, version_id, *, write=False):
+        from ..storage import WorkflowVersion
+
+        # Lock in publication order. Historical grants are limited to the
+        # caller's active flow, never an arbitrary unpublished draft.
+        definitions = (
+            (
+                await session.scalars(
+                    select(WorkflowVersion.definition["nodes"])
+                    .where(
+                        WorkflowVersion.owner_id == owner,
+                        WorkflowVersion.current.is_(True),
+                    )
+                    .order_by(WorkflowVersion.id)
+                    .with_for_update(read=True)
+                )
+            )
+            if version_id
+            else ()
+        )
+        agent = await active_agent(session, agent_id, write=write)
+        if not version_id or version_id == agent.published_version:
+            return agent, await live_version(session, agent, agent.published_version)
+        if any(
+            node.get("binding") == {"agent_id": agent.id, "version_id": version_id}
+            for nodes in definitions
+            for node in nodes
+        ):
+            version = await session.get(AgentVersion, version_id)
+            if version and not version.disabled and version.agent_id == agent.id:
+                return agent, version
+        raise HTTPException(409, "版本不可用，请重新核对授权。")
+
     @api.get("/agents/{agent_id}/mcp-access")
     async def preview_access(
-        agent_id: str, user: Annotated[User, Depends(auth.current_user)]
+        agent_id: str,
+        user: Annotated[User, Depends(auth.current_user)],
+        version_id: str | None = None,
     ) -> dict:
         async with db.sessions.begin() as session:
-            agent = await active_agent(session, agent_id)
-            version = await live_version(session, agent, agent.published_version)
+            agent, version = await consent_target(
+                session, user.id, agent_id, version_id
+            )
             return await personal_access(
                 session, manager.settings, agent, version, user.id
             )
@@ -279,8 +315,9 @@ def router(auth, manager):
         user: Annotated[User, Depends(auth.current_user)],
     ) -> dict:
         async with db.sessions.begin() as session:
-            agent = await active_agent(session, agent_id, write=True)
-            version = await live_version(session, agent, body.version_id)
+            agent, version = await consent_target(
+                session, user.id, agent_id, body.version_id, write=True
+            )
             return await personal_access(
                 session, manager.settings, agent, version, user.id, body
             )
@@ -293,8 +330,14 @@ def router(auth, manager):
         emergency: bool = False,
     ) -> dict:
         async with db.sessions.begin() as session:
-            access = await session.get(
-                AgentMcpAccess, (user.id, agent_id), with_for_update=True
+            access = await session.scalar(
+                select(AgentMcpAccess)
+                .where(
+                    AgentMcpAccess.owner_id == user.id,
+                    AgentMcpAccess.agent_id == agent_id,
+                    AgentMcpAccess.grant_id == grant_id,
+                )
+                .with_for_update()
             )
             if not access or access.grant_id != grant_id:
                 raise HTTPException(409, "授权已变化，请刷新。")
@@ -305,8 +348,16 @@ def router(auth, manager):
                     session,
                     manager,
                     lambda task: (
-                        task.agent_id == agent_id
-                        and task.inputs.execution_spec.get("mcp_access_id") == grant_id
+                        (
+                            task.agent_id == agent_id
+                            and task.inputs.execution_spec.get("mcp_access_id")
+                            == grant_id
+                        )
+                        or any(
+                            b["agent_id"] == agent_id
+                            and b.get("mcp_access_id") == grant_id
+                            for b in task.workflow_grants.values()
+                        )
                     ),
                     owner=user.id,
                 )
@@ -395,14 +446,36 @@ def router(auth, manager):
         agent_id: str,
         body: RevisionCheck,
         user: Annotated[User, Depends(auth.current_user)],
+        emergency: bool = False,
     ) -> dict:
         async with db.sessions.begin() as session:
             agent = await editable(session, agent_id, user, write=True)
             check_revision(agent, body.expected_revision)
-            if not agent.published_version:
+            if not agent.published_version and not emergency:
                 raise HTTPException(409, "该智能体尚未上线。")
             agent.withdraw()
-            return await export_draft(session, agent)
+            result = await export_draft(session, agent)
+            if emergency:
+                # Disable previous releases too. A later publication cannot
+                # reactivate an unsafe version pinned in a different workflow.
+                await session.execute(
+                    update(AgentVersion)
+                    .where(AgentVersion.agent_id == agent.id)
+                    .values(disabled=True)
+                )
+                result["stopping"] = await stop_affected(
+                    session,
+                    manager,
+                    lambda task: (
+                        task.agent_id == agent.id
+                        or any(
+                            b["agent_id"] == agent.id
+                            for b in task.workflow_grants.values()
+                        )
+                    ),
+                    owner=None,
+                )
+            return result
 
     @api.delete("/agents/{agent_id}")
     async def archive(

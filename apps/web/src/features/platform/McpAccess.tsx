@@ -25,8 +25,12 @@ type Access = {
 export function McpAccess({
   agent,
   onGranted,
+  pinned = false,
+  previousGrant,
 }: {
-  agent: PublishedAgent;
+  agent: Pick<PublishedAgent, "id" | "name" | "published_version">;
+  pinned?: boolean;
+  previousGrant?: string;
   onGranted?: () => void;
 }) {
   const [open, setOpen] = useState(false);
@@ -35,12 +39,31 @@ export function McpAccess({
   const { busy, error, action } = useCatalogAction();
   const path = `/agents/${agent.id}/mcp-access`;
   const query = useQuery({
-    queryKey: ["agents", "mcp-access", agent.id, agent.published_version],
-    queryFn: () => platformRequest<Access>(path),
-    enabled: open,
+    queryKey: [
+      "agents",
+      "mcp-access",
+      agent.id,
+      agent.published_version,
+      pinned,
+    ],
+    queryFn: () =>
+      platformRequest<Access>(
+        pinned
+          ? path + "?version_id=" + encodeURIComponent(agent.published_version)
+          : path,
+      ),
+    enabled: open && !previousGrant,
     staleTime: 0,
   });
-  const access = query.data;
+  const access: Access | undefined = previousGrant
+    ? {
+        version_id: agent.published_version,
+        grant_id: previousGrant,
+        granted: true,
+        confirmation: null,
+        connections: [],
+      }
+    : query.data;
   const pending = busy || query.isFetching;
   const emergency = !!access?.grant_id && access.grant_id === emergencyGrant;
   return (
@@ -54,17 +77,19 @@ export function McpAccess({
     >
       <DialogTrigger asChild>
         <Button size="sm" variant="outline">
-          管理 MCP 授权
+          {previousGrant ? "管理旧版授权" : "管理 MCP 授权"}
         </Button>
       </DialogTrigger>
       <DialogContent className="max-h-[85dvh] overflow-y-auto [overflow-wrap:anywhere] sm:max-w-lg">
         <DialogHeader>
           <DialogTitle>{agent.name} 的 MCP 授权</DialogTitle>
           <DialogDescription>
-            授权后，此版本可在对话和委派任务中用你的账号调用下列工具。工具结果可能交给委派方。请只授权可信的智能体。
+            {previousGrant
+              ? "旧订单可能仍在使用此版本。你可以撤销这份授权，其他版本的授权将保留。"
+              : "授权后，此版本可在获准的任务中用你的账号调用下列工具。结果可能交给委派方或工作流。其他版本需要单独授权。"}
           </DialogDescription>
         </DialogHeader>
-        {query.error ? (
+        {query.error && !previousGrant ? (
           <p role="alert">{query.error.message}</p>
         ) : !access ? (
           <p>正在核对连接…</p>
@@ -84,7 +109,7 @@ export function McpAccess({
                   : "找不到匹配的个人连接。请在 MCP 页面检查名称、服务地址、传输和加载方式，再测试工具目录。"}
               </p>
             ))}
-            {!access.connections.length && (
+            {!previousGrant && !access.connections.length && (
               <p>发布方的连接已变化，请等待作者更新版本。</p>
             )}
             {access.grant_id && (
@@ -120,6 +145,7 @@ export function McpAccess({
                         `${path}?grant_id=${access.grant_id}${emergency ? "&emergency=true" : ""}`,
                         "DELETE",
                       );
+                      if (previousGrant) setOpen(false);
                       setEmergencyGrant(null);
                       if (emergency) setNotice(stoppingNotice(result.stopping));
                     })

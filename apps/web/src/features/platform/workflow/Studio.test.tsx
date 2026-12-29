@@ -1,0 +1,102 @@
+// @vitest-environment jsdom
+import "@testing-library/jest-dom/vitest";
+import { afterEach, expect, test, vi } from "vitest";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { platformRequest } from "@/lib/platform";
+import { Drafts } from "./Drafts";
+import { template } from "./templates";
+vi.mock("@/lib/platform", () => ({ platformRequest: vi.fn() }));
+vi.mock("./Canvas", () => ({ Canvas: () => <div>画布</div> }));
+afterEach(() => {
+  cleanup();
+  vi.resetAllMocks();
+});
+test("create an editable template and save its new name before leaving", async () => {
+  const draft = {
+    graph: template("packing"),
+    id: "flow",
+    revision: 1,
+    candidate_id: "initial",
+    current_version: null,
+  };
+  const request = vi.mocked(platformRequest);
+  request.mockImplementation(async (path, method, body) => {
+    if (path === "/workflows/drafts" && method === "POST") return draft;
+    if (path === "/workflows/drafts/flow" && method === "PUT")
+      return { ...draft, ...(body as object), revision: 2 };
+    return [];
+  });
+  render(
+    <QueryClientProvider
+      client={
+        new QueryClient({ defaultOptions: { queries: { retry: false } } })
+      }
+    >
+      <Drafts ownerId="mine" agents={[]} flows={[]} />
+    </QueryClientProvider>,
+  );
+  fireEvent.click(
+    await screen.findByRole("button", { name: "从装箱复核创建" }),
+  );
+  fireEvent.click(
+    await screen.findByRole(
+      "button",
+      { name: "编辑工作流信息" },
+      { timeout: 4000 },
+    ),
+  );
+  fireEvent.change(screen.getByLabelText("名称"), {
+    target: { value: "新订单" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "应用" }));
+  fireEvent.click(screen.getByRole("button", { name: "返回工作流库" }));
+  await waitFor(() =>
+    expect(request).toHaveBeenCalledWith(
+      "/workflows/drafts/flow",
+      "PUT",
+      expect.objectContaining({
+        revision: 1,
+        graph: expect.objectContaining({ name: "新订单" }),
+      }),
+    ),
+  );
+  await waitFor(() =>
+    expect(
+      screen.queryByRole("button", { name: "返回工作流库" }),
+    ).not.toBeInTheDocument(),
+  );
+});
+
+test("restoring the last archived draft returns to the editable list", async () => {
+  let archived = true;
+  vi.mocked(platformRequest).mockImplementation(async (path) => {
+    if (path === "/workflows/drafts")
+      return [
+        {
+          id: "one",
+          name: "复核工作流",
+          description: "",
+          archived,
+          revision: 1,
+          updated_at: "2026-12-01",
+        },
+      ];
+    if (path.endsWith("/archive")) archived = false;
+    return {};
+  });
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <Drafts ownerId="mine" agents={[]} flows={[]} />
+    </QueryClientProvider>,
+  );
+  fireEvent.click(await screen.findByRole("button", { name: "已归档" }));
+  fireEvent.click(screen.getByRole("button", { name: "恢复复核工作流" }));
+  expect(await screen.findByRole("button", { name: "编辑" })).toBeVisible();
+});

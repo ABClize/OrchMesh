@@ -257,6 +257,15 @@ def window(conversation: Conversation, start: int) -> Conversation:
     )
 
 
+def append_workflow_report(conversation: Conversation, text: str) -> Conversation:
+    # Store as a platform-authored assistant message. No provider ID, usage,
+    # model request, or synthetic user prompt belongs to this fact.
+    record = ModelResponse(
+        parts=[TextPart(text)], metadata={"orchmesh_workflow_report": True}
+    )
+    return replace(conversation, messages=[*conversation.messages, record])
+
+
 async def save(session: AsyncSession, task: Task, conversation: Conversation) -> dict:
     if conversation.conversation_id != task.session_id:
         raise ValueError("Wrong session")

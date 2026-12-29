@@ -718,9 +718,15 @@ def router(auth, manager):
                 result["stopping"] = await stop_affected(
                     session,
                     manager,
-                    lambda task: any(
-                        b["id"] == identifier and b.get("kind") != "draft"
-                        for b in task.definition.get("skills", [])
+                    lambda task: (
+                        any(
+                            b["id"] == identifier and b.get("kind") != "draft"
+                            for b in task.definition.get("skills", [])
+                        )
+                        or any(
+                            identifier in b["skills"]
+                            for b in task.workflow_grants.values()
+                        )
                     ),
                     owner=None,
                 )

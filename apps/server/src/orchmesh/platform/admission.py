@@ -30,7 +30,7 @@ from ..storage import (
     TaskInput,
     User,
 )
-from . import sharing
+from . import sharing, workflow_dependencies
 from .authoring import interrupted_draft
 from .capabilities import authorize_invocation, request_identity, select_capabilities
 from .delivery import Delivery, available_deliveries
@@ -220,6 +220,7 @@ async def create_task(
     background_title: str | None = None,
     previous: Task | None = None,
     retry_of: str | None = None,
+    workflow_node: str | None = None,
 ) -> Task:
     if (parent is not None) != isinstance(request, DelegatedSubmission):
         raise ValueError("A delivery type is required only for a delegation")
@@ -237,7 +238,22 @@ async def create_task(
     version_id = "assistant-v1"
     mcp_access_id = None
     try:
-        if selected:
+        if parent and parent.workflow_version_id:
+            if (
+                not workflow_node
+                or not isinstance(request, DelegatedSubmission)
+                or request.input_ids
+                or request.share_as
+                or not selected
+            ):
+                raise HTTPException(403, "工作流仅允许已绑定的智能体节点派工。")
+            version, servers, grant = await workflow_dependencies.for_child(
+                session, parent, workflow_node, request
+            )
+            version_id, base = version.id, version.definition
+            effective = dict(base)
+            mcp_access_id = grant["mcp_access_id"]
+        elif selected:
             agent = await active_agent(
                 session, selected, trial_owner=owner if trial else None, write=trial
             )
@@ -378,7 +394,14 @@ async def create_task(
                     else {}
                 ),
             },
-            execution_spec=spec.model_dump(mode="json"),
+            execution_spec={
+                **spec.model_dump(mode="json"),
+                **(
+                    {"workflow_node": workflow_node}
+                    if parent and parent.workflow_version_id
+                    else {}
+                ),
+            },
             session_key=session_key,
             start_after_entry=prior.get("head"),
             retry_of=retry_of,
@@ -485,6 +508,8 @@ async def admit_root(
         raise HTTPException(422, "消息和请求编号不能为空")
     async with admission_session(service) as session:
         conv = await owned_conversation(session, owner, cid)
+        if conv.workflow_draft_id:
+            raise HTTPException(409, "请在工作流编辑器中开始新的试跑。")
         request = Submission(
             agent_id=conv.agent_id,
             prompt=prompt,

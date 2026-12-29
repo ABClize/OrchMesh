@@ -65,7 +65,7 @@ class McpState(McpBinding):
 
 
 def revoke_personal_access(access: AgentMcpAccess) -> None:
-    # Invalidate even an outstanding confirmation for a different version.
+    # Changing this grant must invalidate outstanding confirmations for this version.
     access.grant_id = str(uuid.uuid4())
     access.bindings = []
 
@@ -194,7 +194,7 @@ async def personal_access(
     if not templates or agent.owner_id == owner:
         raise HTTPException(409, "此智能体无需另行授权。")
     access = await session.get(
-        AgentMcpAccess, (owner, agent.id), with_for_update=bool(confirm)
+        AgentMcpAccess, (owner, agent.id, version.id), with_for_update=bool(confirm)
     )
     try:
         originals = await reviewed_servers(session, agent.owner_id, templates)
@@ -403,9 +403,16 @@ def router(auth, manager):
                 stopping = await stop_affected(
                     session,
                     manager,
-                    lambda task: any(
-                        g["id"] == identifier
-                        for g in task.inputs.execution_spec.get("mcps", [])
+                    lambda task: (
+                        any(
+                            g["id"] == identifier
+                            for g in task.inputs.execution_spec.get("mcps", [])
+                        )
+                        or any(
+                            g["id"] == identifier
+                            for b in task.workflow_grants.values()
+                            for g in b["mcps"]
+                        )
                     ),
                     owner=user.id,
                 )

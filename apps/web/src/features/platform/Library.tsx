@@ -1,3 +1,4 @@
+import { WorkflowLibrary } from "./WorkflowLibrary";
 import { DeleteAgentDialog } from "./DeleteAgentDialog";
 import { lazy, Suspense, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
@@ -164,17 +165,23 @@ export function Library({
                 <TabsList aria-label="智能体来源">
                   <TabsTrigger value="market">智能体广场</TabsTrigger>
                   <TabsTrigger value="mine">我的智能体</TabsTrigger>
+                  <TabsTrigger value="workflows">工作流</TabsTrigger>
                 </TabsList>
-                <div className="agent-library-search">
-                  <Search aria-hidden="true" />
-                  <Input
-                    aria-label="搜索智能体"
-                    placeholder="搜索名称、简介或编号…"
-                    value={search}
-                    onChange={(e) => setSearch(e.target.value)}
-                  />
-                </div>
+                {tab !== "workflows" && (
+                  <div className="agent-library-search">
+                    <Search aria-hidden="true" />
+                    <Input
+                      aria-label="搜索智能体"
+                      placeholder="搜索名称、简介或编号…"
+                      value={search}
+                      onChange={(e) => setSearch(e.target.value)}
+                    />
+                  </div>
+                )}
               </div>
+              <TabsContent value="workflows">
+                <WorkflowLibrary agents={market.data ?? []} ownerId={ownerId} />
+              </TabsContent>
               {(
                 [
                   ["market", market],

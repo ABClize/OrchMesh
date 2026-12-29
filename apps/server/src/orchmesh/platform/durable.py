@@ -10,7 +10,7 @@ from pydantic_ai import Conversation
 from pydantic_ai.exceptions import RunTimedOut, UsageLimitExceeded
 
 from ..logging import failure
-from . import agent, background, history, lifecycle, transcript
+from . import agent, background, history, lifecycle, transcript, workflow_runtime
 from .context import InputTooLarge
 from .coordination import Claim, NoLongerActive, claim, locked_task
 from .delivery import DeliveryFailure, InvalidDelivery, Selection
@@ -135,12 +135,24 @@ def _register_tasks(
     transaction = ds.transaction(isolation_level="READ COMMITTED")
 
     @transaction
-    async def begin(tid: str) -> Claim:
+    async def begin(tid: str) -> tuple[Claim, bool] | None:
         session = ds.sql_session()
         token = await claim(session, tid)
         await session.flush()
-        await history.open_branch(session, await locked_task(session, tid))
-        return token
+        task = await locked_task(session, tid)
+        workflow = task.workflow_version_id is not None
+        if not workflow:
+            await history.open_branch(session, task)
+        if task.is_report and task.inputs.request_body.get("workflow_only"):
+            conversation = await history.load(session, task, resuming=False)
+            conversation.new_message_index = len(conversation.messages)
+            await lifecycle.publish_turn(session, app, token, conversation, "", {})
+            return None
+        return token, workflow
+
+    @transaction
+    async def advance_workflow(token: Claim) -> str | None:
+        return await workflow_runtime.advance(ds.sql_session(), app, token)
 
     @transaction
     async def publish(
@@ -186,8 +198,22 @@ def _register_tasks(
             await DBOS.sleep_async(backoff)
             backoff = min(60, backoff * 2)
 
-    async def one_turn(token: Claim, answers: dict | None = None) -> str | Claim | None:
+    async def one_turn(
+        token: Claim, workflow: bool, answers: dict | None = None
+    ) -> str | Claim | None:
         tid = token.task_id
+        if workflow:
+            try:
+                return await advance_workflow(token)
+            except NoLongerActive:
+                raise
+            except PlatformToolError as exc:
+                return await mark_failure(tid, exc.public_message, token)
+            except Exception as exc:
+                failure("workflow.advance", exc, task_id=tid)
+                return await mark_failure(
+                    tid, "流程执行中断，未能交付完整结果。", token
+                )
         with app.preview(tid):
             result = await run(token, answers)
             if isinstance(result, FailedTurn):
@@ -228,7 +254,7 @@ def _register_tasks(
         attach()
         try:
             try:
-                token = await begin(tid)
+                start = await begin(tid)
             except NoLongerActive:
                 return
             except Exception as exc:
@@ -236,11 +262,15 @@ def _register_tasks(
                 await mark_failure(tid, "任务启动失败，请核对历史会话是否完整。")
                 await deliver_reports(tid)
                 return
-            pid = await one_turn(token)
+            if start is None:
+                await deliver_reports(tid)
+                return
+            token, workflow = start
+            pid = await one_turn(token, workflow)
             while pid:
                 if isinstance(pid, Claim):
                     token = pid
-                    pid = await one_turn(token)
+                    pid = await one_turn(token, workflow)
                     continue
                 try:
                     decision = await resume(tid, pid)
@@ -269,7 +299,7 @@ def _register_tasks(
                         # resume(). Its committed outcome still needs delivery.
                         break
                     case lifecycle.Resume(token, results):
-                        pid = await one_turn(token, results)
+                        pid = await one_turn(token, workflow, results)
                     case lifecycle.Join(pause_id):
                         pid = pause_id
                     case lifecycle.Wait(timeout):

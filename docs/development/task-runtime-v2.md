@@ -1,6 +1,6 @@
 # V2 运行、升级与验收
 
-2026-12-29 · 适用于 `orchmesh-v2.27` · [执行架构](../architecture/agent-platform-v2.md) · [安装入口](../../README.md) · [环境变量](../../.env.example)
+2026-12-29 · 适用于 `orchmesh-v2.29` · [执行架构](../architecture/agent-platform-v2.md) · [安装入口](../../README.md) · [环境变量](../../.env.example)
 
 **范围**　单机、一个 FastAPI 业务进程和一个本机沙盒执行进程。PostgreSQL 保存业务、DBOS 与 Harness 数据，本机目录保存密钥、文件、镜像清单与封存的工作区。代码推送不会迁移已有服务。启动 `make dev` 或 `make run` 会先运行 `alembic upgrade head`。
 
@@ -102,7 +102,8 @@ ORCHMESH_SEARCH_API_KEY='your-search-key'
 
 | 操作 | 紧急模式覆盖范围 |
 | --- | --- |
-| 在智能体库撤销个人 MCP 授权 | 本账号以本次授权运行该智能体的任务组 |
+| 在智能体库撤销个人 MCP 授权 | 本账号以本次授权运行该版本的任务组，含尚未创建子任务的工作流 |
+| 下架智能体时勾选紧急停用 | 该智能体所有旧版本和依赖它们的活动任务树，覆盖已受理的工作流 |
 | 删除个人 MCP 连接 | 本账号实际绑定了此连接的任务组，不影响他人的同名连接 |
 | 管理员停用公共 Skill | 所有用户绑定了该 Skill 的活动组，包含使用固定旧版本的组。个人卸载和独立草稿不触发此操作 |
 
@@ -110,6 +111,27 @@ ORCHMESH_SEARCH_API_KEY='your-search-key'
 - 对应 API 可传 `emergency=true`。返回的 `stopping` 是本次新请求停止的组数。遇到 409 先刷新核对授权、版本和任务，再重试。锁冲突或入队失败时不会只完成一半。
 - 在「管理后台 → 运行诊断」检查任务编号。看到「正在停止」时，执行资格已经失效，仍可能需要等待本机工具或沙盒退出。各分支独立回收，父任务最后结算。不要手工清除绑定、直接改状态或强删磁盘来释放名额。
 - 对正常等待，保存普通文件后释放沙盒，回答后按需恢复。停止或紧急撤权不会把未提交修改带入下一个 Task。退出证据不足时保留名额。先核对原引擎、容器全 ID、启动时间、运行时和挂载。保持原镜像与策略，在同一引擎、版本和数据目录重启服务，让 DBOS 继续核验。别手工重启已退出的容器，tmpfs 文件不会回来。
+
+### v2.29 可视化工作流
+
+[迁移](../../apps/server/migrations/platform_versions/ae20261229_studio.py)在 v2.28 基础上增加个人草稿、试跑对话关联、发布依据及前台工作流根任务约束。试跑有独立对话，仍然可能执行真实智能体和工具。排空时也要检查试跑、它委派的子任务和待核实的外部操作。
+
+升级前按[跨版本升级](#跨版本升级)及[下方回报查询](#v228-工作流双向调用)排空旧任务，停写并备份，再同步部署前后端和执行进程。保持原有 DBOS 队列。库中已有工作流草稿时，即使全部归档，迁移也会拒绝降级。回退须使用匹配的备份和应用版本。
+
+[编排与发布](workflow-studio.md)说明草稿冲突、试跑记录、授权失效和版本切换。
+
+### v2.28 工作流双向调用
+
+从 v2.26 或 v2.27 升级时，除常规三项 V2 检查外，以下查询还应为空。旧服务应完成回报投递，不要手工填入 `reported_by`。
+
+```sql
+SELECT id FROM task
+WHERE background_for IS NOT NULL AND outcome IS NOT NULL AND reported_by IS NULL;
+```
+
+[迁移](../../apps/server/migrations/platform_versions/ad20261229_workflows.py)增加个人工作流版本、智能体版本停用标记、任务执行方和节点记录。个人 MCP 授权的主键增加版本号，原授权仍只属于原版本。DBOS 的任务启动事务现在区分智能体、工作流和仅含流程结果的回报。切换前请按[跨版本升级](#跨版本升级)排空任务、未投递回报和 DBOS 工作流，停写、备份并同步切换所有进程。已有工作流记录、停用版本或同一智能体多版授权时不能无损降级。
+
+[试用与验收](workflows.md)说明模板配置、版本固定和授权检查。节点失败时先检查子任务及待核实操作。处于“正在停止”时仍需等待执行端退出，不能假定远端操作已撤销。
 
 ### v2.27 主对话跟进后台工作
 
@@ -293,7 +315,7 @@ uv run --directory apps/server --locked orchmesh finalize-restore orchmesh_resto
 
 **区分 DBOS 库升级与工作流协议升级。** DBOS 3.3.0 → 3.9.0 的实验沿用相同工作流代码和应用版本，验证已保存步骤和等待可接管。V1 → V2 更换了 Agent 和业务工作流，必须离线排空。
 
-本次执行版本为 [`orchmesh-v2.27`](../../apps/server/src/orchmesh/platform/dispatch.py)，继续使用 `orchmesh-tasks-v2` 队列。先用旧服务把上面三项 V2 检查排空，再停旧服务、备份、同步切换前后端。启动入口会执行 `alembic upgrade head`。不要改写存量工作流的版本号来强制重放。
+本次执行版本为 [`orchmesh-v2.29`](../../apps/server/src/orchmesh/platform/dispatch.py)，继续使用 `orchmesh-tasks-v2` 队列。先用旧服务排空上述 V2 检查项和待投递回报，再停旧服务、备份、同步切换前后端。启动入口会执行 `alembic upgrade head`。不要改写存量工作流的版本号来强制重放。
 
 - [v2.14 委派迁移](../../apps/server/migrations/platform_versions/t20261222_task_discovery.py)移除子任务工作键索引，保留根请求唯一性。原有发布版本默认关闭共享，需要作者显式开启并发布。
 - [v2.15 人工介入迁移](../../apps/server/migrations/platform_versions/u20261222_human_actions.py)增加单次审批，将旧的已知悉标记迁到独立时间字段，保留真实回执。回退需恢复切换前备份。旧客户端的问答格式已移除，打开中的页面需刷新。

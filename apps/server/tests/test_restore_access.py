@@ -40,7 +40,9 @@ async def test_unsubmitted_preview_and_old_binding_cannot_survive_restore(app, r
         assert old["confirmation"] and not old["grant_id"]
         proof = {key: old[key] for key in ("version_id", "confirmation")}
         async with service.db.sessions.begin() as session:
-            access = await session.get(AgentMcpAccess, (caller_id, agent))
+            access = await session.get(
+                AgentMcpAccess, (caller_id, agent, old["version_id"])
+            )
             if revoked:
                 assert access and not access.bindings
                 old_id = access.grant_id
@@ -54,7 +56,9 @@ async def test_unsubmitted_preview_and_old_binding_cannot_survive_restore(app, r
         await probe(caller, personal)
         async with service.db.sessions() as session:
             if revoked:
-                access = await session.get(AgentMcpAccess, (caller_id, agent))
+                access = await session.get(
+                    AgentMcpAccess, (caller_id, agent, old["version_id"])
+                )
                 assert access and access.grant_id != old_id and not access.bindings
             row = await session.get(McpServer, personal["id"])
             assert decrypt(service.settings, row) == original
@@ -99,7 +103,7 @@ async def test_unreadable_backup_never_partly_rotates_authorizations(app):
             row = await session.get(McpServer, server["id"])
             assert row.enabled and row.last_probe
             assert row.encrypted_config == config
-            access = await session.get(AgentMcpAccess, (owner, "test"))
+            access = await session.get(AgentMcpAccess, (owner, "test", "candidate"))
             assert access.grant_id == "prior" and access.bindings == [
                 connection_grant(row)
             ]

@@ -92,7 +92,14 @@ async def prepare(session: AsyncSession, task: Task, token: Claim) -> Turn:
                 ]
             ),
             material=json.dumps(
-                {"reports": await background.reports(session, task)}, ensure_ascii=False
+                {
+                    "reports": [
+                        item
+                        for item in await background.reports(session, task)
+                        if not item.get("workflow_id")
+                    ]
+                },
+                ensure_ascii=False,
             ),
             builtin=BuiltinTools(knowledge=False),
             timeout=spec["run_timeout"],
@@ -158,7 +165,12 @@ async def prepare(session: AsyncSession, task: Task, token: Claim) -> Turn:
             data["ongoing_background_tasks"] = current
         instructions += (
             "\n你负责和用户沟通、分工和验收。日常问答、讨论、澄清直接回复。"
-            "需要调研、分析数据、生成文件或多步执行时，优先用 start_background_task "
+            "点名工作流或任务符合已发布的固定流程时，"
+            "先用 discover_workflows 核对名称、版本和输入。"
+            "缺少必填值向用户确认，不猜测。匹配后用 start_background_workflow 派工。"
+            "已受理只表示进入后台，不能提前给出结果。指定流程不可用时说明原因，不自行替代。"
+            "其他需要调研、分析数据、生成文件或多步执行的工作，"
+            "优先用 start_background_task "
             "安排独立的后台工作。可以同时派几项。没有指定助手时可省略 agent_id。"
             "指定助手时加载 collaboration，用 discover_agents 核实。"
             "用户要求后台处理时，将查到的 agent_id 交给 start_background_task。"

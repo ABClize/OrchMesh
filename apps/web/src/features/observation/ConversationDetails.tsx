@@ -116,7 +116,9 @@ export function ConversationDetails({
                 aria-label="当前请求"
                 className="conversation-details-summary"
               >
-                <span>{taskLabel[call.kind]}</span>
+                <span>
+                  {call.workflow_id ? "后台工作流" : taskLabel[call.kind]}
+                </span>
                 <p className="truncate" title={call.prompt}>
                   {requestPreview(call)}
                 </p>
@@ -214,25 +216,33 @@ export function ConversationDetails({
                           : "暂时找不到这次工具调用的执行记录。"}
                       </p>
                     )}
-                    <RequestProcess
-                      key={`process-${call.root_id}`}
-                      call={call}
-                      calls={scoped.calls}
-                      history={history}
-                      selectedRecordId={details.selectedRecordId}
-                      onSelectRecord={details.selectRecord}
-                      onJump={(id) => details.jumpToRecord(call.id, id)}
-                      onSelectTask={(id) => details.chooseTask(id, true)}
-                      navigationVersion={details.navigationVersion}
-                    />
+                    {!call.workflow_id && (
+                      <RequestProcess
+                        key={`process-${call.root_id}`}
+                        call={call}
+                        calls={scoped.calls}
+                        history={history}
+                        selectedRecordId={details.selectedRecordId}
+                        onSelectRecord={details.selectRecord}
+                        onJump={(id) => details.jumpToRecord(call.id, id)}
+                        onSelectTask={(id) => details.chooseTask(id, true)}
+                        navigationVersion={details.navigationVersion}
+                      />
+                    )}
                   </div>
                 </TabsContent>
                 <TabsContent value="prompt">
-                  <EffectivePrompt
-                    taskId={call.id}
-                    status={call.status}
-                    revision={call.revision}
-                  />
+                  {call.workflow_id ? (
+                    <p className="p-4 text-sm text-muted-foreground">
+                      此工作流按固定规则执行。选择智能体子任务可查看其提示词。
+                    </p>
+                  ) : (
+                    <EffectivePrompt
+                      taskId={call.id}
+                      status={call.status}
+                      revision={call.revision}
+                    />
+                  )}
                 </TabsContent>
                 <TabsContent value="waterfall">
                   <ConversationGantt conversationId={conversationId} />

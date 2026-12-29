@@ -298,6 +298,7 @@ async def search_conversations_for(
     scope = (
         Conversation.user_id == owner_id,
         Conversation.archived == archived,
+        Conversation.workflow_draft_id.is_(None),
     )
     hits: dict[str, str | None] = {}
     async with manager.db.sessions() as session:

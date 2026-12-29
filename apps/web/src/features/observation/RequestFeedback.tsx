@@ -1,3 +1,4 @@
+import { WorkflowSteps } from "./WorkflowSteps";
 import { Button } from "@/components/ui/button";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { FeedNotice } from "./Feedback";
@@ -32,6 +33,7 @@ export function TaskFeedback({
     feed.connection,
   );
   if (
+    !call.workflow_id &&
     !error &&
     !actions.length &&
     !task?.notices.length &&
@@ -43,6 +45,9 @@ export function TaskFeedback({
   return (
     <div className="request-feedback">
       <FeedNotice {...feed} />
+      {task?.workflow_id && (
+        <WorkflowSteps task={task} onSelectTask={onSelectTask} />
+      )}
       {error && (
         <Alert variant="destructive">
           <AlertDescription>{error}</AlertDescription>

@@ -26,7 +26,7 @@ from .coordination import (
 from .delivery import Selection, check_success, publish_selection
 from .dispatch import Dispatch, close_workflow_id
 from .interactions import ApprovalDecision
-from .operations import outstanding
+from .operations import outstanding, unconfirmed_tasks
 from .pauses import Action, clock, deferred_actions, notify_waiters, pause, resolve
 
 Outcome = Literal["succeeded", "failed", "expired", "cancelled"]
@@ -137,6 +137,16 @@ async def _settle(
         )
     ):
         raise ValueError("The sandbox has not been released")
+    if (
+        task.workflow_version_id
+        and outcome != "succeeded"
+        and await session.scalar(unconfirmed_tasks(task))
+    ):
+        result = {
+            **result,
+            "error": result.get("error", "")
+            + "有外部操作结果未知，请在子任务中核实，勿重复执行。",
+        }
     if outcome == "succeeded":
         await require_resources(session, task)
         check_success(task, result)
@@ -148,6 +158,14 @@ async def _settle(
     task.pause_id = None
     task.finished_at = at
     task.outcome = outcome
+    if outcome != "succeeded" and task.workflow_steps:
+        # Waiting nodes can no longer consume a child result after settlement.
+        task.workflow_steps = {
+            key: {**step, "status": "cancelled", "finished_at": at.isoformat()}
+            if step["status"] in ("pending", "waiting")
+            else step
+            for key, step in task.workflow_steps.items()
+        }
     source = result.get("selection")
     task.resolution = {
         "head": task.inputs.start_after_entry,
@@ -233,6 +251,10 @@ async def publish_turn(
         raise ValueError("Expected either a final answer or a deferred batch")
     if pending is not None:
         await require_resources(session, task)
+    if task.is_report and (fixed := task.inputs.request_body.get("workflow_report")):
+        suffix = ("\n\n" if summary else "") + fixed
+        conversation = history.append_workflow_report(conversation, suffix)
+        summary = (summary if isinstance(summary, str) else "") + suffix
     cursor = await history.save(session, task, conversation)
     if pending is not None:
         return await pause(

@@ -112,7 +112,49 @@ def run():
                         now(), 1, 1, now(), now(), 'succeeded', '{}')""",
                 (uuid.uuid4(),),
             )
+            migrate(env, "upgrade", "ac20261229_followups")
+            conn.execute(
+                """INSERT INTO agent_mcp_access
+                (owner_id, agent_id, version_id, grant_id, bindings)
+                VALUES (%s, 'stock', 'v3', 'trusted', '[]')""",
+                (owner,),
+            )
             migrate(env, "upgrade", "head")
+            assert (
+                conn.execute(
+                    "SELECT grant_id FROM agent_mcp_access WHERE version_id='v3'"
+                ).fetchone()["grant_id"]
+                == "trusted"
+            )
+            conn.execute(
+                """INSERT INTO agent_mcp_access
+                (owner_id, agent_id, version_id, grant_id, bindings)
+                VALUES (%s, 'stock', 'v4', 'another', '[]')""",
+                (owner,),
+            )
+            migrate(
+                env,
+                "downgrade",
+                "ac20261229_followups",
+                expect="Cannot collapse versioned consent",
+            )
+            conn.execute("DELETE FROM agent_mcp_access WHERE version_id='v4'")
+            conn.execute(
+                """INSERT INTO workflow_version
+                (id,owner_id,workflow_id,definition,current,created_at)
+                VALUES ('w', %s, 'shipping', '{}', true, now())""",
+                (owner,),
+            )
+            migrate(
+                env,
+                "downgrade",
+                "ac20261229_followups",
+                expect="Cannot discard workflow history",
+            )
+            conn.execute("DELETE FROM workflow_version WHERE id='w'")
+            print(
+                "PASS existing consent preserved and lossy workflow downgrade refused"
+            )
             assert conn.execute(
                 "SELECT id, version_id FROM task WHERE is_report"
             ).fetchall() == [{"id": "preview", "version_id": "report-v1"}]

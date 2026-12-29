@@ -58,7 +58,7 @@ async def reviewed_servers(session, owner, bindings, *, lock=True):
 
 
 async def agent_servers(
-    session, agent, version_id, templates, owner, *, lock=True
+    session, agent, version_id, templates, owner, *, lock=True, pinned=False
 ) -> tuple[list[McpServer], str | None]:
     """Authors use their tested account. Nobody else inherits that account."""
     if not templates:
@@ -68,14 +68,14 @@ async def agent_servers(
         return originals, None
     access = await session.get(
         AgentMcpAccess,
-        (owner, agent.id),
+        (owner, agent.id, version_id),
         with_for_update={"read": True} if lock else None,
         populate_existing=True,
     )
     if (
         not access
         or access.version_id != version_id
-        or agent.published_version != version_id
+        or (not pinned and agent.published_version != version_id)
         or [(g["name"], g["catalog_revision"]) for g in access.bindings]
         != [(g["name"], g["catalog_revision"]) for g in templates]
     ):
@@ -104,7 +104,7 @@ async def connections(
     owner = task.owner_id
     if task.agent_id:
         version = task.version
-        if not version or version.agent_id != task.agent_id:
+        if not version or version.disabled or version.agent_id != task.agent_id:
             return {}
         agent = await session.get(
             AgentDefinition,
@@ -122,6 +122,9 @@ async def connections(
                 version.definition.get("mcps", []),
                 owner,
                 lock=lock,
+                pinned=bool(
+                    task.parent_id and task.inputs.execution_spec.get("workflow_node")
+                ),
             )
         except HTTPException:
             return {}

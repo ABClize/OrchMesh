@@ -298,7 +298,9 @@ def _match(
     return None
 
 
-async def _create(session, service, conv, actor, tree, request, retry_of):
+async def _create(
+    session, service, conv, actor, tree, request, retry_of, *, workflow_node=None
+):
     root = tree[actor.root_id]
     if len(tree) >= root.inputs.execution_spec["max_tasks_per_root"]:
         raise HTTPException(
@@ -320,7 +322,55 @@ async def _create(session, service, conv, actor, tree, request, retry_of):
         request,
         parent=actor,
         retry_of=retry_of,
+        workflow_node=workflow_node,
     )
+
+
+async def delegate_node(
+    session: AsyncSession,
+    service,
+    conv,
+    actor: Task,
+    token: Claim,
+    node_id: str,
+    request: DelegatedSubmission,
+) -> str:
+    """One creation edge per frozen node, in the same transaction as the wait."""
+    token.verify(actor)
+    if not actor.workflow_version_id or actor.id != token.root_id:
+        raise NoLongerActive
+
+    async def create(session, actor, data):
+        target = await _create(
+            session,
+            service,
+            conv,
+            actor,
+            await _tree(session, actor),
+            request,
+            None,
+            workflow_node=node_id,
+        )
+        session.add(
+            Delegation(
+                caller_id=actor.id,
+                turn_id=token.turn_id,
+                call_id=node_id,
+                target_id=target.id,
+                reused=False,
+            )
+        )
+        return {"task_id": target.id}
+
+    result = await apply_local(
+        session,
+        actor,
+        identity(actor.id, node_id),
+        "workflow_agent",
+        request.model_dump(mode="json"),
+        create,
+    )
+    return result["task_id"]
 
 
 async def _assign(

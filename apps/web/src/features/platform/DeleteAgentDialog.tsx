@@ -1,3 +1,5 @@
+import { useState } from "react";
+import { EmergencyStop } from "./EmergencyStop";
 import {
   Dialog,
   DialogContent,
@@ -20,6 +22,7 @@ export function DeleteAgentDialog({
   onClose: () => void;
   onDeleted: () => void;
 }) {
+  const [emergency, setEmergency] = useState(false);
   const label = unpublish ? "下架" : "删除";
   const { action, busy, error } = useCatalogAction();
   return (
@@ -37,11 +40,19 @@ export function DeleteAgentDialog({
           <DialogDescription>
             编号 {agent.id.slice(0, 8)}。
             {unpublish
-              ? "下架后不能发起新任务。你可以继续编辑草稿，重新试运行后再发布。"
+              ? "普通下架后不再接受新任务，已受理的工作流仍可使用原版本。你可以继续编辑草稿，重新试运行后再发布。"
               : "删除后，该智能体将从智能体库移除，不能再用它发起新任务。"}
             已有对话和任务记录会保留。
           </DialogDescription>
         </DialogHeader>
+        {unpublish && (
+          <EmergencyStop
+            scope="依赖此智能体任一版本的活动任务"
+            checked={emergency}
+            disabled={busy}
+            onChange={setEmergency}
+          />
+        )}
         {error && (
           <p role="alert" className="text-sm text-destructive">
             {error}
@@ -58,9 +69,13 @@ export function DeleteAgentDialog({
               if (
                 await action(() =>
                   unpublish
-                    ? platformRequest(`/agents/${agent.id}/unpublish`, "POST", {
-                        expected_revision: agent.revision,
-                      })
+                    ? platformRequest(
+                        `/agents/${agent.id}/unpublish${emergency ? "?emergency=true" : ""}`,
+                        "POST",
+                        {
+                          expected_revision: agent.revision,
+                        },
+                      )
                     : platformRequest(
                         `/agents/${agent.id}?expected_revision=${agent.revision}`,
                         "DELETE",
@@ -70,7 +85,11 @@ export function DeleteAgentDialog({
                 onDeleted();
             }}
           >
-            {busy ? "正在" + label + "…" : "确认" + label}
+            {busy
+              ? "正在" + label + "…"
+              : emergency
+                ? "紧急停用并停止任务"
+                : "确认" + label}
           </Button>
         </div>
       </DialogContent>
