@@ -1,10 +1,10 @@
 """Published business workflows. Only server-defined operations can run."""
 
 import uuid
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -19,30 +19,9 @@ from ..storage import (
 )
 from . import workflow_subflows, workflow_tools
 from .admission import ExecutionSpec
-from .delivery import available_deliveries
-from .publication import active_agent, live_version
 from .tool_errors import PlatformToolError, validate_tool_arguments
 from .workflow_dependencies import resolve
 from .workflow_graph import Binding, Operation, Scope, WorkflowGraph, input_schema
-
-Quantity = Annotated[int, Field(gt=0, le=1_000_000_000)]
-
-
-class PackingInput(BaseModel, extra="forbid", strict=True):
-    cups: Quantity = Field(description="订单总杯数")
-    capacity: Quantity = Field(description="每箱容量，缺少时向用户确认")
-
-
-class ShippingInput(PackingInput):
-    warehouse: str = Field(
-        min_length=1, max_length=100, pattern=r"\S", description="仓库名称"
-    )
-
-
-class ShippingPublication(BaseModel, extra="forbid"):
-    stock: Binding
-    packaging: Binding
-    expected_version_id: str | None = None
 
 
 class Node(BaseModel, extra="forbid", frozen=True):
@@ -54,119 +33,42 @@ class Node(BaseModel, extra="forbid", frozen=True):
     needs: tuple[str, ...] = ()
 
 
+CURRENT_FORMAT = 2
+
+
 class Release(BaseModel, extra="forbid", frozen=True):
     workflow_id: str
     version_id: str
     name: str
     description: str
     nodes: tuple[Node, ...]
-    format_version: int = 1
-    graph: WorkflowGraph | None = None
+    format_version: Literal[1, 2] = CURRENT_FORMAT
+    graph: WorkflowGraph
     scope: Scope = "whole"
     target: str = "output"
 
     @property
     def input_type(self):
-        if self.graph is not None:
-            return input_schema(
-                self.graph, self.scope, self.target, {node.id for node in self.nodes}
-            )
-        return ShippingInput if self.workflow_id == "shipping" else PackingInput
+        return input_schema(
+            self.graph, self.scope, self.target, {node.id for node in self.nodes}
+        )
 
     def catalog_entry(self) -> dict:
-        if self.graph is not None:
-            fields = list(self.graph.get(self.target).fields)
-            if {"boxes", "last_box_cups", "empty_slots", "available_boxes"} <= set(
-                fields
-            ):
-                fields.append("sufficient")
-            return {
-                **self.model_dump(
-                    include={"workflow_id", "version_id", "name", "description"}
-                ),
-                "inputs": self.input_type.model_json_schema(),
-                "outputs": fields,
-            }
         return {
             **self.model_dump(
                 include={"workflow_id", "version_id", "name", "description"}
             ),
             "inputs": self.input_type.model_json_schema(),
-            "outputs": ["boxes", "last_box_cups", "empty_slots"]
-            + (
-                ["available_boxes", "sufficient", "advice"]
-                if self.workflow_id == "shipping"
-                else []
-            ),
+            "outputs": list(self.graph.get(self.target).fields),
         }
 
 
-PACKING_STEPS = (
-    Node(id="input", name="校验订单", operation="input"),
-    Node(id="packing", name="计算装箱", operation="pack", needs=("input",)),
-)
-PACKING = Release(
-    workflow_id="packing",
-    version_id="packing-v1",
-    name="装箱复核",
-    nodes=(
-        *PACKING_STEPS,
-        Node(id="output", name="交付装箱结果", operation="output", needs=("packing",)),
-    ),
-    description="按杯数和每箱容量计算箱数、尾箱杯数和空位，不查库存。",
-)
-
-
-def shipping(body: ShippingPublication) -> Release:
-    return Release(
-        workflow_id="shipping",
-        version_id=str(uuid.uuid4()),
-        name="出货复核",
-        description="计算装箱，委派库存助手查询仓库可用箱数，尾箱有空位时请包装助手复核。",
-        nodes=(
-            *PACKING_STEPS,
-            Node(
-                id="stock",
-                name="核对库存",
-                operation="stock",
-                needs=("input", "packing"),
-                binding=body.stock,
-            ),
-            Node(
-                id="partial",
-                name="判断尾箱空位",
-                operation="condition",
-                needs=("packing",),
-            ),
-            Node(
-                id="packaging",
-                name="复核尾箱",
-                operation="packaging",
-                needs=("input", "packing", "partial"),
-                when=("partial", True),
-                binding=body.packaging,
-            ),
-            Node(
-                id="full",
-                name="全部装满",
-                operation="full",
-                needs=("partial",),
-                when=("partial", False),
-            ),
-            Node(
-                id="advice",
-                name="汇合包装说明",
-                operation="merge",
-                needs=("packaging", "full"),
-            ),
-            Node(
-                id="output",
-                name="交付出货复核结果",
-                operation="output",
-                needs=("packing", "stock", "advice"),
-            ),
-        ),
-    )
+def read_release(row: WorkflowVersion) -> Release | None:
+    """Unsupported definitions cannot run or block the rest of the catalog."""
+    try:
+        return Release.model_validate(row.definition)
+    except ValidationError:
+        return None
 
 
 async def current_version(session, owner, workflow_id, *, write=False):
@@ -182,17 +84,17 @@ async def current_version(session, owner, workflow_id, *, write=False):
 
 
 async def published(session, owner):
-    return await session.scalars(
+    rows = await session.scalars(
         select(WorkflowVersion)
         .where(WorkflowVersion.owner_id == owner, WorkflowVersion.current.is_(True))
         .order_by(WorkflowVersion.created_at, WorkflowVersion.id)
     )
+    return [item for row in rows if (item := read_release(row))]
 
 
 async def callable_releases(session, owner):
-    releases = [PACKING]
-    for row in await published(session, owner):
-        release = Release.model_validate(row.definition)
+    releases: list[Release] = []
+    for release in await published(session, owner):
         if (await workflow_info(session, owner, release)).available:
             releases.append(release)
     return releases
@@ -201,13 +103,15 @@ async def callable_releases(session, owner):
 async def discover(session, owner, query: str, limit: int, offset: int) -> dict:
     needle = query.strip().casefold()
     matches = [
-        r.catalog_entry()
+        r
         for r in await callable_releases(session, owner)
         if needle in f"{r.workflow_id} {r.name} {r.description}".casefold()
     ]
     end = offset + limit
+    page = matches[offset:end]
     return {
-        "workflows": matches[offset:end],
+        "total": len(matches),
+        "workflows": [r.catalog_entry() for r in page],
         "next_offset": end if len(matches) > end else None,
     }
 
@@ -230,14 +134,11 @@ async def admit(
     user = await session.get(User, actor.owner_id)
     if not user or not user.is_active:
         raise PlatformToolError("ACCOUNT_UNAVAILABLE", "账号不可用。")
-    release = PACKING
-    if request.workflow_id != "packing":
-        row = await current_version(session, actor.owner_id, request.workflow_id)
-        if row and row.id == request.version_id:
-            release = Release.model_validate(row.definition)
-    if (request.workflow_id, request.version_id) != (
-        release.workflow_id,
-        release.version_id,
+    row = await current_version(session, actor.owner_id, request.workflow_id)
+    release = read_release(row) if row and row.id == request.version_id else None
+    if not release or (release.workflow_id, release.version_id) != (
+        request.workflow_id,
+        request.version_id,
     ):
         raise PlatformToolError(
             "WORKFLOW_UNAVAILABLE", "流程或版本不可用，请重新查询工作流。"
@@ -464,52 +365,11 @@ def router(auth, manager):
         user: Annotated[User, Depends(auth.current_user)],
     ) -> list[WorkflowInfo]:
         async with manager.db.sessions.begin() as session:
-            flows = [await workflow_info(session, user.id, PACKING)]
-            for row in await published(session, user.id):
-                info = await workflow_info(
-                    session, user.id, Release.model_validate(row.definition)
-                )
+            flows: list[WorkflowInfo] = []
+            for release in await published(session, user.id):
+                info = await workflow_info(session, user.id, release)
                 info.previous_access = await previous_access(session, user.id, info)
                 flows.append(info)
             return flows
-
-    @api.post("/shipping", status_code=201)
-    async def publish_shipping(
-        body: ShippingPublication, user: Annotated[User, Depends(auth.current_user)]
-    ) -> dict:
-        """Publish only the predefined private template. No client-supplied graph."""
-        async with manager.db.sessions.begin() as session:
-            # Also serialize the first publish, where no pointer yet exists.
-            await session.get(User, user.id, with_for_update=True)
-            prior = await current_version(session, user.id, "shipping", write=True)
-            if (prior.id if prior else None) != body.expected_version_id:
-                raise HTTPException(409, "出货复核版本已变化，请刷新后确认。")
-            release = shipping(body)
-            for node in release.nodes:
-                if binding := node.binding:
-                    agent = await active_agent(session, binding.agent_id)
-                    version = await live_version(session, agent, binding.version_id)
-                    base = version.definition
-                    if (
-                        node.operation == "stock"
-                        and "structured"
-                        not in available_deliveries(base.get("tools"), base.get("mcps"))
-                    ):
-                        raise HTTPException(
-                            422, "库存助手必须能交付可核验的结构化原件。"
-                        )
-            if prior:
-                prior.current = False
-                await session.flush()
-            session.add(
-                WorkflowVersion(
-                    id=release.version_id,
-                    owner_id=user.id,
-                    workflow_id=release.workflow_id,
-                    current=True,
-                    definition=release.model_dump(mode="json"),
-                )
-            )
-            return release.catalog_entry()
 
     return api

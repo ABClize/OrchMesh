@@ -11,6 +11,8 @@ export type SkillChoice = {
   description: string;
   kind: "published" | "draft";
   category: string;
+  title?: string;
+  has_example?: boolean;
 };
 export type CapabilityChoices = { skills: SkillChoice[] };
 export type CapabilitySelection = { skills: SkillChoice[] };

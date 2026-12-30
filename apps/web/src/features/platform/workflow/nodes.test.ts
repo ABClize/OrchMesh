@@ -6,37 +6,50 @@ import {
   issues,
   inputPorts,
   outputPorts,
+  previousResult,
   removeNodes,
   resolvedInputs,
 } from "./nodes";
 import { starters, template } from "./templates";
+import { exampleGraph } from "./workflowFixtures";
 
-test("an empty flow can be wired to pack an order and emit all three quantities", () => {
+test("an empty flow can calculate and deliver a result", () => {
   const g = template("empty");
-  for (const op of ["input", "pack", "output"] as const)
+  for (const op of ["input", "math", "output"] as const)
     g.nodes.push(createNode(op, 0, 0, g.nodes));
-  const [input, pack, out] = g.nodes;
+  const [input, calc, out] = g.nodes;
   expect(input.inputs ?? {}).toEqual({});
-  input.inputs = { cups: "quantity", capacity: "quantity" };
-  const cups = connect(g, input.id, "cups", pack.id, "cups");
-  let next = connect(cups, input.id, "capacity", pack.id, "capacity");
-  for (const key of ["boxes", "last_box_cups", "empty_slots"])
-    next = connect(next, pack.id, key, out.id, "add");
-  expect(next.nodes[2].fields).toEqual({
-    boxes: pack.id + ".boxes",
-    last_box_cups: pack.id + ".last_box_cups",
-    empty_slots: pack.id + ".empty_slots",
-  });
+  input.inputs = { units: "quantity", price: "quantity" };
+  const units = connect(g, input.id, "units", calc.id, "a");
+  const both = connect(units, input.id, "price", calc.id, "b");
+  const next = connect(both, calc.id, "result", out.id, "add");
+  expect(next.nodes[2].fields).toEqual({ result: calc.id + ".result" });
   expect(issues(next)).toEqual([]);
   expect(g.nodes[2].fields).toEqual({});
-  expect(outputPorts(pack).map((p) => p.key)).toContain("boxes");
-  const cut = disconnect(next, pack.id, "boxes", out.id, "boxes");
+  const cut = disconnect(next, calc.id, "result", out.id, "result");
   expect(issues(cut).some((i) => i.id === out.id)).toBe(true);
-  expect(removeNodes(next, [pack.id]).nodes[1].fields.boxes).toBe("");
+  expect(removeNodes(next, [calc.id]).nodes[1].fields.result).toBe("");
 });
-
-test("cannot substitute available boxes for required boxes, cross a branch or create a cycle", () => {
-  const raw = template("shipping");
+test("user fields keep their names and do not become review controls", () => {
+  const g = template("empty");
+  const input = createNode("input", 0, 0, []);
+  input.inputs = { report: "text", required: "integer", source: "integer" };
+  g.nodes.push(input);
+  expect(
+    outputPorts(input)
+      .slice(0, 3)
+      .map((p) => p.label),
+  ).toEqual(["report", "required", "source"]);
+  const human = createNode("human", 0, 0, g.nodes);
+  previousResult(g, human, [input.id]);
+  expect(human.fields).toEqual({
+    report: "input.report",
+    required_2: "input.required",
+    source: "input.source",
+  });
+});
+test("cannot substitute text for a number, cross a branch or create a cycle", () => {
+  const raw = exampleGraph("shipping");
   expect(
     issues(raw)
       .map((i) => i.id)
@@ -45,39 +58,38 @@ test("cannot substitute available boxes for required boxes, cross a branch or cr
   const g = {
     ...raw,
     nodes: raw.nodes.map((n) =>
-      ["stock", "packaging"].includes(n.operation)
+      n.operation === "agent"
         ? { ...n, binding: { agent_id: n.id, version_id: "v3" } }
         : n,
     ),
   };
   expect(issues(g)).toEqual([]);
-  expect(connect(g, "stock", "available_boxes", "output", "boxes")).toBe(g);
   expect(connect(g, "full", "advice", "merge", "yes")).toBe(g);
   expect(connect(g, "full", "advice", "output", "advice")).toBe(g);
   expect(connect(g, "stock", "done", "pack", "needs")).toBe(g);
-  expect(connect(g, "pack", "empty_slots", "stock", "warehouse")).toBe(g);
+  expect(connect(g, "input", "warehouse", "pack", "a")).toBe(g);
   expect(connect(g, "pack", "done", "stock", "needs")).toBe(g);
 });
-test("source fields are rechecked on input changes, branches cannot lie about the last box", () => {
-  const g = template("shipping");
+test("source fields are rechecked on input changes, text content has no effect on branch validation", () => {
+  const g = exampleGraph("shipping");
   g.nodes[0].inputs = { cups: "quantity", capacity: "quantity" };
   const condition = g.nodes.find((n) => n.operation === "condition")!;
   condition.threshold = 5;
+  expect(issues(g).some((i) => i.id === "full")).toBe(false);
   expect(issues(g)).toEqual(
     expect.arrayContaining([
-      expect.objectContaining({ id: "full" }),
       expect.objectContaining({
         id: "stock",
-        message: expect.stringMatching(/仓库/),
+        message: expect.stringMatching(/warehouse/),
       }),
     ]),
   );
 });
 test("a template can only use existing fields", () => {
-  const g = template("packing");
+  const g = exampleGraph("packing");
   const node = createNode("text", 0, 0, g.nodes);
   node.content = "共 {count} 箱，{note}";
-  node.fields = { count: "pack.boxes" };
+  node.fields = { count: "pack.result" };
   g.nodes.push(node);
   g.nodes[2].fields.summary = node.id + ".advice";
   expect(issues(g).some((i) => i.id === node.id)).toBe(true);
@@ -89,8 +101,8 @@ test("a template can only use existing fields", () => {
   );
 });
 
-test("delivery ports retain business order after reading PostgreSQL JSON fields", () => {
-  const out = template("packing").nodes.at(-1)!;
+test("delivery ports keep the supplied order regardless of field names", () => {
+  const out = exampleGraph("packing").nodes.at(-1)!;
   out.fields = {
     boxes: "pack.boxes",
     empty_slots: "pack.empty_slots",
@@ -100,7 +112,7 @@ test("delivery ports retain business order after reading PostgreSQL JSON fields"
     inputPorts(out)
       .slice(0, 3)
       .map((p) => p.key),
-  ).toEqual(["boxes", "last_box_cups", "empty_slots"]);
+  ).toEqual(["boxes", "empty_slots", "last_box_cups"]);
 });
 
 test("a direct MCP node exposes typed ports and only requires mandatory fields", () => {
@@ -178,9 +190,9 @@ test("starter templates use fresh graphs and no hidden agent or credential bindi
     expect(graph.name).toBe(name + "副本");
     expect(graph.nodes.length).toBeGreaterThan(2);
     expect(graph.nodes.every((node) => !node.binding && !node.tool)).toBe(true);
-    if (key === "review" || key === "receipt" || key === "shipping") {
+    if (graph.nodes.some((n) => n.operation === "agent")) {
       for (const node of graph.nodes) {
-        if (["agent", "stock", "packaging"].includes(node.operation))
+        if (node.operation === "agent")
           node.binding = { agent_id: "author", version_id: "published" };
         if (node.operation === "mcp") {
           node.tool = {
@@ -198,4 +210,54 @@ test("starter templates use fresh graphs and no hidden agent or credential bindi
     graph.nodes[1].name = "修改名称";
     expect(template(key).nodes[1].name).not.toBe("修改名称");
   }
+});
+
+test("the spending review uses a fixed threshold and hands the agent report to the owner", () => {
+  const g = template("approval");
+  const [start, agent, gate, review, end] = g.nodes;
+  expect(g.nodes.map((n) => n.operation)).toEqual([
+    "input",
+    "agent",
+    "condition",
+    "human",
+    "output",
+  ]);
+  expect(gate.fields.value).toBe(start.id + ".amount");
+  expect(review.fields).toMatchObject({
+    report: agent.id + ".report",
+    required: gate.id + ".partial",
+    amount: "input.amount",
+    risk: "agent.risk",
+  });
+  expect(end.fields.report).toBe(review.id + ".advice");
+});
+
+test("removing a review condition restores mandatory review instead of leaving a dangling condition", () => {
+  const graph = removeNodes(template("approval"), ["condition"]);
+  expect(graph.nodes.find((n) => n.id === "human")?.fields).not.toHaveProperty(
+    "required",
+  );
+  expect(issues(graph).filter((i) => i.id === "human")).toEqual([]);
+});
+
+test("an author may return any field names without opting into legacy rules", () => {
+  const graph = template("empty");
+  graph.name = "导出原始统计";
+  const input = createNode("input", 0, 0, []);
+  const end = createNode("output", 300, 0, []);
+  input.inputs = {
+    boxes: "integer",
+    empty_slots: "integer",
+    last_box_cups: "integer",
+    available_boxes: "integer",
+    amount: "integer",
+  };
+  end.fields = Object.fromEntries(
+    Object.keys(input.inputs).map((key) => [key, input.id + "." + key]),
+  );
+  graph.nodes = [input, end];
+  expect(issues(graph)).toEqual([]);
+  expect(
+    outputPorts(input).find((p) => p.key === "amount")?.label,
+  ).not.toContain("元");
 });

@@ -14,9 +14,11 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { platformRequest } from "@/lib/platform";
 import { ToolLibrary } from "./ToolAccess";
 import { Canvas } from "./Canvas";
+import { executionOrder, wires } from "./canvasGraph";
 import { componentMime } from "./CanvasLibrary";
 import { LibraryPreferences } from "./LibraryPreferences";
 import { template } from "./templates";
+import { exampleGraph } from "./workflowFixtures";
 import type { WorkflowGraph } from "./types";
 
 vi.mock("@/lib/platform", () => ({ platformRequest: vi.fn() }));
@@ -78,6 +80,10 @@ function open(graph: WorkflowGraph, locked = false, owner?: string) {
   );
   function size(element: Element, width: number, height: number) {
     Object.defineProperties(element, {
+      getBoundingClientRect: {
+        value: () => new DOMRect(0, 0, width, height),
+        configurable: true,
+      },
       clientWidth: { value: width, configurable: true },
       clientHeight: { value: height, configurable: true },
       offsetWidth: { value: width, configurable: true },
@@ -207,15 +213,23 @@ const example: WorkflowGraph = {
       inputs: { warehouse: "text", capacity: "quantity" },
       fields: {},
     },
-    { id: "boxes", name: "复核", operation: "pack", x: 360, y: 0, fields: {} },
+    {
+      id: "boxes",
+      name: "复核",
+      operation: "math",
+      operator: "*",
+      x: 360,
+      y: 0,
+      fields: {},
+    },
   ],
 };
 test("keyboard connection checks incompatible ports, commits matching fields and can be cancelled", () => {
   const { onChange } = open(example);
-  const target = screen.getByLabelText("复核输入每箱容量");
-  const capacity = screen.getByLabelText("订单输出每箱容量");
+  const target = screen.getByLabelText("复核输入右值");
+  const capacity = screen.getByLabelText("订单输出capacity");
   const choose = (el: HTMLElement) => fireEvent.keyDown(el, { key: "Enter" });
-  choose(screen.getByLabelText("订单输出仓库"));
+  choose(screen.getByLabelText("订单输出warehouse"));
   choose(target);
   expect(screen.getByRole("status")).toHaveTextContent("不兼容");
   choose(capacity);
@@ -224,26 +238,27 @@ test("keyboard connection checks incompatible ports, commits matching fields and
   expect(onChange).not.toHaveBeenCalled();
   choose(capacity);
   expect(onChange.mock.lastCall?.[0].nodes[1].fields).toEqual({
-    capacity: "start.capacity",
+    b: "start.capacity",
   });
 });
 test("locking blocks add, link, delete and duplicate but preserves ability to test a component", () => {
   const { onChange, onRun } = open(example, true);
+  fireEvent.click(screen.getByRole("button", { name: "高级组件" }));
   expect(screen.getByRole("button", { name: "添加便签" })).toBeDisabled();
-  fireEvent.click(screen.getByLabelText("订单输出每箱容量"));
-  fireEvent.click(screen.getByLabelText("复核输入每箱容量"));
+  fireEvent.click(screen.getByLabelText("订单输出capacity"));
+  fireEvent.click(screen.getByLabelText("复核输入右值"));
   const pane = screen.getByRole("region", { name: "流程画布" });
   fireEvent.keyDown(pane, { key: "a", metaKey: true });
   fireEvent.keyDown(pane, { key: "d", metaKey: true });
   fireEvent.keyDown(pane, { key: "Delete" });
   expect(onChange).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByLabelText("仅测复核"));
+  fireEvent.click(screen.getByLabelText("只试这一步 · 复核"));
   expect(onRun).toHaveBeenCalledWith("only", "boxes");
 });
 
 test("an armed output filters the component library down to valid connections and inserts the exact selected target", () => {
   const { onChange } = open(example);
-  fireEvent.click(screen.getByLabelText("订单输出每箱容量"));
+  fireEvent.click(screen.getByLabelText("订单输出capacity"));
   expect(
     screen.queryByRole("button", { name: "添加核对库存" }),
   ).not.toBeInTheDocument();
@@ -271,7 +286,7 @@ test("automatic layout leaves dynamic and branch connections intact", () => {
       {
         id: "full",
         name: "满箱",
-        operation: "full",
+        operation: "text",
         x: 0,
         y: 0,
         fields: {},
@@ -321,7 +336,7 @@ test("automatic layout leaves dynamic and branch connections intact", () => {
 });
 
 test("initial fit waits for the last card, follows panel resize and respects manual zoom", async () => {
-  const { size } = open(template("packing"));
+  const { size } = open(exampleGraph("packing"));
   const pane = screen.getByRole("region", { name: "流程画布" });
   const zoom = screen.getByRole("button", { name: "恢复 100%" });
   function measure(label: string) {
@@ -346,7 +361,7 @@ test("initial fit waits for the last card, follows panel resize and respects man
 
 test("connects the actual tool parameter, a new assistant field and the selected subflow output", async () => {
   const { onChange } = open(example, false, "alice");
-  fireEvent.click(screen.getByLabelText("订单输出仓库"));
+  fireEvent.click(screen.getByLabelText("订单输出warehouse"));
   fireEvent.click(
     await screen.findByRole("button", {
       name: "添加工具 orders / lookup并连接order_id",
@@ -356,7 +371,7 @@ test("connects the actual tool parameter, a new assistant field and the selected
     tool: lookup,
     fields: { order_id: "start.warehouse" },
   });
-  fireEvent.click(screen.getByLabelText("订单输出每箱容量"));
+  fireEvent.click(screen.getByLabelText("订单输出capacity"));
   expect(
     screen.queryByRole("button", { name: /lookup并连接order_id/ }),
   ).toBeNull();
@@ -367,7 +382,7 @@ test("connects the actual tool parameter, a new assistant field and the selected
     binding: { agent_id: "a", version_id: "a1" },
     fields: { capacity: "start.capacity" },
   });
-  fireEvent.click(screen.getByLabelText("复核输入每箱容量"));
+  fireEvent.click(screen.getByLabelText("复核输入右值"));
   const search = screen.getByRole("searchbox");
   fireEvent.change(search, { target: { value: "count" } });
   const data = new Map<string, string>();
@@ -385,13 +400,14 @@ test("connects the actual tool parameter, a new assistant field and the selected
   });
   const next = onChange.mock.lastCall?.[0];
   expect(next.nodes.at(-1)).toMatchObject({ operation: "subflow", subflow });
-  expect(next.nodes[1].fields.capacity).toBe("subflow.count");
+  expect(next.nodes[1].fields.b).toBe("subflow.count");
 });
 
 test("favorites and recent inserts are account scoped and restore only live resources", async () => {
   const click = (name: string) =>
     fireEvent.click(screen.getByRole("button", { name }));
   open(example, false, "alice");
+  click("高级组件");
   fireEvent.click(
     await screen.findByRole("button", { name: "收藏 工具 orders / lookup" }),
   );
@@ -441,7 +457,7 @@ test("favorites and recent inserts are account scoped and restore only live reso
 
 test("enter chooses the searched compatible parameter, and a stale drop cannot insert a disconnected resource", async () => {
   const { onChange } = open(example, false, "alice");
-  fireEvent.click(screen.getByLabelText("订单输出仓库"));
+  fireEvent.click(screen.getByLabelText("订单输出warehouse"));
   const input = screen.getByRole("searchbox");
   fireEvent.change(input, { target: { value: "warehouse_id" } });
   await screen.findByRole("button", { name: /lookup并连接warehouse_id/ });
@@ -455,4 +471,110 @@ test("enter chooses the searched compatible parameter, and a stale drop cannot i
   });
   expect(onChange).toHaveBeenCalledTimes(1);
   expect(screen.getByRole("status")).toHaveTextContent("端口已变化");
+});
+
+test("dragging a different card keeps the viewport steady as the inspector closes", async () => {
+  const { size, onChange } = open(exampleGraph("packing"));
+  const pane = screen.getByRole("region", { name: "流程画布" });
+  const zoom = screen.getByRole("button", { name: "恢复 100%" });
+  size(pane, 760, 700);
+  for (const label of ["订单输入", "计算装箱", "交付结果"]) {
+    size(screen.getByLabelText(label), 272, 250);
+  }
+  await waitFor(() => expect(zoom).toHaveTextContent("66%"));
+  fireEvent.click(screen.getByLabelText("计算装箱"));
+  const card = screen.getByLabelText("交付结果");
+  // React Flow measures its own wrapper for edge panning. A zero-size jsdom
+  // rectangle puts every pointer outside, moving the card on each animation frame.
+  vi.spyOn(
+    pane.querySelector(".react-flow")!,
+    "getBoundingClientRect",
+  ).mockImplementation(() => pane.getBoundingClientRect());
+  function drag(type: string, clientX: number) {
+    const event = new MouseEvent(type, {
+      bubbles: true,
+      cancelable: true,
+      clientX,
+      clientY: 300,
+      buttons: type === "mouseup" ? 0 : 1,
+    });
+    Object.defineProperty(event, "view", { value: window });
+    fireEvent(card, event);
+  }
+  drag("mousedown", 550);
+  drag("mousemove", 553);
+  drag("mousemove", 560);
+  // Starting a drag deselects the previous card, releasing the panel width.
+  size(pane, 1110, 700);
+  await act(async () => {
+    await new Promise(requestAnimationFrame);
+  });
+  const during = zoom.textContent;
+  drag("mousemove", 598);
+  drag("mouseup", 598);
+  expect(during).toBe("66%");
+  const original = exampleGraph("packing").nodes[2];
+  const moved = onChange.mock.lastCall?.[0].nodes[2];
+  expect(moved.x).toBeGreaterThan(original.x);
+  expect(moved.y).toBe(original.y);
+  // Explicitly fitting starts following future panel resizes again.
+  await act(async () => {
+    await new Promise(requestAnimationFrame);
+  });
+  fireEvent.click(screen.getByRole("button", { name: "适应画布" }));
+  size(pane, 1560, 700);
+  await waitFor(() => expect(zoom).toHaveTextContent("105%"));
+});
+
+test("the main palette shows business steps and passes the only previous result to a new agent", () => {
+  const { onChange } = open({
+    name: "分析",
+    description: "",
+    nodes: [
+      {
+        id: "start",
+        operation: "input",
+        name: "问题",
+        inputs: { order: "text", count: "integer" },
+        fields: {},
+        x: 0,
+        y: 0,
+      },
+    ],
+  });
+  expect(screen.getByRole("button", { name: "添加人工复核" })).toBeVisible();
+  expect(screen.queryByRole("button", { name: "添加整数运算" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "添加智能体" }));
+  expect(onChange.mock.lastCall?.[0].nodes.at(-1).fields).toEqual({
+    order: "start.order",
+    count: "start.count",
+  });
+  fireEvent.click(screen.getByRole("button", { name: "高级组件" }));
+  expect(screen.getByRole("button", { name: "添加整数运算" })).toBeVisible();
+});
+
+test("the overview shows execution order and switches to all editable field connections without changing the graph", () => {
+  const graph = template("approval");
+  const { onChange } = open(graph);
+  expect(
+    executionOrder(graph)
+      .map((e) => e.source + "-" + e.target)
+      .sort(),
+  ).toEqual([
+    "agent-human",
+    "condition-human",
+    "human-output",
+    "input-agent",
+    "input-condition",
+  ]);
+  expect(wires(graph)).toHaveLength(12);
+  expect(
+    screen.getByText("条件成立时由发起人复核，否则免复核"),
+  ).toBeInTheDocument();
+  expect(screen.queryByLabelText("申请资料输出amount")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "字段连线" }));
+  expect(screen.getByLabelText("申请资料输出amount")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "字段连线" }));
+  expect(screen.queryByLabelText("申请资料输出amount")).toBeNull();
+  expect(onChange).not.toHaveBeenCalled();
 });

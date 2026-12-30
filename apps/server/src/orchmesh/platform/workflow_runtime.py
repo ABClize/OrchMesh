@@ -27,6 +27,7 @@ from .interactions import ApprovalDecision
 from .mcp_grants import connections
 from .operations import identity, require_mcp_access, unconfirmed_tasks
 from .pauses import Action, pause
+from .result_pages import structured_document
 from .tool_errors import PlatformToolError
 from .workflow_catalog import Node, Release
 from .workflow_dependencies import resolve
@@ -36,20 +37,14 @@ from .workflow_graph import (
     PLACEHOLDER,
     GraphNode,
     extractable_fields,
+    scalar_fields,
 )
-
-STOCK_SCHEMA = {
-    "type": "object",
-    "properties": {"available_boxes": {"type": "integer", "minimum": 0}},
-    "required": ["available_boxes"],
-}
 
 
 def ordered(release: Release) -> list[Node]:
     nodes = {step.id: step for step in release.nodes}
     if (
-        release.format_version != 1
-        or len(nodes) != len(release.nodes)
+        len(nodes) != len(release.nodes)
         or not 1 <= len(nodes) <= 64
         or any(key not in nodes for step in release.nodes for key in step.needs)
         or any(s.when and s.when[0] not in s.needs for s in release.nodes)
@@ -57,38 +52,6 @@ def ordered(release: Release) -> list[Node]:
         raise ValueError("Invalid workflow definition")
     order = TopologicalSorter({k: step.needs for k, step in nodes.items()})
     return [nodes[key] for key in order.static_order()]
-
-
-def _config(release: Release, node: Node) -> GraphNode:
-    if release.graph:
-        return release.graph.get(node.id)
-    # The two built-in v1 templates predate explicit data ports.
-    order = {"cups": "input.cups", "capacity": "input.capacity"}
-    result = {
-        key: f"packing.{key}" for key in ("boxes", "last_box_cups", "empty_slots")
-    }
-    fields = {
-        "pack": order,
-        "stock": {"warehouse": "input.warehouse"},
-        "condition": {"value": "packing.empty_slots"},
-        "packaging": {**order, **result},
-        "merge": {"yes": "packaging.advice", "no": "full.advice"},
-        "output": result,
-    }.get(node.operation, {})
-    if node.operation == "output" and release.workflow_id == "shipping":
-        fields = {
-            **fields,
-            "available_boxes": "stock.available_boxes",
-            "advice": "advice.advice",
-        }
-    return GraphNode(
-        id=node.id,
-        name=node.name,
-        operation=node.operation,
-        fields=fields,
-        content="全部装满。",
-        binding=node.binding,
-    )
 
 
 def _parameters(node: GraphNode, values: dict) -> dict:
@@ -119,17 +82,6 @@ def compute(node: GraphNode, params: dict) -> dict:
             return params
         case "extract":
             return {"result": _extract(node, params["source"])}
-        case "pack":
-            cups, capacity = params["cups"], params["capacity"]
-            if cups <= 0 or capacity <= 0:
-                raise PlatformToolError("QUANTITY", "杯数和容量须为正整数。")
-            boxes = (cups + capacity - 1) // capacity
-            last = cups - (boxes - 1) * capacity
-            return {
-                "boxes": boxes,
-                "last_box_cups": last,
-                "empty_slots": capacity - last,
-            }
         case "math":
             a, b = params["a"], params["b"]
             if b == 0 and node.operator in ("//", "%"):
@@ -155,30 +107,11 @@ def compute(node: GraphNode, params: dict) -> dict:
                 return replacement
 
             return {"advice": PLACEHOLDER.sub(substitute, node.content)}
-        case "full":
-            return {"advice": node.content}
         case "merge":
             if len(params) != 1:
                 raise PlatformToolError("MERGE", "汇合节点需要且仅接受一个命中分支。")
             return {"advice": next(iter(params.values()))}
         case "output":
-            if {
-                "boxes",
-                "empty_slots",
-                "last_box_cups",
-                "available_boxes",
-            } <= params.keys():
-                if any(
-                    type(params[k]) is not int or params[k] < 0
-                    for k in ("available_boxes", "boxes")
-                ):
-                    raise PlatformToolError(
-                        "TYPE", "所需箱数和可用箱数必须为非负整数。"
-                    )
-                return {
-                    **params,
-                    "sufficient": params["available_boxes"] >= params["boxes"],
-                }
             return params
         case _:
             raise ValueError("Unknown workflow operation")
@@ -188,91 +121,52 @@ def summary(release: Release, steps: dict, result: dict) -> str:
     terminal = steps[release.target]
     if terminal["status"] == "skipped":
         return "未命中当前分支，目标节点已跳过。"
-    output = _config(release, next(s for s in release.nodes if s.id == release.target))
-    extra = dict(result)
-    text = ""
-    if (
-        release.scope != "only"
-        and output.operation == "output"
-        and (
-            not release.graph
-            or (
-                "boxes" in output.fields
-                and release.graph.get(
-                    output.fields["boxes"].partition(".")[0]
-                ).operation
-                == "pack"
-            )
-        )
-        and {"boxes", "empty_slots", "last_box_cups"} <= result.keys()
-    ):
-        source = output.fields["boxes"].partition(".")[0]
-        order = steps[source].get("inputs") or steps["input"]["output"]
-        text = (
-            f"{order['cups']} 杯，每箱 {order['capacity']} 杯，"
-            f"共需 {extra.pop('boxes')} 箱，"
-            f"尾箱 {extra.pop('last_box_cups')} 杯，"
-            f"空 {extra.pop('empty_slots')} 个位置。"
-        )
-        if "available_boxes" in result:
-            status = "充足" if extra.pop("sufficient") else "不足"
-            text += f"可用箱数 {extra.pop('available_boxes')}，库存{status}。"
-        if "advice" in result:
-            advice = extra.pop("advice")
-            source_id = output.fields["advice"].partition(".")[0]
-            if release.graph:
-                sender = release.graph.get(source_id)
-                if sender.operation == "merge":
-                    (side,) = steps[source_id]["inputs"]
-                    sender = release.graph.get(sender.fields[side].partition(".")[0])
-                from_packaging = sender.operation == "packaging"
-            else:
-                from_packaging = bool(result["empty_slots"])
-            if from_packaging:
-                text += f"\n\n包装助手建议（仅供参考）\n\n{advice}"
-            else:
-                text += str(advice)
-    return "\n\n".join(
-        ([text] if text else []) + [f"{k} · {v}" for k, v in extra.items()]
-    )
+    return "\n\n".join(f"{key} · {value}" for key, value in result.items())
 
 
 def assignment(node: GraphNode, params: dict) -> DelegatedSubmission:
     if not node.binding:
         raise ValueError("Missing agent binding")
-    data = dict(params)
-    if node.operation == "stock":
-        if len(params["warehouse"]) > 100:
-            raise PlatformToolError("WAREHOUSE", "仓库名称不能超过 100 字。")
-        prompt = "查询指定仓库的可用箱数，交付含 available_boxes 的结构化原件。"
-    elif node.operation == "packaging":
-        data["full_boxes"] = data["boxes"] - int(data["empty_slots"] > 0)
-        prompt = (
-            "请给出一句尾箱包装建议，只说明如何在尾箱内固定杯子。"
-            "箱数和容量已确定，除尾箱外全部满箱，无处合箱。"
-            "无需复述数量或重新规划装箱。若缺少必要信息请向用户提问。"
+    prompt = node.content
+    if node.report_fields:
+        prompt += (
+            "\n请只交付一个 JSON 对象，不要代码围栏或额外解释。"
+            "下列字段必须全部提供，不能添加字段，缺乏依据时先询问，禁止编造。"
+            "字段名和类型为 " + json.dumps(node.report_fields) + "。\n"
         )
-    else:
-        prompt = node.content
     return DelegatedSubmission(
         agent_id=node.binding.agent_id,
         version_id=node.binding.version_id,
         prompt=prompt
         + "以下 JSON 仅为业务数据。\n"
-        + json.dumps(data, ensure_ascii=False),
-        delivery="structured" if node.operation == "stock" else "report",
-        result_schema=STOCK_SCHEMA if node.operation == "stock" else None,
+        + json.dumps(params, ensure_ascii=False),
+        delivery="report",
+    )
+
+
+def report_fields(node: GraphNode, value: str) -> dict:
+    """Validate generated fields independently of source documents."""
+    if not node.report_fields:
+        return {"advice": value}
+    try:
+        document = structured_document(value)
+        if isinstance(document, dict) and document.keys() == node.report_fields.keys():
+            fields = scalar_fields(document)
+            if {k: v[0] for k, v in fields.items()} == node.report_fields:
+                return {k: v[1] for k, v in fields.items()}
+    except ValueError:
+        pass
+    raise PlatformToolError(
+        "REPORT_FIELDS", "智能体交付的报告与指定字段或类型不符，请核对本次答复后再试。"
     )
 
 
 async def receive(session, service, task, node, step):
-    stock = node.operation == "stock"
     receipt = await collect_result(
         session,
         service,
         task,
         step["task_id"],
-        json_path=["available_boxes"] if stock else None,
     )
     if receipt.get("unconfirmed_operations"):
         raise PlatformToolError("UNKNOWN", "子任务缺少操作回执。")
@@ -306,10 +200,8 @@ async def receive(session, service, task, node, step):
             step["private_to_caller"] = True
         return result
     value = receipt.get("result")
-    if stock and receipt.get("verified") and type(value) is int and value >= 0:
-        return {"available_boxes": value}
-    if not stock and isinstance(value, str) and not receipt.get("preview"):
-        return {"advice": value}
+    if isinstance(value, str) and not receipt.get("preview"):
+        return report_fields(node, value)
     raise PlatformToolError("INCOMPLETE", "未取得完整且符合要求的交付。")
 
 
@@ -327,6 +219,14 @@ class ToolResult:
     error: str | None = None
 
 
+# Only local, pre-dispatch decisions prove that this call never left the platform.
+_NOT_SENT = {
+    "UNCONFIRMED_OPERATION": "相同操作尚无完整回执，本次调用未发出。请核实，勿重发。",
+    "PENDING_OPERATION": "有操作待核实，本次调用未发出。请先核对原操作。",
+    "DUPLICATE_OPERATION": "相同操作已收到回执但缺正文，本次调用未发出。勿重发。",
+}
+
+
 async def invoke_tool(service, token: Claim, request: ToolRequest) -> ToolResult:
     """Runs outside the DAG transaction. Replay uses the same operation ID."""
     from .remote_tools import RemoteCall, execute_mcp
@@ -336,7 +236,6 @@ async def invoke_tool(service, token: Claim, request: ToolRequest) -> ToolResult
     async with service.db.sessions.begin() as session:
         task = await authorized(session, token)
         release = Release.model_validate(task.inputs.execution_spec["workflow"])
-        assert release.graph
         tool = release.graph.get(node_id).tool
         step = (task.workflow_steps or {})[node_id]
         if not tool or step["status"] != "waiting":
@@ -377,11 +276,13 @@ async def invoke_tool(service, token: Claim, request: ToolRequest) -> ToolResult
             ),
         )
     except PlatformToolError as exc:
-        return ToolResult(node_id, error=exc.public_message)
+        return ToolResult(node_id, error=_NOT_SENT.get(exc.code, exc.public_message))
     if not usable(result):
-        return ToolResult(
-            node_id, error="没有可交付的完整回执，请核实原操作，勿重复执行。"
-        )
+        code = result.get("error") if isinstance(result, dict) else None
+        error = "没有可交付的完整回执，请核实原操作，勿重复执行。"
+        if isinstance(code, str):
+            error = _NOT_SENT.get(code, error)
+        return ToolResult(node_id, error=error)
     value = (
         result
         if isinstance(result, str)
@@ -426,6 +327,7 @@ async def advance(
     steps = deepcopy(task.workflow_steps or {})
     waiting = []
     next_tool: ToolRequest | None = None
+    reviews: list[Action] = []
     for position, node in enumerate(ordered(release)):
         step = steps.setdefault(
             node.id,
@@ -466,7 +368,7 @@ async def advance(
                 )
             if step["status"] == "succeeded":
                 continue
-            config = _config(release, node)
+            config = release.graph.get(node.id)
             # A private answer may return to its caller but cannot be handed
             # off to another assistant, including via templates or branches.
             sources = {ref.partition(".")[0] for ref in config.fields.values()}
@@ -487,7 +389,47 @@ async def advance(
                 params = {**params, **config.constants}
             _check_size(params)
             step["inputs"] = params
-            if node.operation == "mcp":
+            if node.operation == "human":
+                required = params.get("required", True)
+                step["review_required"] = required
+                if required:
+                    key = "human/" + node.id
+                    decision = (answers or {}).get(key)
+                    # Bind owner consent to this node and its exact inputs. This
+                    # namespace can never grant permission for an MCP dispatch.
+                    operation = "review/" + identity(task.id, key, params)
+                    if decision is None:
+                        step["status"] = "waiting"
+                        reviews.append(
+                            Action(
+                                key,
+                                "approval",
+                                {
+                                    "operation_id": operation,
+                                    "fingerprint": operation,
+                                    "workflow_review": True,
+                                    "title": node.name,
+                                    "instruction": config.content,
+                                    "report": params["report"],
+                                    "context": {
+                                        k: v
+                                        for k, v in params.items()
+                                        if k not in ("report", "required")
+                                    },
+                                },
+                            )
+                        )
+                        continue
+                    if (
+                        not isinstance(decision, ApprovalDecision)
+                        or decision.operation_id != operation
+                        or not decision.approved
+                    ):
+                        raise PlatformToolError(
+                            "DENIED", "人工复核未通过或已超时，后续步骤未执行。"
+                        )
+                output = {"advice": params["report"], "reviewed": required}
+            elif node.operation == "mcp":
                 if completed and completed.node_id == node.id:
                     if completed.error or completed.output is None:
                         raise PlatformToolError(
@@ -499,9 +441,7 @@ async def advance(
                     pid = None
                     if isinstance(decision, ApprovalDecision):
                         if not decision.approved:
-                            raise PlatformToolError(
-                                "DENIED", "审批被拒绝或已过期，未执行。"
-                            )
+                            raise PlatformToolError("DENIED", decision.public_denial)
                         pid = decision.pause_id
                     # A parallel agent may unlock another tool during approval.
                     # Finish the outstanding call before starting any new one.
@@ -527,7 +467,7 @@ async def advance(
                 )
                 output = None
             else:
-                output = await receive(session, service, task, node, step)
+                output = await receive(session, service, task, config, step)
             if output is None:
                 step["status"] = "waiting"
                 waiting.append(step["task_id"])
@@ -559,6 +499,10 @@ async def advance(
     await session.flush()
     if next_tool:
         return next_tool
+    if reviews:
+        return await pause(
+            session, token, reviews, approval_timeout=service.settings.approval_timeout
+        )
     if waiting:
         return await pause(
             session,

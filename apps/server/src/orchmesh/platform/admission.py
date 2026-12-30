@@ -408,7 +408,17 @@ async def create_task(
         ),
     )
     if not previous and not sender and conversation.title == "新对话":
-        conversation.title = Conversation.suggested_title(request.prompt)
+        title = request.prompt
+        # A selected example starts with a machine command. Keep the original
+        # prompt for execution and use the question for the conversation list.
+        command, _, question = title.partition(" ")
+        if question.strip() and any(
+            command == "/" + skill["name"]
+            and any(ref["id"] == skill["id"] for ref in request.skills)
+            for skill in effective.get("skills", [])
+        ):
+            title = question
+        conversation.title = Conversation.suggested_title(title)
     session.add(task)
     await dispatch.enqueue(session, "execute_task", tid, tid)
     return task

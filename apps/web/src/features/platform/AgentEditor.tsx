@@ -13,7 +13,11 @@ import {
   SheetFooter,
 } from "@/components/ui/sheet";
 import { ResourcePicker } from "./ResourcePicker";
-import { useSkills } from "@/features/skills/catalog";
+import {
+  useSkills,
+  skillTitle,
+  skillDescription,
+} from "@/features/skills/catalog";
 import { useQuery } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { PageBack } from "@/components/page-back";
@@ -448,9 +452,11 @@ export function AgentEditor({
                   pending={skills.isPending}
                   items={(skills.data ?? []).map((s) => ({
                     ...s,
+                    name: skillTitle(s),
+                    searchName: s.name,
                     description: skillUsage
-                      ? skillUsage(s.revision) + " · " + s.description
-                      : s.description,
+                      ? skillUsage(s.revision) + " · " + skillDescription(s)
+                      : skillDescription(s),
                     disabled: !s.enabled,
                   }))}
                   selected={bindings.map((b) => b.id)}

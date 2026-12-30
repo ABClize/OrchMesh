@@ -1,12 +1,19 @@
-import { createNode, orderInputs } from "./nodes";
+import { createNode } from "./nodes";
 import type { GraphNode, WorkflowGraph } from "./types";
 
 export const starters = [
   {
-    key: "packing",
-    name: "装箱复核",
-    description: "输入总杯数和每箱容量，计算箱数、尾箱杯数与空位。",
-    setup: "可直接试跑",
+    key: "assistant",
+    name: "智能体任务",
+    description:
+      "选一位助手，告诉它要查什么、交给谁看。它会按已有权限查资料并整理报告。",
+    setup: "选择一位智能体",
+  },
+  {
+    key: "approval",
+    name: "金额分级复核",
+    description: "智能体分析申请。金额达到 10,000 元时，须经发起人复核再交付。",
+    setup: "选择一位智能体 · 人工复核",
   },
   {
     key: "quote",
@@ -17,7 +24,7 @@ export const starters = [
   {
     key: "alert",
     name: "库存预警",
-    description: "按库存余量判断是否补货，汇合两条分支生成提示。",
+    description: "库存低于设定数量时提醒补货，否则说明库存足够。",
     setup: "可直接试跑",
   },
   {
@@ -28,15 +35,9 @@ export const starters = [
   },
   {
     key: "receipt",
-    name: "订单签收复核",
-    description: "按订单号查签收回执，提取 available_boxes 后交给助手复核。",
-    setup: "配置 MCP 和助手",
-  },
-  {
-    key: "shipping",
-    name: "出货复核",
-    description: "查询仓库、计算装箱，尾箱有空位时额外复核包装。",
-    setup: "选择两位助手",
+    name: "包装用箱复核",
+    description: "按订单号查还有多少包装箱可用，请助手列出打包前要检查的事项。",
+    setup: "选择库存工具和助手",
   },
 ] as const;
 export type Starter = (typeof starters)[number]["key"];
@@ -44,163 +45,156 @@ export type Starter = (typeof starters)[number]["key"];
 export function template(key: "empty" | Starter): WorkflowGraph {
   if (key === "empty")
     return { name: "未命名工作流", description: "", nodes: [] };
-  if (key !== "shipping" && key !== "packing") {
-    const { name, description } = starters.find((entry) => entry.key === key)!;
-    const nodes: GraphNode[] = [];
-    function add(
-      operation: GraphNode["operation"],
-      column: number,
-      config: Partial<Omit<GraphNode, "id" | "operation" | "x">>,
-    ) {
-      nodes.push({
-        ...createNode(operation, column * 390, 0, nodes),
-        ...config,
-      });
-    }
-    switch (key) {
-      case "quote":
-        add("input", 0, {
-          name: "报价输入",
-          inputs: { order: "text", price: "quantity", count: "quantity" },
-        });
-        add("math", 1, {
-          name: "单价乘数量",
-          operator: "*",
-          fields: { a: "input.price", b: "input.count" },
-        });
-        add("text", 2, {
-          name: "报价摘要",
-          content: "订单 {order} 的总价为 {total} 元。",
-          fields: { order: "input.order", total: "math.result" },
-        });
-        add("output", 3, {
-          fields: { total: "math.result", summary: "text.advice" },
-        });
-        break;
-      case "alert":
-        add("input", 0, { inputs: { sku: "text", remaining: "integer" } });
-        add("condition", 1, {
-          name: "余量不足 10 件",
-          operator: "<",
-          threshold: 10,
-          fields: { value: "input.remaining" },
-        });
-        add("text", 2, {
-          y: -230,
-          name: "建议补货",
-          when: "condition.yes",
-          content: "{sku} 的库存为 {remaining} 件，请补货。",
-          fields: { sku: "input.sku", remaining: "input.remaining" },
-        });
-        add("text", 2, {
-          y: 230,
-          name: "库存充足",
-          when: "condition.no",
-          content: "{sku} 暂时无需补货。",
-          fields: { sku: "input.sku" },
-        });
-        add("merge", 3, {
-          fields: { yes: "text.advice", no: "text_2.advice" },
-        });
-        add("output", 4, { fields: { message: "merge.advice" } });
-        break;
-      case "review":
-        add("input", 0, { name: "待审文稿", inputs: { draft: "text" } });
-        add("agent", 1, {
-          y: -260,
-          name: "核对事实",
-          fields: { draft: "input.draft" },
-          content: "找出文稿中需要核实的事实和数字，逐条说明理由。",
-        });
-        add("agent", 1, {
-          y: 260,
-          name: "审阅表达",
-          fields: { draft: "input.draft" },
-          content: "指出文稿中有歧义或难以理解的句子，给出修改建议。",
-        });
-        add("output", 2, {
-          fields: { facts: "agent.advice", wording: "agent_2.advice" },
-        });
-        break;
-      case "receipt":
-        add("input", 0, { name: "订单号", inputs: { order: "text" } });
-        add("mcp", 1, { name: "查询签收回执" });
-        add("extract", 2, {
-          name: "提取可用箱数",
-          content: "available_boxes",
-          result_kind: "integer",
-          fields: { source: "mcp.result" },
-        });
-        add("agent", 3, {
-          name: "包装复核",
-          content: "根据可用箱数，列出本次包装应核对的事项。",
-          fields: { available_boxes: "extract.result" },
-        });
-        add("output", 4, {
-          fields: { available_boxes: "extract.result", advice: "agent.advice" },
-        });
-        break;
-    }
-    return { name: name + "副本", description, nodes };
+
+  const { name, description } = starters.find((entry) => entry.key === key)!;
+  const nodes: GraphNode[] = [];
+  function add(
+    operation: GraphNode["operation"],
+    column: number,
+    config: Partial<Omit<GraphNode, "id" | "operation" | "x">>,
+  ) {
+    nodes.push({
+      ...createNode(operation, column * 390, 0, nodes),
+      ...config,
+    });
   }
-  const shipping = key === "shipping";
-  const order = { cups: "input.cups", capacity: "input.capacity" };
-  const packed = {
-    boxes: "pack.boxes",
-    last_box_cups: "pack.last_box_cups",
-    empty_slots: "pack.empty_slots",
-  };
-  const nodes: GraphNode[] = [
-    {
-      ...createNode("input", 0, shipping ? -310 : 120, []),
-      name: "订单输入",
-      inputs: orderInputs(shipping),
-    },
-    { ...createNode("pack", 386, 120, []), fields: order },
-  ];
-  if (shipping)
-    nodes.push(
-      {
-        ...createNode("stock", 772, -365, []),
-        fields: { warehouse: "input.warehouse" },
-        needs: ["pack"],
-      },
-      {
-        ...createNode("condition", 772, 720, []),
-        name: "判断尾箱空位",
-        fields: { value: "pack.empty_slots" },
-      },
-      {
-        ...createNode("packaging", 1158, 350, []),
+  switch (key) {
+    case "assistant":
+      add("input", 0, { name: "开始", inputs: { request: "text" } });
+      add("agent", 1, {
+        name: "业务分析",
+        fields: { request: "input.request" },
+        content:
+          "根据任务要求使用适用的技能和已授权的数据源。说明结论、依据与未确认事项。",
+      });
+      add("output", 2, {
+        name: "交付报告",
+        fields: { report: "agent.advice" },
+      });
+      break;
+    case "approval":
+      add("input", 0, {
+        name: "申请资料",
+        inputs: { request: "text", amount: "quantity" },
+      });
+      add("agent", 1, {
+        y: -240,
+        name: "申请分析",
+        fields: { request: "input.request", amount: "input.amount" },
+        content:
+          "核对申请用途、金额（元）和依据。report 中写明申请内容、金额和核对结论，risk 中用文字列出风险。资料不足时明确列为未核实，不得虚构。只出具意见，不代替人工复核。",
+        report_fields: { report: "text", risk: "text" },
+      });
+      add("condition", 1, {
+        y: 290,
+        name: "金额达到一万元",
+        fields: { value: "input.amount" },
+        operator: ">=",
+        threshold: 10000,
+      });
+      add("human", 2, {
+        name: "大额申请复核",
+        content: "请核对申请金额（元）、用途和依据，确认后交付。",
+        fields: {
+          report: "agent.report",
+          required: "condition.partial",
+          risk: "agent.risk",
+          amount: "input.amount",
+          request: "input.request",
+        },
+      });
+      add("output", 3, {
+        name: "交付核对结果",
+        fields: {
+          report: "human.advice",
+          reviewed: "human.reviewed",
+          risk: "agent.risk",
+          amount: "input.amount",
+        },
+      });
+      break;
+    case "quote":
+      add("input", 0, {
+        name: "报价输入",
+        inputs: { order: "text", price: "quantity", count: "quantity" },
+      });
+      add("math", 1, {
+        name: "单价乘数量",
+        operator: "*",
+        fields: { a: "input.price", b: "input.count" },
+      });
+      add("text", 2, {
+        name: "报价摘要",
+        content: "订单 {order} 的总价为 {total} 元。",
+        fields: { order: "input.order", total: "math.result" },
+      });
+      add("output", 3, {
+        fields: { total: "math.result", summary: "text.advice" },
+      });
+      break;
+    case "alert":
+      add("input", 0, { inputs: { sku: "text", remaining: "integer" } });
+      add("condition", 1, {
+        name: "余量不足 10 件",
+        operator: "<",
+        threshold: 10,
+        fields: { value: "input.remaining" },
+      });
+      add("text", 2, {
+        y: -230,
+        name: "建议补货",
         when: "condition.yes",
-        fields: { ...order, ...packed },
-      },
-      {
-        ...createNode("full", 1158, 885, []),
-        name: "整箱说明",
+        content: "{sku} 的库存为 {remaining} 件，请补货。",
+        fields: { sku: "input.sku", remaining: "input.remaining" },
+      });
+      add("text", 2, {
+        y: 230,
+        name: "库存充足",
         when: "condition.no",
-        content: "全部装满。",
-      },
-      {
-        ...createNode("merge", 1544, 630, []),
-        fields: { yes: "packaging.advice", no: "full.advice" },
-      },
-    );
-  nodes.push({
-    ...createNode("output", shipping ? 1930 : 772, shipping ? -95 : 120, []),
-    fields: shipping
-      ? {
-          ...packed,
-          available_boxes: "stock.available_boxes",
-          advice: "merge.advice",
-        }
-      : packed,
-  });
-  return {
-    name: shipping ? "出货复核副本" : "装箱复核副本",
-    description: shipping
-      ? "计算装箱，查询仓库可用箱数，并在尾箱有空位时复核包装。"
-      : "按总杯数和每箱容量计算所需箱数、尾箱杯数和空位。",
-    nodes,
-  };
+        content: "{sku} 暂时无需补货。",
+        fields: { sku: "input.sku" },
+      });
+      add("merge", 3, {
+        fields: { yes: "text.advice", no: "text_2.advice" },
+      });
+      add("output", 4, { fields: { message: "merge.advice" } });
+      break;
+    case "review":
+      add("input", 0, { name: "待审文稿", inputs: { draft: "text" } });
+      add("agent", 1, {
+        y: -260,
+        name: "核对事实",
+        fields: { draft: "input.draft" },
+        content: "找出文稿中需要核实的事实和数字，逐条说明理由。",
+      });
+      add("agent", 1, {
+        y: 260,
+        name: "审阅表达",
+        fields: { draft: "input.draft" },
+        content: "指出文稿中有歧义或难以理解的句子，给出修改建议。",
+      });
+      add("output", 2, {
+        fields: { facts: "agent.advice", wording: "agent_2.advice" },
+      });
+      break;
+    case "receipt":
+      add("input", 0, { name: "订单号", inputs: { order: "text" } });
+      add("mcp", 1, { name: "查询可用包装箱" });
+      add("extract", 2, {
+        name: "提取可用箱数",
+        content: "available_boxes",
+        result_kind: "integer",
+        fields: { source: "mcp.result" },
+      });
+      add("agent", 3, {
+        name: "包装复核",
+        content: "根据可用箱数，列出本次包装应核对的事项。",
+        fields: { available_boxes: "extract.result" },
+      });
+      add("output", 4, {
+        fields: { available_boxes: "extract.result", advice: "agent.advice" },
+      });
+      break;
+  }
+  return { name: name + "副本", description, nodes };
 }

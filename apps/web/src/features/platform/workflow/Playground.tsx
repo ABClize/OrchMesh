@@ -17,6 +17,7 @@ import { Input } from "@/components/ui/input";
 import { NativeSelect } from "@/components/ui/native-select";
 import { TaskActions } from "@/features/observation/TaskActions";
 import {
+  reviewLabel,
   activityLabel,
   isActive,
   type TaskDetail,
@@ -28,9 +29,9 @@ import { route, type Draft, type Trial } from "./documents";
 
 export type Target = { scope: Trial["scope"]; target?: string };
 export const scopes = {
-  whole: "整图试跑",
-  only: "仅测本节点",
-  until: "运行到这里",
+  whole: "完整试跑",
+  only: "只试这一步",
+  until: "从头跑到这一步",
 };
 export function useDetail(id?: string) {
   return useQuery({
@@ -110,11 +111,6 @@ function Arguments({
             .map((p) => [p.key, String(replay[p.key])]),
         )
       : {};
-  const packing =
-    !frozen.origins.cups &&
-    !frozen.origins.capacity &&
-    fields.some((f) => f.key === "cups") &&
-    fields.some((f) => f.key === "capacity");
   return (
     <form
       className="space-y-3"
@@ -142,24 +138,47 @@ function Arguments({
       <p className="text-xs leading-relaxed text-muted-foreground">
         {
           {
-            whole: "使用当前草稿，在独立任务中执行所有命中的分支。",
-            until: "只运行必需的上游和选中的节点，未命中时跳过。",
-            only: "使用冻结结果或手动填写输入，跳过全部上游。",
+            whole: "按当前草稿从头执行，条件不符合的步骤会跳过。",
+            until: "重新执行所需的前面步骤，条件不符合时会跳过选中的步骤。",
+            only: `会重新执行「${dest?.name}」，跳过前面的步骤。可用样例或自己填。`,
           }[scope]
         }
         {merge && "只填写实际执行的一项。"}
       </p>
-      <SampleList scope={scope} />
+      <SampleList scope={scope} used={frozen.used} />
+      {scope === "only" &&
+        dest?.operation === "human" &&
+        fields.some((p) => p.key === "required") && (
+          <p role="note" className="text-sm text-amber-700">
+            这次只测试复核步骤。改动输入不会重新判断是否需要复核。要验证规则，请选「从头跑到这一步」。
+          </p>
+        )}
+      {previous &&
+        !frozen.warnings.length &&
+        !pinnedBranch &&
+        fields.some(
+          (p) =>
+            !frozen.origins[p.key] &&
+            Object.hasOwn(previous.inputs ?? {}, p.key) &&
+            manual[p.key] === String(previous.inputs[p.key]),
+        ) && (
+          <p className="text-xs text-muted-foreground">
+            可编辑项默认沿用上次输入。点击「开始试跑」才会重新执行。
+          </p>
+        )}
       {frozen.warnings.map((w) => (
         <p key={w} className="text-xs text-amber-700">
           {w}
         </p>
       ))}
-      {local && !previous && (
-        <p className="text-xs text-primary">
-          已填入 {local.origin} 的回执样例，仅用于本节点试跑。不会再次调用上游。
-        </p>
-      )}
+      {local &&
+        !previous &&
+        !frozen.origins.source &&
+        !frozen.warnings.length && (
+          <p className="text-xs text-primary">
+            使用 {local.origin} 上次返回的数据，本次不会重新查询。
+          </p>
+        )}
       {!!external.length && (
         <div className="space-y-2 rounded-lg bg-muted p-2 text-xs leading-relaxed">
           <p>以下步骤可能产生费用或外部操作，只执行命中的分支。</p>
@@ -196,25 +215,9 @@ function Arguments({
           onClick={() => set(merge ? replayable : { ...manual, ...replayable })}
         >
           {Object.keys(frozen.values).length
-            ? "填入未冻结的节点输入"
+            ? "用上次输入填入可编辑项"
             : "填入所选试跑的节点输入"}
         </Button>
-      )}
-      {packing && (
-        <div className="flex items-center gap-1 text-xs">
-          订单样例{" "}
-          {["38", "36", "2"].map((c) => (
-            <Button
-              key={c}
-              type="button"
-              variant="outline"
-              size="xs"
-              onClick={() => set({ ...manual, cups: c, capacity: "9" })}
-            >
-              {c} 杯
-            </Button>
-          ))}
-        </div>
       )}
       {fields.map((p) => (
         <label key={p.key} className="block space-y-1">
@@ -226,7 +229,7 @@ function Arguments({
           </span>
           {frozen.origins[p.key] && (
             <span className="block text-xs text-primary">
-              冻结自 {frozen.origins[p.key]}
+              使用样例 · {frozen.origins[p.key]}，取消使用后可编辑
             </span>
           )}
           {(scope === "only" && dest?.operation === "extract") ||
@@ -287,7 +290,9 @@ export function Fields({ data }: { data?: Record<string, unknown> | null }) {
     <dl className="space-y-1 text-xs">
       {orderedEntries(data).map(([key, value]) => (
         <div key={key} className="flex flex-wrap justify-between gap-x-2">
-          <dt className="text-muted-foreground">{key}</dt>
+          <dt className="text-muted-foreground" title={key}>
+            {key}
+          </dt>
           <dd className="min-w-0 whitespace-pre-wrap [overflow-wrap:anywhere]">
             {typeof value === "boolean"
               ? value
@@ -340,6 +345,38 @@ function RunActions({ run }: { run: Trial }) {
 
 type Step = components["schemas"]["WorkflowStep"];
 
+function ToolReceipts({ messages }: { messages: TaskDetail["messages"] }) {
+  const replies = new Map(
+    messages
+      .filter((m) => m.role === "toolResult")
+      .map((m) => [m.toolCallId, m.isError]),
+  );
+  return messages
+    .filter((m) => m.role === "assistant" && Array.isArray(m.content))
+    .flatMap((m) =>
+      (m.content as { type: string; name?: string; id: string }[]).map(
+        (call) => {
+          if (
+            call?.type !== "toolCall" ||
+            typeof call.name !== "string" ||
+            !call.name.startsWith("mcp__")
+          )
+            return null;
+          return (
+            <p key={call.id}>
+              MCP · {call.name.slice(5).replace("__", " · ")} ·{" "}
+              {!replies.has(call.id)
+                ? "未见回执"
+                : replies.get(call.id)
+                  ? "调用出错"
+                  : "已收到回执"}
+            </p>
+          );
+        },
+      ),
+    );
+}
+
 function Child({ id, path }: { id: string; path: string[] }) {
   const detail = useDetail(id);
   const task = detail.data;
@@ -362,6 +399,7 @@ function Child({ id, path }: { id: string; path: string[] }) {
           {s.read ? "已读取 SKILL.md" : "可用 · 未确认读取"}
         </p>
       ))}
+      {task?.messages && <ToolReceipts messages={task.messages} />}
       {task?.prompt && <p className="whitespace-pre-wrap">{task.prompt}</p>}
       {task?.workflow_steps?.map((step) => (
         <TrialStep key={step.id} step={step} path={[...path, id]} />
@@ -397,11 +435,12 @@ function TrialStep({
           <span
             className={s.status === "failed" ? "text-destructive" : undefined}
           >
-            {s.status === "skipped"
-              ? "已跳过"
-              : s.status === "pending"
-                ? "未执行"
-                : activityLabel(s.status)}
+            {reviewLabel(s) ??
+              (s.status === "skipped"
+                ? "已跳过"
+                : s.status === "pending"
+                  ? "未执行"
+                  : activityLabel(s.status))}
           </span>
         </span>
         <span>{s.name}</span>
@@ -484,6 +523,28 @@ export function Playground({
   dirty: boolean;
 }) {
   const old = dirty || view?.candidate_id !== doc.candidate_id;
+  const business =
+    !old &&
+    graph.nodes.some(
+      (n) =>
+        n.operation === "agent" ||
+        n.operation === "human" ||
+        n.operation === "mcp",
+    );
+  const result = detail?.result || view?.result;
+  const end =
+    business && view?.scope === "whole"
+      ? graph.nodes.find((n) => n.operation === "output")
+      : undefined;
+  const delivered =
+    end &&
+    detail?.workflow_steps?.find(
+      (step) => step.id === end.id && step.status === "succeeded",
+    )?.output;
+  const plain =
+    delivered && Object.keys(delivered).length === 1
+      ? (delivered.advice ?? delivered.report)
+      : undefined;
   const previous = runs.find(
     (r) =>
       r.candidate_id === doc.candidate_id &&
@@ -605,7 +666,11 @@ export function Playground({
               <RunActions key={view.id} run={view} />
               {(detail?.result || view.result || detail?.error) && (
                 <p className="rounded-lg bg-muted p-3 whitespace-pre-wrap [overflow-wrap:anywhere]">
-                  {detail?.result || view.result || detail?.error}
+                  {typeof plain === "string" &&
+                  (result === "advice · " + plain ||
+                    result === "report · " + plain)
+                    ? plain
+                    : result || detail?.error}
                 </p>
               )}
             </div>

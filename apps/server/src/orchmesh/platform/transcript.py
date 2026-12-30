@@ -403,6 +403,9 @@ async def effective_prompt(session, task):
                     project_outputs(
                         list(root.messages[inherited : i + 1]),
                         tight=bool(details.get("tight")),
+                        # Older requests only retained the latest two results.
+                        retain_short_evidence=details.get("retain_short_evidence")
+                        is True,
                     ),
                     publication=task.outcome,
                 )

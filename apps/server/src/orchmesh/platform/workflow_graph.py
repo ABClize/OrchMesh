@@ -34,14 +34,11 @@ _RESERVED = {
 RESERVED_FIELDS = _RESERVED | {"when", "needs", "done", "add"}
 Operation = Literal[
     "input",
-    "pack",
     "condition",
-    "stock",
-    "packaging",
-    "full",
     "merge",
     "output",
     "agent",
+    "human",
     "subflow",
     "mcp",
     "extract",
@@ -73,6 +70,10 @@ def extractable_fields(source: str) -> dict[str, tuple[ToolKind, str | int | boo
         data = structured_document(source)
     except ValueError:
         return {}
+    return scalar_fields(data)
+
+
+def scalar_fields(data: object) -> dict[str, tuple[ToolKind, str | int | bool]]:
     if not isinstance(data, dict):
         return {}
     fields: dict[str, tuple[ToolKind, str | int | bool]] = {}
@@ -119,6 +120,9 @@ class GraphNode(BaseModel, extra="forbid", frozen=True):
     constants: dict[FieldName, StrictStr | Integer | StrictBool] = Field(
         default_factory=dict, max_length=32
     )
+    report_fields: dict[FieldName, ToolKind] = Field(
+        default_factory=dict, max_length=32, exclude_if=lambda v: not v
+    )
     result_kind: ToolKind = "text"
     content: str = Field(default="", max_length=4000)
     threshold: Integer = 0
@@ -131,7 +135,7 @@ class GraphNode(BaseModel, extra="forbid", frozen=True):
     @model_validator(mode="after")
     def safe_keys(self):
         if self.id in _RESERVED or RESERVED_FIELDS.intersection(
-            (*self.fields, *self.inputs, *self.constants)
+            (*self.fields, *self.inputs, *self.constants, *self.report_fields)
         ):
             raise ValueError("节点或字段名与系统保留字冲突")
         return self
@@ -175,6 +179,8 @@ def input_schema(
     node = graph.get(target)
     if scope == "only" and node.operation != "input":
         kinds = _required(node) or _dynamic_keys(graph, node)
+        if node.operation == "human":
+            kinds = {**_dynamic_keys(graph, node), **kinds}
     else:
         kinds = next(
             (
@@ -256,6 +262,7 @@ def compile_graph(
         sequence = tuple(plan[k] for k in order)
     except CycleError:
         raise ValueError("工作流连线存在循环") from None
+
     return Release(
         workflow_id=workflow_id,
         version_id=version_id,
@@ -268,12 +275,14 @@ def compile_graph(
     )
 
 
-_PACK_KEYS = ("boxes", "last_box_cups", "empty_slots")
-
-
 def _required(node: GraphNode) -> dict[str, str] | None:
-    order = {"cups": "quantity", "capacity": "quantity"}
+
     match node.operation:
+        case "human":
+            return {
+                "report": "text",
+                **({"required": "boolean"} if "required" in node.fields else {}),
+            }
         case "extract":
             return {"source": "text"}
         case "subflow" if node.subflow:
@@ -285,16 +294,10 @@ def _required(node: GraphNode) -> dict[str, str] | None:
                 if k not in node.constants
                 and (k in node.tool.required or k in node.fields)
             }
-        case "input" | "full":
+        case "input":
             return {}
-        case "pack":
-            return order
-        case "stock":
-            return {"warehouse": "text"}
         case "condition":
             return {"value": "integer"}
-        case "packaging":
-            return {**order, **dict.fromkeys(_PACK_KEYS, "integer")}
         case "merge":
             return {"yes": "text", "no": "text"}
         case "math":
@@ -307,13 +310,14 @@ def _source(graph: WorkflowGraph, ref: str) -> tuple[GraphNode, str, str]:
     key, _, port = ref.partition(".")
     sender = graph.get(key)
     ports: dict[str, str]
+
     match sender.operation:
         case "input":
             ports = dict(sender.inputs)
-        case "pack":
-            ports = dict.fromkeys(_PACK_KEYS, "integer")
-        case "stock":
-            ports = {"available_boxes": "integer"}
+        case "agent" if sender.report_fields:
+            ports = dict(sender.report_fields)
+        case "human":
+            ports = {"advice": "text", "reviewed": "boolean"}
         case "condition":
             ports = {"partial": "boolean"}
         case "extract":
@@ -332,10 +336,7 @@ def _source(graph: WorkflowGraph, ref: str) -> tuple[GraphNode, str, str]:
 
 
 def output_types(graph: WorkflowGraph, target: str) -> dict:
-    fields = {k: _source(graph, ref)[2] for k, ref in graph.get(target).fields.items()}
-    if {*_PACK_KEYS, "available_boxes"} <= fields.keys():
-        fields["sufficient"] = "boolean"
-    return fields
+    return {k: _source(graph, ref)[2] for k, ref in graph.get(target).fields.items()}
 
 
 def _dynamic_keys(graph: WorkflowGraph, node: GraphNode) -> dict[str, str]:
@@ -370,6 +371,8 @@ def _validate_config(node: GraphNode, only: bool):
     op = node.operation
     if not node.name.strip():
         raise ValueError(f"请填写节点 {node.id} 的名称")
+    if node.report_fields and op != "agent":
+        raise ValueError("只有智能体可以声明报告字段")
     if op == "extract" and (not node.content.strip() or len(node.content) > 128):
         raise ValueError("请填写 JSON 字段名，最多 128 字")
     if (op == "subflow") != (node.subflow is not None):
@@ -389,7 +392,7 @@ def _validate_config(node: GraphNode, only: bool):
                 raise ValueError(f"固定值 {field} 需填写 1 到 4000 个字符")
     if op != "mcp" and node.tool:
         raise ValueError("此节点不接受工具绑定")
-    if op in ("stock", "packaging", "agent"):
+    if op == "agent":
         if not node.binding:
             raise ValueError("请选择已发布的智能体版本")
     elif node.binding:
@@ -403,7 +406,7 @@ def _validate_config(node: GraphNode, only: bool):
         raise ValueError("不支持此比较运算")
     if op == "math" and node.operator not in ARITHMETIC:
         raise ValueError("不支持此整数运算")
-    if op in ("full", "agent", "text") and not node.content.strip():
+    if op in ("agent", "text") and not node.content.strip():
         raise ValueError("请填写文本或委派说明")
     if op == "text":
         if re.search(r"\{[a-zA-Z]", PLACEHOLDER.sub("", node.content)):
@@ -417,46 +420,8 @@ def _validate_config(node: GraphNode, only: bool):
     if required is not None:
         if not only and (missing := required.keys() - node.fields.keys()):
             raise ValueError(f"请连接字段 {', '.join(sorted(missing))}")
-        if node.fields.keys() - required.keys():
+        if op != "human" and node.fields.keys() - required.keys():
             raise ValueError("存在无效的输入字段")
-
-
-def _pack_sources(graph: WorkflowGraph, node: GraphNode):
-    if not set(_PACK_KEYS) <= node.fields.keys():
-        return
-    pack = graph.get(node.fields["boxes"].partition(".")[0])
-    if (
-        pack.operation != "pack"
-        and not (node.operation == "output" and pack.operation == "subflow")
-    ) or any(node.fields[key] != f"{pack.id}.{key}" for key in _PACK_KEYS):
-        raise ValueError("箱数、尾箱杯数和空位须分别来自同一个装箱节点的对应字段")
-    if node.operation == "packaging":
-        if any(node.fields[k] != pack.fields.get(k) for k in ("cups", "capacity")):
-            raise ValueError("杯数和容量须与装箱计算的来源相同")
-    elif "available_boxes" in node.fields:
-        source, port, _ = _source(graph, node.fields["available_boxes"])
-        direct = (
-            source.operation == "extract"
-            and port == "result"
-            and source.result_kind == "integer"
-            and source.content == "available_boxes"
-            and graph.get(source.fields.get("source", "").partition(".")[0]).operation
-            == "mcp"
-        )
-        if (
-            not direct
-            and not (
-                source.id == pack.id
-                and source.operation == "subflow"
-                and port == "available_boxes"
-            )
-            and (source.operation != "stock" or port != "available_boxes")
-        ):
-            raise ValueError(
-                "可用箱数必须取自核对库存节点或 MCP 回执的 available_boxes 整数字段"
-            )
-        if "sufficient" in node.fields:
-            raise ValueError("库存是否充足由系统比较，不能另行指定")
 
 
 def _dependencies(
@@ -475,30 +440,23 @@ def _dependencies(
         gate, _, side = node.when.partition(".")
         condition = graph.get(gate)
         if (
-            node.operation
-            not in ("full", "packaging", "text", "agent", "mcp", "subflow")
+            node.operation not in ("text", "agent", "mcp", "subflow")
             or side not in ("yes", "no")
             or condition.operation != "condition"
         ):
             raise ValueError("分支必须连接到条件节点的是或否出口")
-        if node.operation == "full" and node.content.strip().startswith("全部装满"):
-            if condition.operator not in COMPARISONS:
-                raise ValueError("条件节点使用了不支持的比较运算")
-            ref = condition.fields.get("value", "")
-            if (
-                side != "no"
-                or condition.operator != ">"
-                or condition.threshold != 0
-                or not ref.endswith(".empty_slots")
-                or _source(graph, ref)[0].operation != "pack"
-            ):
-                raise ValueError("当前分支不一定满箱，请修改整箱说明")
         when = (gate, side == "yes")
         deps.add(gate)
     required = _required(node) or {}
     branch_gate = None
     for field, ref in node.fields.items():
         sender, _, kind = _source(graph, ref)
+        if (
+            node.operation == "human"
+            and field == "required"
+            and sender.operation != "condition"
+        ):
+            raise ValueError("是否复核必须连接条件判断的结果")
         expected = required.get(field)
         if (
             expected
@@ -514,6 +472,5 @@ def _dependencies(
         elif sender.when:
             raise ValueError("条件分支必须先汇合再传给下游")
         deps.add(sender.id)
-    if node.operation in ("packaging", "output"):
-        _pack_sources(graph, node)
+
     return tuple(sorted(deps)), when

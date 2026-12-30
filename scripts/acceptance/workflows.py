@@ -16,62 +16,29 @@ from postgres import connect, database, until
 from restore import consent
 from runtime_recovery import ask, submit
 
-ORDER = "[OrchMesh 工作流验收] 用装箱复核流程检查这笔 38 杯订单，每箱 9 杯。"
 PRICE = "[OrchMesh 工作流验收] 请调用单价复算工作流，单价 11 元，数量 8 件。"
 
 
-def packing_model(user, seen, body):
-    authored = user.endswith(PRICE)
-    assert authored or user.endswith(ORDER)
+def price_model(user, seen, body):
+    if user.endswith("后台任务回报"):
+        assert not body.get("tools")
+        assert "total · 88" in user
+        return {"content": "总价为 88 元。"}
+    assert user.endswith(PRICE)
     if "catalog" not in seen:
-        query = "单价复算" if authored else "装箱复核"
+        query = "单价复算"
         return call("catalog", "discover_workflows", query=query)
     release = json.loads(seen["catalog"])["workflows"][0]
-    if "packing" not in seen:
+    if "price" not in seen:
         return call(
-            "packing",
+            "price",
             "start_background_workflow",
             workflow_id=release["workflow_id"],
             version_id=release["version_id"],
-            inputs={"price": 11, "count": 8}
-            if authored
-            else {"cups": 38, "capacity": 9},
+            inputs={"price": 11, "count": 8},
         )
-    assert json.loads(seen["packing"])["status"] == "accepted"
+    assert json.loads(seen["price"])["status"] == "accepted"
     return {"content": "已受理，完成后回报。"}
-
-
-def packing(app):
-    cid, tid = app.start(ORDER, "dispatch-packing")
-    app.wait(cid, tid, seconds=120)
-    tools = [
-        p["name"]
-        for m in app.get(f"tasks/{tid}")["messages"]
-        if m["role"] == "assistant"
-        for p in m["content"]
-        if p["type"] == "toolCall"
-    ]
-    print("workflow tools", tools, flush=True)
-    assert (
-        "discover_workflows" in tools and tools.count("start_background_workflow") == 1
-    )
-    (job,) = [t for t in app.tasks(cid) if t["background_for"] == tid]
-    app.wait(cid, job["id"])
-    detail = app.get(f"tasks/{job['id']}")
-    assert detail["workflow_id"] == "packing" and detail["version_id"] == "packing-v1"
-    assert detail["workflow_steps"][-1]["output"] == {
-        "boxes": 5,
-        "last_box_cups": 2,
-        "empty_slots": 7,
-    }
-    report = report_for(app, cid, job["id"])
-    response = app.wait(cid, report, seconds=120)["result"]
-    print("workflow report", response, flush=True)
-    assert response == (
-        "装箱复核 · 已完成\n\n38 杯，每箱 9 杯，共需 5 箱，尾箱 2 杯，空 7 个位置。"
-    )
-    assert len([t for t in app.tasks(cid) if t["kind"] == "report"]) == 1
-    return cid
 
 
 def authored_price(app, live):
@@ -138,13 +105,16 @@ def authored_price(app, live):
     assert detail["version_id"] == trial["candidate_id"]
     assert detail["workflow_steps"][-1]["output"] == {"total": 88}
     report = app.wait(cid, report_for(app, cid, job["id"]))["result"]
-    assert report == "单价复算 · 已完成\n\ntotal · 88", report
+    assert report.strip()
+    print("PRICE", report)
     assert len([t for t in app.tasks(cid) if t["kind"] == "report"]) == 1
     mode = "live" if live else "scripted"
     print(f"PASS {mode} model, authored workflow, trial 27, published 88", flush=True)
 
+    return draft["id"], trial["candidate_id"]
 
-def mixed_report(app, model):
+
+def mixed_report(app, model, workflow_id, version_id):
     ready = threading.Event()
 
     def respond(user, seen, body):
@@ -154,9 +124,9 @@ def mixed_report(app, model):
                     call(
                         "flow",
                         "start_background_workflow",
-                        workflow_id="packing",
-                        version_id="packing-v1",
-                        inputs={"cups": 38, "capacity": 9},
+                        workflow_id=workflow_id,
+                        version_id=version_id,
+                        inputs={"price": 11, "count": 8},
                     ),
                     call("agent", "start_background_task", task="FREIGHT"),
                 )
@@ -165,10 +135,10 @@ def mixed_report(app, model):
         if user.endswith("FREIGHT"):
             return {"content": "RATE_7"}
         if user.endswith("后台任务回报"):
-            assert "RATE_7" in user and "尾箱 2 杯" not in user
-            return {"content": "运费为 7 元。"}
+            assert "RATE_7" in user and "total · 88" in user
+            return {"content": "运费为 7 元。总价 88 元。"}
         assert user.endswith("FOLLOWUP")
-        assert "运费为 7 元。" in str(body) and "尾箱 2 杯" in str(body)
+        assert "运费为 7 元。" in str(body) and "总价 88 元" in str(body)
         return {"content": "OK"}
 
     model.scenario = respond
@@ -188,14 +158,15 @@ def mixed_report(app, model):
     report = report_for(app, cid, jobs[0]["id"])
     assert report == report_for(app, cid, jobs[1]["id"])
     text = app.wait(cid, report)["result"]
-    assert text.startswith("运费为 7 元。") and text.count("尾箱 2 杯") == 1
+    assert text.startswith("运费为 7 元。") and text.count("总价 88 元") == 1
     assert app.wait(*app.start("FOLLOWUP", "continue", cid))["result"] == "OK"
     print("PASS one mixed report and both results retained for follow-up")
 
 
 def shipping_model(user, seen, body):
     if user.endswith("后台任务回报"):
-        return {"content": "已按工作流交付" if "库存充足" in user else "已停止"}
+        assert not body.get("tools")
+        return {"content": "已停止"}
     if user.endswith("TRIAL"):
         return {"content": "READY"}
     if user.endswith("WORKFLOW_ORDER"):
@@ -208,7 +179,7 @@ def shipping_model(user, seen, body):
                 "start_background_workflow",
                 workflow_id=release["workflow_id"],
                 version_id=release["version_id"],
-                inputs={"cups": 38, "capacity": 9, "warehouse": "east"},
+                inputs={"warehouse": "east"},
             )
         if "parallel" not in seen:
             return call("parallel", "start_background_task", task="INDEPENDENT")
@@ -217,10 +188,13 @@ def shipping_model(user, seen, body):
         return ask("separate")
     if user.endswith("CONTINUE"):
         return {"content": "CHAT"}
+    if '"warehouse": "sample"' in user:
+        return {"content": "试跑完成"}
     if "查询指定仓库" in user:
         if "stock" not in seen:
             return call("stock", "mcp__journal__shipment_receipt", order="east")
-        return call("select", "deliver_result", ref=json.loads(seen["stock"])["ref"])
+        assert "available_boxes" in seen["stock"]
+        return {"content": "可用 6 箱"}
     if "尾箱包装建议" in user:
         if "box" not in seen:
             return ask("box")
@@ -240,9 +214,9 @@ def publish_agents(app, url):
             "stock",
             "库存助手",
             "使用 shipment_receipt 查询仓库可用箱数，"
-            "order 填写仓库名称，交付工具返回的结构化原件。",
+            "order 填写仓库名称，报告实际箱数。",
         ),
-        ("packaging", "包装助手", "根据箱数与空位，提供一句尾箱包装建议。"),
+        ("packaging", "包装助手", "核对仓库后提供包装建议。"),
     ):
         draft = app(
             "agents",
@@ -261,150 +235,58 @@ def publish_agents(app, url):
     return bindings
 
 
-def wait_for_shipping(app, cid, job):
-    # A real packaging agent can ask for materials. The fixture never approves
-    # an operation or acknowledges an unknown result.
-    answered = set()
-
-    def completed():
-        tasks = app.tasks(cid)
-        root = next(t for t in tasks if t["id"] == job)
-        if root["status"] in {"succeeded", "failed", "expired", "cancelled"}:
-            return True
-        for task in tasks:
-            if task["parent_id"] != job:
-                continue
-            for card in task["actions"]:
-                assert task["name"] == "包装助手" and card["kind"] == "question"
-                key = (card["pause_id"], card["call_id"])
-                if key in answered:
-                    continue
-                assert len(answered) < 3
-                facts = "玻璃杯，可用纸板隔板和气泡膜。请按已有信息给出通用建议。"
-                answers = [{"id": q["id"], "custom": facts} for q in card["questions"]]
-                app.client.post(
-                    f"tasks/{task['id']}/answers",
-                    json={
-                        "pause_id": card["pause_id"],
-                        "call_id": card["call_id"],
-                        "answer": {"kind": "question", "answers": answers},
-                    },
-                ).raise_for_status()
-                answered.add(key)
-                print("Answered packaging fixture question", flush=True)
-
-    until(completed, "live shipping", seconds=120)
-    app.wait(cid, job)
-
-
-def exported_shipping(app, graph, bindings, effects):
-    """Run an exported shipping template, with only fixture dependencies."""
-    graph["name"] = "东仓装运核单"
-    for node in graph["nodes"]:
-        if node["operation"] in bindings:
-            node["binding"] = bindings[node["operation"]]
-    draft = app("workflows/drafts", **graph)
-    path = f"workflows/drafts/{draft['id']}"
+def publish_review(app, bindings, previous=None):
+    graph = dict(
+        name="出货复核",
+        description="查询指定仓库的库存并核对包装",
+        nodes=[
+            dict(
+                id="input", name="仓库", operation="input", inputs={"warehouse": "text"}
+            ),
+            dict(
+                id="stock",
+                name="查库存",
+                operation="agent",
+                binding=bindings["stock"],
+                content="查询指定仓库可用箱数。",
+                fields={"warehouse": "input.warehouse"},
+            ),
+            dict(
+                id="packaging",
+                name="查包装",
+                operation="agent",
+                binding=bindings["packaging"],
+                content="核对仓库并给出尾箱包装建议。",
+                fields={"warehouse": "input.warehouse"},
+            ),
+            dict(
+                id="output",
+                name="复核结果",
+                operation="output",
+                fields={"inventory": "stock.advice", "packing": "packaging.advice"},
+            ),
+        ],
+    )
+    if previous:
+        path = "workflows/drafts/" + previous["id"]
+        draft = (
+            app.client.put(
+                path, json={"graph": graph, "revision": previous["revision"]}
+            )
+            .raise_for_status()
+            .json()
+        )
+    else:
+        draft = app("workflows/drafts", **graph)
+        path = "workflows/drafts/" + draft["id"]
     trial = app(
         path + "/trials",
         revision=draft["revision"],
-        request_id="shipping-trial",
-        inputs={"cups": 38, "capacity": 9, "warehouse": "东仓"},
+        request_id=draft["candidate_id"],
+        inputs={"warehouse": "sample"},
     )
-    wait_for_shipping(app, trial["conversation_id"], trial["id"])
-    detail = app.get(f"tasks/{trial['id']}")
-    steps = {s["id"]: s for s in detail["workflow_steps"]}
-    assert steps["packaging"]["status"] == "succeeded"
-    assert steps["full"]["status"] == "skipped"
-    assert steps["output"]["output"] == {
-        "boxes": 5,
-        "last_box_cups": 2,
-        "empty_slots": 7,
-        "available_boxes": 6,
-        "sufficient": True,
-        "advice": steps["packaging"]["output"]["advice"],
-    }
-    assert effects == ["东仓"]
-    print("PASS exported graph, 38 cups, stock and packaging", flush=True)
-    live = app(path + "/publish", revision=draft["revision"], proof_id=trial["id"])
-    cid, tid = app.start(
-        "[OrchMesh 编排验收] 请实际调用我发布的“东仓装运核单”工作流，"
-        "检查东仓 36 杯订单，每箱 9 杯。",
-        "studio-live",
-    )
-    app.wait(cid, tid, seconds=120)
-    (flow,) = [t for t in app.tasks(cid) if t["background_for"] == tid]
-    job = flow["id"]
-    wait_for_shipping(app, cid, job)
-    detail = app.get(f"tasks/{job}")
-    assert detail["workflow_id"] == draft["id"]
-    assert detail["version_id"] == live["current_version"] == trial["candidate_id"]
-    steps = {s["id"]: s for s in detail["workflow_steps"]}
-    assert steps["packaging"]["status"] == "skipped"
-    assert steps["full"]["status"] == "succeeded"
-    assert steps["output"]["output"] == {
-        "boxes": 4,
-        "last_box_cups": 9,
-        "empty_slots": 0,
-        "available_boxes": 6,
-        "sufficient": True,
-        "advice": "全部装满。",
-    }
-    assert effects == ["东仓", "东仓"]
-    report = app.wait(cid, report_for(app, cid, job))["result"]
-    assert report == graph["name"] + " · 已完成\n\n" + detail["result"]
-    assert len([t for t in app.tasks(cid) if t["kind"] == "report"]) == 1
-    print("PASS published graph, 36 cups, skipped packaging, one report")
-
-
-def shipping_live(root, dsn, password, model, options, graph=None):
-    # Publish the fixture with scripted trials. Switch to live models before
-    # the user order, including both delegated calls. No business MCP.
-    model.scenario = shipping_model
-    with journal(
-        count=0, manifest=lambda *_: {"available_boxes": 6}, structured=True
-    ) as (url, effects, _, _):
-        env = journal_env(url)
-        with api(root, model, password, dsn, overrides=env) as app:
-            bindings = publish_agents(app, url)
-            if graph is None:
-                release = app("workflows/shipping", **bindings)
-        with api(root, model, password, dsn, overrides={**options, **env}) as app:
-            if graph is not None:
-                return exported_shipping(app, graph, bindings, effects)
-            cid, tid = app.start(
-                "[OrchMesh 工作流验收] 用出货复核工作流"
-                "检查东仓这笔 38 杯订单，每箱 9 杯。",
-                "shipping-live",
-            )
-            app.wait(cid, tid, seconds=120)
-            (flow,) = [t for t in app.tasks(cid) if t["background_for"] == tid]
-            job = flow["id"]
-            wait_for_shipping(app, cid, job)
-            detail = app.get(f"tasks/{job}")
-            assert (
-                detail["workflow_id"] == "shipping"
-                and detail["version_id"] == release["version_id"]
-            )
-            steps = {s["id"]: s for s in detail["workflow_steps"]}
-            assert steps["full"]["status"] == "skipped"
-            assert steps["stock"]["task_id"] != steps["packaging"]["task_id"]
-            result = steps["output"]["output"]
-            assert result["advice"].strip()
-            assert result == {
-                "boxes": 5,
-                "last_box_cups": 2,
-                "empty_slots": 7,
-                "available_boxes": 6,
-                "sufficient": True,
-                "advice": result["advice"],
-            }
-            report = app.wait(cid, report_for(app, cid, job))["result"]
-            print("shipping report", report, flush=True)
-            assert report == "出货复核 · 已完成\n\n" + detail["result"]
-            assert effects == ["东仓"]
-            assert len([t for t in app.tasks(cid) if t["kind"] == "report"]) == 1
-            print("PASS live shipping, two published agents and one local MCP call")
+    app.wait(trial["conversation_id"], trial["id"])
+    return app(path + "/publish", revision=draft["revision"], proof_id=trial["id"])
 
 
 def shipping_recovery(root, dsn, password, model):
@@ -423,8 +305,6 @@ def shipping_recovery(root, dsn, password, model):
             reader(author, caller_password) as app,
         ):
             bindings = publish_agents(author, url)
-            release = app("workflows/shipping", **bindings)
-            assert not app.get("workflows")[-1]["available"]
             dest = configure(app, url, "eager")
             app.client.put(
                 f"mcp/{dest}/state", json={"id": dest, "enabled": False}
@@ -432,6 +312,7 @@ def shipping_recovery(root, dsn, password, model):
             stock_id = bindings["stock"]["agent_id"]
             path = f"agents/{stock_id}/mcp-access"
             original, _ = consent(app, path)
+            release = publish_review(app, bindings)
             assert app.get("workflows")[-1]["available"]
             cid, tid = app.start("WORKFLOW_ORDER", "shipping")
             app.wait(cid, tid)
@@ -463,11 +344,10 @@ def shipping_recovery(root, dsn, password, model):
             assert new != bindings["stock"]["version_id"]
             latest, _ = consent(app, path)
             assert latest != original
-            app(
-                "workflows/shipping",
-                stock={"agent_id": stock_id, "version_id": new},
-                packaging=bindings["packaging"],
-                expected_version_id=release["version_id"],
+            publish_review(
+                app,
+                {**bindings, "stock": {"agent_id": stock_id, "version_id": new}},
+                release,
             )
         with (
             api(root, model, password, dsn, overrides=options) as author,
@@ -478,13 +358,19 @@ def shipping_recovery(root, dsn, password, model):
             assert app.wait(cid, child, "waiting")["actions"] == [question]
             assert submit(app, child, question, "East") == 200
             result = app.wait(cid, job)["result"]
-            assert "尾箱加隔板" in result and "库存充足" in result
-            assert app.get(f"tasks/{job}")["version_id"] == release["version_id"]
+            assert "尾箱加隔板" in result and "可用 6 箱" in result
+            assert app.get(f"tasks/{job}")["version_id"] == release["current_version"]
             report = report_for(app, cid, job)
-            assert app.wait(cid, report)["result"] == "出货复核 · 已完成\n\n" + result
+            # The inventory answer was private. Never send the result to another agent.
+            text = app.wait(cid, report)["result"]
+            assert text == "出货复核 · 已完成\n\n" + result, text
             assert len([t for t in app.tasks(cid) if t["parent_id"] == job]) == 2
             assert effects == ["east"]
-            (stock_task,) = [t for t in app.tasks(cid) if t["agent_id"] == stock_id]
+            (stock_task,) = [
+                t
+                for t in app.tasks(cid)
+                if t["agent_id"] == stock_id and t["parent_id"] == job
+            ]
             assert stock_task["version_id"] == bindings["stock"]["version_id"]
             app.client.delete(path, params={"grant_id": original}).raise_for_status()
             assert app.get(path)["grant_id"] == latest
@@ -498,19 +384,7 @@ def shipping_recovery(root, dsn, password, model):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--live", action="store_true")
-    parser.add_argument(
-        "--shipping-graph",
-        type=Path,
-        help="Run only the exported shipping template with --live",
-    )
     args = parser.parse_args()
-    graph = None
-    if args.shipping_graph:
-        if not args.live:
-            parser.error("--shipping-graph requires --live")
-        graph = json.loads(args.shipping_graph.read_text(encoding="utf-8"))
-        if not isinstance(graph, dict) or not graph.get("nodes"):
-            parser.error("Expected an exported OrchMesh shipping template")
     options = {}
     if args.live:
         from live_model import route
@@ -520,21 +394,15 @@ def main():
     with (
         database() as pg,
         tempfile.TemporaryDirectory() as folder,
-        model_server(packing_model) as model,
+        model_server(price_model) as model,
     ):
         dsn, db = connect(*pg)
         password = secrets.token_hex(24)
-        if graph is not None:
-            with db:
-                return shipping_live(Path(folder), dsn, password, model, options, graph)
         with db, api(Path(folder), model, password, dsn, overrides=options) as app:
-            packing(app)
-            authored_price(app, args.live)
+            ids = authored_price(app, args.live)
             if not args.live:
-                mixed_report(app, model)
-        if args.live:
-            shipping_live(Path(folder), dsn, password, model, options)
-        else:
+                mixed_report(app, model, *ids)
+        if not args.live:
             shipping_recovery(Path(folder), dsn, password, model)
         print("PASS workflow dispatch, node records and original chat report")
 

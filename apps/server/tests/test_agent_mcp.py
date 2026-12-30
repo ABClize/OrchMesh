@@ -266,9 +266,13 @@ async def test_published_agent_uses_only_authorized_personal_connection(app):
         await connection(caller, "research", "caller-secret")
         body = {**DEFINITION, "mcps": [{"id": owned["id"]}]}
         agent = (await author.post("/api/agents", json=body)).json()["id"]
+        path = f"/api/agents/{agent}"
+        assert (await author.get(path)).json()["published_has_mcp"] is False
         published = await publish_trial(author, manager, author_id, agent)
+        assert (await author.get(path)).json()["published_has_mcp"] is True
         visible = (await caller.get("/api/agents")).json()[0]
         assert "draft" not in visible and owned["id"] not in json.dumps(visible)
+        assert "published_has_mcp" not in visible
         assert "author-secret" not in json.dumps(visible)
         assert "private.example" not in json.dumps(visible)
         cid = (

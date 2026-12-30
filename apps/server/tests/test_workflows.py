@@ -2,10 +2,12 @@
 
 from contextlib import aclosing
 
+import pytest
 from conftest import authenticated
 from test_task_coordination import series
 from toolkit import invoke
 
+from orchmesh.platform.tool_errors import PlatformToolError
 from orchmesh.platform.turn import prepare
 from orchmesh.storage import Task
 
@@ -16,19 +18,63 @@ async def tool(service, token, name, args, key="discover"):
     return await invoke(service, token, name, args, key, turn=turn)
 
 
-async def test_discovery_describes_required_inputs_without_launching_a_job(app):
+async def test_empty_catalog_does_not_install_demo_flows(app):
     async with aclosing(await authenticated(app)) as client:
         service, root = await series(app, client, 0)
         page = await tool(service, root, "discover_workflows", {"query": "装箱复核"})
-        (item,) = page["workflows"]
-        assert item["workflow_id"] == "packing"
-        assert item["version_id"] == "packing-v1"
-        assert item["inputs"]["required"] == ["cups", "capacity"]
+        assert page["workflows"] == []
+        assert page["total"] == 0
+        with pytest.raises(PlatformToolError):
+            await tool(
+                service,
+                root,
+                "start_background_workflow",
+                {
+                    "workflow_id": "packing",
+                    "version_id": "packing-v1",
+                    "inputs": {"cups": 38, "capacity": 9},
+                },
+                "hidden",
+            )
+        assert (await client.get("/api/workflows")).json() == []
         assert service.client.enqueue_in_transaction.call_count == 1
 
 
-def packing(**inputs):
-    return dict(workflow_id="packing", version_id="packing-v1", inputs=inputs)
+async def seed_release(service, root, graph, key="estimate"):
+    import uuid
+
+    from orchmesh.platform.workflow_catalog import current_version
+    from orchmesh.platform.workflow_graph import compile_graph
+    from orchmesh.storage import WorkflowVersion
+
+    async with service.db.sessions.begin() as session:
+        prior = await current_version(session, root.owner, key, write=True)
+        if prior:
+            prior.current = False
+            await session.flush()
+        release = compile_graph(graph, key, str(uuid.uuid4()) if prior else key + "-v1")
+        session.add(
+            WorkflowVersion(
+                id=release.version_id,
+                owner_id=root.owner,
+                workflow_id=key,
+                current=True,
+                definition=release.model_dump(mode="json"),
+            )
+        )
+    return release.catalog_entry()
+
+
+async def seed_price(service, root):
+    from test_workflow_studio import graph
+
+    from orchmesh.platform.workflow_graph import WorkflowGraph
+
+    return await seed_release(service, root, WorkflowGraph.model_validate(graph()))
+
+
+def estimate(**inputs):
+    return dict(workflow_id="estimate", version_id="estimate-v1", inputs=inputs)
 
 
 async def test_fixed_workflow_receipt_and_input_validation(app):
@@ -39,14 +85,15 @@ async def test_fixed_workflow_receipt_and_input_validation(app):
 
     async with aclosing(await authenticated(app)) as client:
         service, root = await series(app, client, 0)
+        await seed_price(service, root)
         call = "start_background_workflow"
-        order = packing(cups=38, capacity=9)
+        order = estimate(count=38, price=9)
         for bad in (
-            packing(cups=38),
-            packing(cups=True, capacity=9),
-            packing(cups=0, capacity=9),
-            packing(cups=38, capacity="9"),
-            packing(cups=38, capacity=9, price=0),
+            estimate(count=38),
+            estimate(count=True, price=9),
+            estimate(count=0, price=9),
+            estimate(count=38, price="9"),
+            estimate(count=38, price=9, bogus=0),
             {**order, "version_id": "stale"},
             {**order, "workflow_id": "private"},
             {**order, "input_ids": ["not-authorized"]},
@@ -57,9 +104,9 @@ async def test_fixed_workflow_receipt_and_input_validation(app):
         assert job["status"] == "accepted" and job["background"]
         assert job["executor"] == {
             "kind": "workflow",
-            "id": "packing",
-            "version_id": "packing-v1",
-            "name": "装箱复核",
+            "id": "estimate",
+            "version_id": "estimate-v1",
+            "name": "成本计算",
         }
         assert await tool(service, root, call, order, "job") == job
         assert service.client.enqueue_in_transaction.call_count == 2
@@ -68,14 +115,14 @@ async def test_fixed_workflow_receipt_and_input_validation(app):
         ).json()["calls"]
         node = next(c for c in calls if c["id"] == job["task_id"])
         assert node["kind"] == "background" and node["status"] == "accepted"
-        assert node["workflow_id"] == "packing" and node["version_id"] == "packing-v1"
+        assert node["workflow_id"] == "estimate" and node["version_id"] == "estimate-v1"
         items = (
             await client.get(f"/api/conversations/{root.conversation_id}/tasks")
         ).json()
         listing = next(t for t in items if t["id"] == job["task_id"])
         assert (
-            listing["workflow_id"] == "packing"
-            and listing["version_id"] == "packing-v1"
+            listing["workflow_id"] == "estimate"
+            and listing["version_id"] == "estimate-v1"
         )
 
 
@@ -90,36 +137,32 @@ async def run_step(service, tid):
         return await workflow_runtime.advance(session, service, token)
 
 
-async def test_packing_executes_exact_rules_and_reports_to_the_original_chat_once(app):
+async def test_price_executes_exact_rules_and_reports_to_the_original_chat_once(app):
     from test_background import deliver
 
     from orchmesh.platform.lifecycle import finish
 
     async with aclosing(await authenticated(app)) as client:
         service, root = await series(app, client, 0)
-        for cups, expected in [(38, (5, 2, 7)), (36, (4, 9, 0)), (2, (1, 2, 7))]:
+        await seed_price(service, root)
+        for count, expected in [(38, 342), (36, 324), (2, 18)]:
             job = await tool(
                 service,
                 root,
                 "start_background_workflow",
-                packing(cups=cups, capacity=9),
-                str(cups),
+                estimate(count=count, price=9),
+                str(count),
             )
             tid = job["task_id"]
             assert await run_step(service, tid) is None
             detail = (await client.get(f"/api/tasks/{tid}")).raise_for_status().json()
             assert detail["status"] == "succeeded"
             assert [n["id"] for n in detail["workflow_steps"]] == [
-                "input",
-                "packing",
-                "output",
+                "order",
+                "multiply",
+                "delivery",
             ]
-            result = detail["workflow_steps"][-1]["output"]
-            assert (
-                result["boxes"],
-                result["last_box_cups"],
-                result["empty_slots"],
-            ) == expected
+            assert detail["workflow_steps"][-1]["output"] == {"total": expected}
             assert not detail["messages"]
         async with service.db.sessions.begin() as session:
             await finish(session, service, root, "succeeded", {"summary": "已受理"})
@@ -133,8 +176,8 @@ async def test_packing_executes_exact_rules_and_reports_to_the_original_chat_onc
 
         async with service.db.sessions() as session:
             jobs = await reports(session, await session.get(Task, report["id"]))
-        assert len(jobs) == 3 and jobs[0]["workflow_version_id"] == "packing-v1"
-        assert "尾箱 2 杯，空 7" in jobs[0]["result"]
+        assert len(jobs) == 3 and jobs[0]["workflow_version_id"] == "estimate-v1"
+        assert "total · 342" in jobs[0]["result"]
 
 
 async def shipping_setup(service, root, client):
@@ -152,9 +195,13 @@ async def shipping_setup(service, root, client):
                 "agent_id": agent_id,
                 "version_id": agent.published_version,
             }
-    response = await client.post("/api/workflows/shipping", json=bindings)
-    assert response.status_code == 201, response.text
-    return response.json(), bindings
+    return await seed_review(service, root, bindings), bindings
+
+
+async def seed_review(service, root, bindings):
+    from test_workflow_graph import shipping_graph
+
+    return await seed_release(service, root, shipping_graph(bindings), "review")
 
 
 def shipping(flow, cups=38):
@@ -178,11 +225,25 @@ async def test_private_shipping_flow_requires_visible_exact_version_and_contract
         flow, bindings = await shipping_setup(service, root, client)
         catalog = await tool(service, root, "discover_workflows", {"query": "出货复核"})
         assert catalog["workflows"][0]["version_id"] == flow["version_id"]
+        published_name = catalog["workflows"][0]["name"]
+        first = await tool(service, root, "discover_workflows", {"limit": 1}, "first")
+        assert first["total"] == 1 and first["next_offset"] is None
+        assert first["workflows"][0]["name"] == published_name
+        assert set(first["workflows"][0]["inputs"]["required"]) == {
+            "cups",
+            "capacity",
+            "warehouse",
+        }
+        second = await tool(
+            service, root, "discover_workflows", {"limit": 1, "offset": 1}, "last"
+        )
+        assert second["total"] == 1 and second["next_offset"] is None
+        assert second["workflows"] == []
         _, stranger = await series(app, other, 0)
         page = await tool(
             service, stranger, "discover_workflows", {"query": "出货复核"}
         )
-        assert not page["workflows"]
+        assert not page["workflows"] and page["total"] == 0
         with pytest.raises(PlatformToolError):
             await tool(
                 service,
@@ -193,16 +254,7 @@ async def test_private_shipping_flow_requires_visible_exact_version_and_contract
             )
         assert (
             await client.post("/api/workflows/shipping", json=bindings)
-        ).status_code == 409
-        changed = await client.post(
-            "/api/workflows/shipping",
-            json={
-                **bindings,
-                "expected_version_id": flow["version_id"],
-                "stock": bindings["packaging"],
-            },
-        )
-        assert changed.status_code == 422
+        ).status_code == 404
 
 
 async def children(client, cid, tid):
@@ -222,13 +274,10 @@ async def resume_flow(service, tid, pid):
         return await workflow_runtime.advance(session, service, decision.token)
 
 
-async def test_parallel_agents_partial_box_waits_for_both_and_reads_verified_stock(app):
-    from test_child_delivery import settle
+async def test_parallel_agents_wait_for_both_and_keep_distinct_reports(app):
 
-    from orchmesh.platform import artifacts
     from orchmesh.platform.coordination import claim
     from orchmesh.platform.lifecycle import finish
-    from orchmesh.platform.operations import local_receipt
 
     async with aclosing(await authenticated(app)) as client:
         service, root = await series(app, client, 0)
@@ -246,42 +295,19 @@ async def test_parallel_agents_partial_box_waits_for_both_and_reads_verified_sto
             token = await claim(session, pack)
             prompt = (await session.get(Task, pack)).inputs.request_body["prompt"]
             assert '"capacity": 9' in prompt and '"cups": 38' in prompt
-            assert '"full_boxes": 4' in prompt and "东仓" not in prompt
+            assert "东仓" not in prompt
             await finish(session, service, token, "succeeded", {"summary": "请垫隔板"})
         pid = await resume_flow(service, tid, pid)
         assert pid and len(await children(client, root.conversation_id, tid)) == 2
         async with service.db.sessions.begin() as session:
             token = await claim(session, stock)
-            task = await session.get(Task, stock)
-            item = await artifacts.store(
-                service.settings.data_dir,
-                stock,
-                "stock",
-                0,
-                "stock.json",
-                b'{"available_boxes":4}',
-            )
-            session.add(
-                local_receipt(
-                    task,
-                    "stock",
-                    "present",
-                    {},
-                    {"kind": "orchmesh.files.v1", "files": [item]},
-                )
-            )
-            await session.flush()
-            await settle(session, service, token, "present", item["id"])
+            await finish(session, service, token, "succeeded", {"summary": "库存为 4"})
         assert await resume_flow(service, tid, pid) is None
         detail = (await client.get(f"/api/tasks/{tid}")).json()
         assert detail["status"] == "succeeded"
-        assert detail["result"].endswith(
-            "库存不足。\n\n包装助手建议（仅供参考）\n\n请垫隔板"
-        )
         steps = {s["id"]: s for s in detail["workflow_steps"]}
-        assert steps["full"]["status"] == "skipped"
-        assert steps["output"]["output"]["sufficient"] is False
-        assert steps["output"]["output"]["available_boxes"] == 4
+        assert steps["no_part"]["status"] == "skipped"
+        assert steps["output"]["output"] == {"stock": "库存为 4", "advice": "请垫隔板"}
 
 
 async def upgrade(service, binding):
@@ -331,20 +357,7 @@ async def test_version_bound_at_publication_and_normal_withdrawal_honors_admissi
                 version_id=old["version_id"],
                 delivery="report",
             )
-        v2 = (
-            (
-                await client.post(
-                    "/api/workflows/shipping",
-                    json={
-                        **bindings,
-                        "stock": new,
-                        "expected_version_id": v1["version_id"],
-                    },
-                )
-            )
-            .raise_for_status()
-            .json()
-        )
+        v2 = await seed_review(service, root, {**bindings, "stock": new})
         assert await tool(service, root, call, order, "first") == first
         with pytest.raises(PlatformToolError):
             await tool(service, root, call, order, "stale")
@@ -374,12 +387,13 @@ async def test_emergency_withdrawal_blocks_pending_nodes_and_stops_only_affected
 
     async with aclosing(await authenticated(app)) as client:
         service, root = await series(app, client, 0)
+        await seed_price(service, root)
         flow, bindings = await shipping_setup(service, root, client)
         call = "start_background_workflow"
         queued = await tool(service, root, call, shipping(flow), "queued")
         running = await tool(service, root, call, shipping(flow), "running")
         independent = await tool(
-            service, root, call, packing(cups=1, capacity=9), "other"
+            service, root, call, estimate(count=1, price=9), "other"
         )
         assert await run_step(service, running["task_id"])
         path = f"/api/agents/{bindings['stock']['agent_id']}/unpublish"
@@ -430,19 +444,11 @@ async def test_pinned_mcp_consent_is_separate_and_revocable_before_dispatch(app)
         async with service.db.sessions() as session:
             pack_version = (await session.get(AgentDefinition, pack)).published_version
         old = {"agent_id": stock, "version_id": version}
-        flow = (
-            (
-                await caller.post(
-                    "/api/workflows/shipping",
-                    json={
-                        "stock": old,
-                        "packaging": {"agent_id": pack, "version_id": pack_version},
-                    },
-                )
-            )
-            .raise_for_status()
-            .json()
-        )
+        bindings = {
+            "stock": old,
+            "packaging": {"agent_id": pack, "version_id": pack_version},
+        }
+        flow = await seed_review(service, root, bindings)
         new = await upgrade(service, old)
         latest, _ = await authorize_mcp(caller, stock)
         page = await tool(service, root, "discover_workflows", {"query": "出货复核"})
@@ -475,16 +481,7 @@ async def test_pinned_mcp_consent_is_separate_and_revocable_before_dispatch(app)
         assert await run_step(service, job["task_id"])
         tasks = await children(caller, root.conversation_id, job["task_id"])
         assert tasks[stock]["version_id"] == version
-        (
-            await caller.post(
-                "/api/workflows/shipping",
-                json={
-                    "stock": new,
-                    "packaging": {"agent_id": pack, "version_id": pack_version},
-                    "expected_version_id": flow["version_id"],
-                },
-            )
-        ).raise_for_status()
+        await seed_review(service, root, {**bindings, "stock": new})
         info = (await caller.get("/api/workflows")).raise_for_status().json()[-1]
         (prior,) = info["previous_access"]
         assert prior["version_id"] == version and prior["grant_id"] == grant["grant_id"]
@@ -541,7 +538,7 @@ async def test_failure_cancels_sibling_rejects_late_success_and_closes_steps(app
         async with service.db.sessions.begin() as session:
             assert await lifecycle.advance(session, service, tid, join) is None
         detail = (await client.get(f"/api/tasks/{tid}")).raise_for_status().json()
-        assert detail["status"] == "failed" and "核对库存" in detail["error"]
+        assert detail["status"] == "failed" and "stock" in detail["error"]
         steps = {s["id"]: s for s in detail["workflow_steps"]}
         assert steps["stock"]["status"] == "failed"
         assert steps["packaging"]["status"] == "cancelled"
@@ -595,7 +592,7 @@ async def test_stopped_workflow_keeps_unknown_operation_visible_in_original_chat
             assert "已停止" in text and "结果未知" in text and "核实" in text
 
 
-async def test_mixed_report_excludes_fixed_facts_from_reviewer_and_publishes_both(
+async def test_mixed_report_uses_both_sources_without_appending_duplicate_text(
     app, monkeypatch
 ):
     from unittest.mock import AsyncMock
@@ -609,11 +606,12 @@ async def test_mixed_report_excludes_fixed_facts_from_reviewer_and_publishes_bot
 
     async with aclosing(await authenticated(app)) as client:
         service, root = await series(app, client, 0)
+        await seed_price(service, root)
         flow = await tool(
             service,
             root,
             "start_background_workflow",
-            packing(cups=38, capacity=9),
+            estimate(count=38, price=9),
             "flow",
         )
         job = await dispatch(service, root, "查运费")
@@ -632,8 +630,8 @@ async def test_mixed_report_excludes_fixed_facts_from_reviewer_and_publishes_bot
             token = await claim(session, task.reported_by)
             report = await session.get(Task, task.reported_by)
             turn = await prepare(session, report, token)
-            assert "费率 7 元" in turn.material and "尾箱" not in turn.material
-            answer = "运费为 7 元。"
+            assert "费率 7 元" in turn.material and "total · 342" in turn.material
+            answer = "运费为 7 元。总价 342 元。"
             conversation = Conversation(
                 conversation_id=report.session_id,
                 messages=[ModelResponse(parts=[TextPart(answer)])],
@@ -645,10 +643,78 @@ async def test_mixed_report_excludes_fixed_facts_from_reviewer_and_publishes_bot
                 session, service, token, conversation, answer, {}
             )
             saved = save.await_args.args[2].messages
-            assert len(saved) == 2 and "尾箱 2 杯" in saved[-1].parts[0].content
+            assert len(saved) == 1 and saved[0].parts[0].content == answer
         detail = (
             (await client.get(f"/api/tasks/{token.task_id}")).raise_for_status().json()
         )
-        assert detail["result"].startswith("运费为 7 元。\n\n装箱复核 · 已完成")
-        assert detail["result"].count("尾箱 2 杯") == 1
+        assert detail["result"] == answer
+        assert detail["result"].count("总价 342 元") == 1
         assert all(isinstance(message, ModelResponse) for message in saved)
+
+
+@pytest.mark.parametrize("mixed,failed", [(False, False), (True, False), (True, True)])
+async def test_failed_reviewer_preserves_committed_result_without_redispatch(
+    app, monkeypatch, tmp_path, mixed, failed
+):
+    from unittest.mock import AsyncMock
+
+    from pydantic_ai_harness.conversation_store import SqliteConversationStore
+    from test_background import deliver, dispatch
+
+    from orchmesh.platform import history, lifecycle
+    from orchmesh.platform.coordination import claim
+
+    log = SqliteConversationStore(database=tmp_path / "history.sqlite")
+    monkeypatch.setattr(history, "store", AsyncMock(return_value=log))
+    async with aclosing(await authenticated(app)) as client:
+        service, root = await series(app, client, 0)
+        await seed_price(service, root)
+        job = await tool(
+            service,
+            root,
+            "start_background_workflow",
+            estimate(count=38, price=9),
+            "once",
+        )
+        tid = job["task_id"]
+        other = await dispatch(service, root, "查运费") if mixed else None
+        if not failed:
+            await run_step(service, tid)
+        async with service.db.sessions.begin() as session:
+            if failed:
+                await lifecycle.finish(
+                    session,
+                    service,
+                    await claim(session, tid),
+                    "failed",
+                    {"error": "查询失败"},
+                )
+            if other:
+                await lifecycle.finish(
+                    session,
+                    service,
+                    await claim(session, other["task_id"]),
+                    "succeeded",
+                    {"summary": "运费 7 元"},
+                )
+            await lifecycle.finish(
+                session, service, root, "succeeded", {"summary": "已受理"}
+            )
+        await deliver(service, tid)
+        async with service.db.sessions.begin() as session:
+            task = await session.get(Task, tid)
+            token = await claim(session, task.reported_by)
+            await lifecycle.fail_boundary(
+                session, service, token.task_id, "模型不可用", token
+            )
+        await deliver(service, tid)
+        detail = (
+            (await client.get(f"/api/tasks/{token.task_id}")).raise_for_status().json()
+        )
+        assert detail["status"] == "succeeded"
+        assert detail["result"].count("查询失败" if failed else "total · 342") == 1
+        assert detail["result"].count("运费 7 元") == int(mixed)
+        graph = (
+            await client.get(f"/api/conversations/{root.conversation_id}/graph")
+        ).json()
+        assert len([n for n in graph["calls"] if n["kind"] == "report"]) == 1

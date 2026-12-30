@@ -49,6 +49,9 @@ def graph(choice):
 
 
 def respond(user, seen, body):
+    if user.endswith("后台任务回报"):
+        assert not body.get("tools") and "ticket-lost" in user
+        return {"content": "登记成功，凭证 ticket-lost。"}
     if "find" not in seen:
         return call("find", "discover_workflows", query=NAME)
     (item,) = json.loads(seen["find"])["workflows"]
@@ -107,9 +110,14 @@ def run(pg, data, model, receiver, url, options):
         grant = app(grants, **consent)
         cid, tid, action = pending(app, path, "denied")
         assert submit(app, tid, action, NO) == 200
-        app.wait(cid, tid, "failed")
+        denied = app.wait(cid, tid, "failed")
+        assert (
+            "用户已在审批卡上拒绝" in denied["error"] and "过期" not in denied["error"]
+        )
+        assert NO["reason"] not in json.dumps(denied, ensure_ascii=False)
         cid, tid, action = pending(app, path, "expired")
-        app.wait(cid, tid, "failed")
+        expired = app.wait(cid, tid, "failed")
+        assert "过期" in expired["error"] and "拒绝" not in expired["error"]
         assert submit(app, tid, action, YES) == 409
         cid, tid, action = pending(app, path, "revoked")
         app.client.delete(grants + "/" + grant["grant_id"]).raise_for_status()

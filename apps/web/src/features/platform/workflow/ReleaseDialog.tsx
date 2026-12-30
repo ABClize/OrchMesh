@@ -120,6 +120,7 @@ export function ReleaseDialog({
   modal,
   doc,
   runs,
+  selectedTrial,
   busy,
   agents,
   error,
@@ -133,6 +134,7 @@ export function ReleaseDialog({
   modal: Modal;
   doc: Draft;
   runs: Trial[];
+  selectedTrial?: string;
   busy: boolean;
   agents: PublishedAgent[];
   error: string;
@@ -154,11 +156,12 @@ export function ReleaseDialog({
   const current = history.data?.find((r) => r.current);
   const proofs = runs.filter(
     (r) =>
+      r.current_format &&
       r.candidate_id === doc.candidate_id &&
       r.scope === "whole" &&
       r.status === "succeeded",
   );
-  const [chosen, pick] = useState<string>();
+  const [chosen, pick] = useState(selectedTrial);
   const proof = proofs.find((r) => r.id === chosen) ?? proofs[0];
   const checked = useDetail(modal === "publish" ? proof?.id : undefined);
   const [title, subtitle] = headings[modal];
@@ -259,18 +262,18 @@ export function ReleaseDialog({
           <>
             <div className="space-y-2 rounded-lg border p-3">
               <strong>
-                {graph.name} · 候选 {doc.candidate_id.slice(0, 8)}
+                {graph.name} · 草稿 {doc.candidate_id.slice(0, 8)}
               </strong>
               <p>{graph.description}</p>
               <Bindings graph={graph} agents={agents} />
               {current && <p>相对当前版本 · {compare(graph, current.graph)}</p>}
             </div>
             {unchanged ? (
-              <p>当前候选版本已经发布。</p>
+              <p>当前草稿已发布。</p>
             ) : proof ? (
               <>
                 <label>
-                  选择成功的整图试跑
+                  选择成功的完整试跑
                   <NativeSelect
                     className="mt-2 w-full"
                     value={proof.id}
@@ -288,11 +291,11 @@ export function ReleaseDialog({
                 <p className="max-h-52 overflow-auto rounded-lg bg-muted p-3 whitespace-pre-wrap">
                   {proof.result}
                 </p>
-                {checked.data && (
+                {checked.data?.workflow_steps && (
                   <p>
-                    未覆盖的分支 ·{" "}
+                    本次试跑跳过的步骤 ·{" "}
                     {checked.data.workflow_steps
-                      ?.filter((s) => s.status === "skipped")
+                      .filter((s) => s.status === "skipped")
                       .map((s) => s.name)
                       .join("、") || "无"}
                   </p>
@@ -311,9 +314,9 @@ export function ReleaseDialog({
             ) : (
               <>
                 <p>
-                  当前草稿还没有成功的整图试跑。单节点、局部测试和编辑前的记录不能用于发布。
+                  当前草稿还没有成功的完整试跑。请用当前版本试跑完整流程。局部试跑和旧版本记录不能用于发布。
                 </p>
-                <Button onClick={onTest}>去整图试跑</Button>
+                <Button onClick={onTest}>试完整流程</Button>
               </>
             )}
           </>

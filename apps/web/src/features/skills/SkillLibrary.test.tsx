@@ -21,7 +21,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   vi.mocked(platformRequest).mockImplementation(async () => []);
 });
-function page(admin: boolean) {
+function page(admin: boolean, onTry?: () => void) {
   vi.mocked(useAuth).mockReturnValue({
     me: { data: { is_superuser: admin } },
   } as ReturnType<typeof useAuth>);
@@ -30,7 +30,7 @@ function page(admin: boolean) {
   });
   render(
     <QueryClientProvider client={client}>
-      <SkillLibrary />
+      <SkillLibrary onTry={onTry} />
       <LeaveConfirmation />
     </QueryClientProvider>,
   );
@@ -458,3 +458,83 @@ test("background revisions preserve unsaved text; explicit reload rebases, and s
   await waitFor(() => expect(screen.queryByText(/有未保存的修改/)).toBeNull());
   expect(screen.getByDisplayValue("Merged")).toBeTruthy();
 });
+
+test("技能用中文用途查找，例子只带入已添加的版本，文件按需展开", async () => {
+  const skill = {
+    id: "stock",
+    name: "order-status",
+    title: "订单发货查询",
+    description: "查一张订单还欠多少。",
+    source: "upload",
+    enabled: true,
+    installed: true,
+    revision: "v2",
+    used_by: [],
+    definition: { invocation: { userInvocable: true } },
+    files: {
+      "SKILL.md": btoa("internal instructions"),
+      "usage.json": btoa(
+        JSON.stringify({
+          prepare: "order number",
+          example: "Can it ship?",
+          result: "remaining quantity",
+          scope: "read only",
+        }),
+      ),
+    },
+  };
+  vi.mocked(platformRequest).mockImplementation(async (path) =>
+    path === "/skills"
+      ? [
+          skill,
+          {
+            ...skill,
+            name: "other",
+            title: undefined,
+            id: "other",
+            description: "Other",
+          },
+        ]
+      : skill,
+  );
+  const start = vi.fn();
+  page(false, start);
+  await screen.findByRole("button", { name: "订单发货查询" });
+  fireEvent.change(screen.getByRole("searchbox"), {
+    target: { value: "发货" },
+  });
+  expect(screen.queryByRole("button", { name: "other" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "订单发货查询" }));
+  await screen.findByText("Can it ship?");
+  expect(screen.getByText("read only")).toBeVisible();
+  expect(screen.getByText(/执行说明与文件/).closest("details")?.open).toBe(
+    false,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "带入新对话" }));
+  expect(start).toHaveBeenCalledWith({
+    id: "stock",
+    revision: "v2",
+    example: "Can it ship?",
+    title: "订单发货查询",
+    prepare: "order number",
+  });
+});
+
+test.each(["/another", "@someone", "hidden\u200bcommand", "a\nb"])(
+  "不把指令或隐形文本当作可用提问 %s",
+  async (example) => {
+    const { usageGuide } = await import("./catalog");
+    const guide = {
+      example,
+      prepare: "input",
+      result: "answer",
+      scope: "read",
+    };
+    const files = {
+      "usage.json": btoa(
+        String.fromCharCode(...new TextEncoder().encode(JSON.stringify(guide))),
+      ),
+    };
+    expect(usageGuide({ files })).toBeUndefined();
+  },
+);

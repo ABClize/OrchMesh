@@ -308,6 +308,25 @@ async def fail_boundary(
         token = Claim.current(task)
     if token is None or token.task_id != tid:
         raise NoLongerActive
+    task = await locked_task(session, tid)
+    token.verify(task)
+    if task.is_report and (
+        task.inputs.request_body.get("review_workflows")
+        or task.inputs.request_body.get("workflow_report")
+    ):
+        from .background import raw_report, report_sources
+
+        jobs = await report_sources(session, task)
+        conversation = await history.load(session, task, resuming=False)
+        conversation.new_message_index = len(conversation.messages)
+        text = "助手未能整理本次回报，以下是各任务的原始结果。\n\n" + "\n\n".join(
+            raw_report(job) for job in jobs
+        )
+        conversation = history.append_workflow_report(conversation, text)
+        cursor = await history.save(session, task, conversation)
+        return await finish(
+            session, dispatch, token, "succeeded", {"summary": text, **cursor}
+        )
     if await outstanding(session, tid):
         message += " 有操作未收到回执，无法确认是否已经执行。请先核实，避免重复操作。"
     return await finish(session, dispatch, token, "failed", {"error": message})
@@ -365,18 +384,24 @@ async def advance(
             continue
         answer = row.resolution.get("answer", {})
         approved = answer.get("approved") is True
-        reason = answer.get("reason") or "用户拒绝了此次操作。"
+        notice = ""
         if row.resolution.get("closed") == "duplicate":
-            reason = "同批重复请求，未再执行。"
+            notice = "同批重复请求，未再执行。"
         elif row.resolution.get("closed") == "expired" or (
             approved and (not row.deadline or utc(row.deadline) <= at)
         ):
             row.resolution = {**row.resolution, "closed": "expired"}
-            approved, reason = False, "本次批准已过期，未执行。"
+            approved, notice = False, "本次批准已过期，未执行。"
+        elif not approved:
+            notice = "用户已在审批卡上拒绝此次操作。本次未执行。"
         if approved:
             row.resolution = {**row.resolution, "granted_epoch": token.epoch}
         results[row.call_id] = ApprovalDecision(
-            pid, row.payload["operation_id"], approved, reason
+            pid,
+            row.payload["operation_id"],
+            approved,
+            answer.get("reason") or "",
+            public_denial=notice,
         )
     collections = [
         row

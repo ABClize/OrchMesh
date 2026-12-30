@@ -56,9 +56,11 @@ export function BackgroundQuestions({
         const label =
           first?.kind === "question"
             ? first.questions[0]?.question
-            : first?.kind === "approval"
-              ? "需要审批"
-              : "核实执行结果";
+            : first?.kind === "workflow_review"
+              ? first.title
+              : first?.kind === "approval"
+                ? "需要审批"
+                : "核实执行结果";
         const key = JSON.stringify([
           row.task_id,
           first?.pause_id,

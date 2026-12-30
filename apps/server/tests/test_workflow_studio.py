@@ -3,7 +3,7 @@
 from contextlib import aclosing
 
 from conftest import authenticated
-from test_task_coordination import configure, series
+from test_task_coordination import configure, series, start
 from test_workflows import run_step, tool
 
 from orchmesh.platform.turn import prepare
@@ -80,7 +80,7 @@ async def test_only_owner_gets_business_discovery_hint_while_published(app):
                 turn = await prepare(session, task, token)
             for text in ("成本计算", "计算总价"):
                 assert text not in turn.instructions + turn.material
-            return "discover_workflows()" in turn.instructions
+            return "has_published_workflows" in turn.material
 
         path = await create(client)
         assert not await hinted(root)
@@ -100,6 +100,20 @@ async def test_only_owner_gets_business_discovery_hint_while_published(app):
         revision = release.raise_for_status().json()["revision"]
         assert await hinted(root)
         assert not await hinted(stranger)
+        from test_capabilities import seed_skill
+
+        async with service.db.sessions.begin() as session:
+            task = await session.get(Task, root.task_id)
+            seed_skill(session, task.owner_id, "order-check")
+        cid = (await client.post("/api/conversations")).json()["id"]
+        picked = await start(
+            service, task.owner_id, cid, "picked", prompt="/order-check 查订单"
+        )
+        async with service.db.sessions.begin() as session:
+            task = await session.get(Task, picked.task_id)
+            turn = await prepare(session, task, picked)
+            assert "order-check" in turn.material
+            assert "unrequested body" not in turn.instructions + turn.material
         removed = await client.post(path + "/unpublish", json={"revision": revision})
         removed.raise_for_status()
         assert not await hinted(root)
@@ -229,3 +243,120 @@ async def test_publish_keeps_layout_saved_after_whole_trial(app):
         (await client.post(path + "/publish", json=proof)).raise_for_status()
         history = (await client.get(path + "/versions")).raise_for_status().json()
         assert history[0]["graph"] == doc["graph"]
+
+
+async def test_unsupported_saved_node_does_not_break_other_drafts(app):
+    from orchmesh.storage import WorkflowDraft
+
+    async with aclosing(await authenticated(app)) as client:
+        path = await create(client)
+        async with app.state.db.sessions.begin() as session:
+            row = await session.get(WorkflowDraft, path.rsplit("/", 1)[-1])
+            invalid = graph()
+            invalid["nodes"][1]["operation"] = "unsupported"
+            row.graph = invalid
+        assert (await client.get(path)).status_code == 409
+        other = await create(client)
+        assert (await client.get(other)).status_code == 200
+        assert len((await client.get(DRAFTS)).json()) == 2
+
+
+async def test_owner_can_retire_a_workflow_with_unsupported_nodes(app):
+    from orchmesh.storage import WorkflowDraft, WorkflowVersion
+
+    async with (
+        aclosing(await authenticated(app)) as client,
+        aclosing(await authenticated(app, "two@example.com")) as other,
+    ):
+        service, _ = await series(app, client, 0)
+        path = await create(client)
+        trial = await client.post(
+            path + "/trials",
+            json={
+                "revision": 1,
+                "request_id": "before-upgrade",
+                "inputs": {"price": 3, "count": 2},
+            },
+        )
+        tid = trial.raise_for_status().json()["id"]
+        await run_step(service, tid)
+        live = (
+            (
+                await client.post(
+                    path + "/publish", json={"revision": 1, "proof_id": tid}
+                )
+            )
+            .raise_for_status()
+            .json()
+        )
+        async with app.state.db.sessions.begin() as session:
+            row = await session.get(WorkflowDraft, live["id"])
+            version = await session.get(WorkflowVersion, live["current_version"])
+            incompatible = graph()
+            incompatible["nodes"][1]["operation"] = "unsupported"
+            row.graph = incompatible
+            version.definition = {**version.definition, "graph": incompatible}
+        assert (await client.get(path)).status_code == 409
+        revision = {"revision": live["revision"]}
+        for action in ("/unpublish", "/archive"):
+            assert (await other.post(path + action, json=revision)).status_code == 404
+        assert (await client.post(path + "/archive", json=revision)).status_code == 409
+        retired = (
+            (await client.post(path + "/unpublish", json=revision))
+            .raise_for_status()
+            .json()
+        )
+        assert retired["current_version"] is None
+        assert (await client.post(path + "/archive", json=revision)).status_code == 409
+        archived = (
+            (
+                await client.post(
+                    path + "/archive", json={"revision": retired["revision"]}
+                )
+            )
+            .raise_for_status()
+            .json()
+        )
+        assert archived["archived"]
+        assert (await client.get(DRAFTS)).json()[0]["archived"]
+        assert (await client.get(path + "/trials")).json()[0]["id"] == tid
+
+
+async def test_old_trial_requires_new_whole_run_before_publishing(app):
+    from orchmesh.storage import TaskInput
+
+    async with aclosing(await authenticated(app)) as client:
+        service, _ = await series(app, client, 0)
+        path = await create(client)
+
+        async def run(key):
+            response = await client.post(
+                path + "/trials",
+                json={
+                    "revision": 1,
+                    "request_id": key,
+                    "inputs": {"price": 3, "count": 2},
+                },
+            )
+            tid = response.raise_for_status().json()["id"]
+            await run_step(service, tid)
+            return {"revision": 1, "proof_id": tid}
+
+        old = await run("before-upgrade")
+        async with app.state.db.sessions.begin() as session:
+            inputs = await session.get(TaskInput, old["proof_id"])
+            spec = inputs.execution_spec
+            inputs.execution_spec = {
+                **spec,
+                "workflow": {**spec["workflow"], "format_version": 1},
+            }
+        assert (await client.get(path + "/trials")).json()[0]["current_format"] is False
+        rejected = await client.post(path + "/publish", json=old)
+        assert rejected.status_code == 409
+        assert "重新试跑" in rejected.json()["detail"]
+        assert (await client.get(path + "/versions")).json() == []
+        current = await run("after-upgrade")
+        assert (await client.post(path + "/publish", json=current)).status_code == 200
+        assert (await client.get(path + "/versions")).json()[0]["proof_id"] == current[
+            "proof_id"
+        ]

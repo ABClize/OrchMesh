@@ -6,6 +6,7 @@ type Resource = {
   id: string;
   name: string;
   description?: string;
+  searchName?: string;
   disabled?: boolean;
 };
 export function ResourcePicker({
@@ -29,11 +30,15 @@ export function ResourcePicker({
 }) {
   const [open, setOpen] = useState(false);
   const [search, setSearch] = useState("");
+  const query = search.trim().toLowerCase();
   const available = items.filter(
     (i) =>
       !selected.includes(i.id) &&
       !i.disabled &&
-      (i.name + i.description).toLowerCase().includes(search.toLowerCase()),
+      [i.name, i.searchName, i.description]
+        .join(" ")
+        .toLowerCase()
+        .includes(query),
   );
   return (
     <section className="flex flex-col gap-3" aria-label={title}>

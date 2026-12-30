@@ -55,9 +55,16 @@ export function PublishAgentDialog({
             {candidate_version && (
               <>候选版本 {candidate_version.slice(0, 8)} · </>
             )}
-            发布后，所有用户都能使用这个版本。正在处理的任务继续使用原版本。
+            发布后，所有用户都能使用这个版本。
+            {agent.published_version && "已受理的任务仍使用原版本。"}
           </DialogDescription>
         </DialogHeader>
+        {!blocked && agent.published_has_mcp && (
+          <p className="rounded-lg border p-3 text-sm">
+            换版后，其他用户授予旧版的个人 MCP
+            授权将失效。进行中的任务如果依赖这些授权，后续调用可能失败。请尽量等任务结束后再发布。
+          </p>
+        )}
         {blocked ? (
           <p role="status">{blocked}</p>
         ) : (

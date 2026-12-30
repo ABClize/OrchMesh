@@ -578,3 +578,135 @@ test("an empty model catalog keeps the draft editable without creating a convers
   expect(send).not.toHaveBeenCalled();
   expect(input).toHaveValue("先写好，稍后再发");
 });
+
+test("opening a skill example preserves the unsent chat and requires an explicit send", async () => {
+  const query = new QueryClient({
+    defaultOptions: { queries: { staleTime: Infinity, retry: false } },
+  });
+  const skill = {
+    kind: "published" as const,
+    id: "buyer",
+    revision: "2",
+    category: "",
+    name: "buyer",
+    title: "补货核对",
+    description: "查重",
+  };
+  query.setQueryData(["capabilities", "new"], { skills: [skill] });
+  query.setQueryData(["agents", "market"], []);
+  query.setQueryData(["model"], {
+    default_model: "fast",
+    models: [{ id: "fast", name: "Fast", efforts: [] }],
+  });
+  const sample = {
+    id: "buyer",
+    revision: "2",
+    example: "帮我查重",
+    title: "补货核对",
+    prepare: "请上传申请单",
+  };
+  const show = (example?: typeof sample) => (
+    <QueryClientProvider client={query}>
+      <DraftChat
+        key={example?.revision ?? "chat"}
+        ownerId="alice"
+        example={example}
+        onStarted={vi.fn()}
+        onBusyChange={vi.fn()}
+      />
+    </QueryClientProvider>
+  );
+  const view = render(show());
+  const input = () => screen.getByLabelText("草稿");
+  fireEvent.change(input(), { target: { value: "之前的问题" } });
+  view.rerender(show(sample));
+  await waitFor(() =>
+    expect(input()).toHaveValue(skillDirective(skill) + " 帮我查重"),
+  );
+  fireEvent.change(input(), {
+    target: { value: skillDirective(skill) + " 只查第一份" },
+  });
+  view.rerender(show());
+  expect(input()).toHaveValue("之前的问题");
+  view.rerender(show(sample));
+  expect(input()).toHaveValue(skillDirective(skill) + " 只查第一份");
+  expect(send).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByText("发送"));
+  await waitFor(() => expect(send).toHaveBeenCalledOnce());
+  expect(send.mock.calls[0][3].skills).toMatchObject([
+    { id: "buyer", revision: "2" },
+  ]);
+});
+
+test("the home page offers an installed example, never overwriting text while it loads", async () => {
+  const query = new QueryClient({
+    defaultOptions: { queries: { staleTime: Infinity, retry: false } },
+  });
+  const skill = {
+    kind: "published" as const,
+    id: "sales",
+    revision: "2",
+    category: "",
+    name: "order-status",
+    description: "查发货",
+    has_example: true,
+  };
+  query.setQueryData(["capabilities", "new"], {
+    skills: [
+      {
+        ...skill,
+        id: "none",
+        name: "none",
+        description: "【无示例】说明",
+        has_example: false,
+      },
+      skill,
+    ],
+  });
+  query.setQueryData(["agents", "market"], []);
+  query.setQueryData(["model"], {
+    default_model: "fast",
+    models: [{ id: "fast", name: "Fast", efforts: [] }],
+  });
+  let resolve!: (v: unknown) => void;
+  vi.spyOn(platform, "platformRequest").mockImplementation(
+    () =>
+      new Promise((r) => {
+        resolve = r;
+      }),
+  );
+  render(
+    <QueryClientProvider client={query}>
+      <DraftChat ownerId="alice" onStarted={vi.fn()} onBusyChange={vi.fn()} />
+    </QueryClientProvider>,
+  );
+  const example = () => screen.getByRole("button", { name: skill.name });
+  expect(screen.queryByRole("button", { name: "无示例" })).toBeNull();
+  fireEvent.click(example());
+  const input = screen.getByLabelText("草稿");
+  fireEvent.change(input, { target: { value: "我的问题" } });
+  await act(async () =>
+    resolve({
+      ...skill,
+      enabled: true,
+      installed: true,
+      files: {
+        "usage.json": btoa(
+          JSON.stringify({
+            example: "Can it ship?",
+            result: "A",
+            prepare: "B",
+            scope: "C",
+          }),
+        ),
+      },
+    }),
+  );
+  expect(input).toHaveValue("我的问题");
+  fireEvent.change(input, { target: { value: "" } });
+  fireEvent.click(example());
+  await waitFor(() =>
+    expect(input).toHaveValue(skillDirective(skill) + " Can it ship?"),
+  );
+  expect(send).not.toHaveBeenCalled();
+});

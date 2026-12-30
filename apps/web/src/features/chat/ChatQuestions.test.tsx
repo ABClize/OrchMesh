@@ -99,6 +99,7 @@ const notice = {
   tool: "run_command",
   registered_at: Date.now(),
   acknowledged: false,
+  receipt_recorded: false,
 };
 let query: QueryClient;
 beforeEach(() => {
@@ -592,6 +593,30 @@ test.each(["expired", "cancelled"] as const)(
     ).not.toBeInTheDocument();
   },
 );
+
+test("a stopped approved call with a receipt stays visible without a retry or an unknown status", async () => {
+  page();
+  await screen.findByRole("radio", { name: "中文" });
+  const recorded = {
+    ...notice,
+    tool: approval.tool,
+    receipt_recorded: true,
+  };
+  act(() =>
+    useChat.getState().snapshot({
+      ...source.snapshot,
+      notices: [recorded],
+      status: "cancelled",
+    }),
+  );
+  expect(screen.getByText(/已收到.*回执/)).toBeVisible();
+  expect(screen.getByText(/停止任务不会撤回/)).toBeVisible();
+  expect(screen.getByText("cmd-1")).toBeVisible();
+  expect(screen.queryByText(/无法确认/)).not.toBeInTheDocument();
+  expect(
+    screen.queryByRole("button", { name: /允许这一次|我已知晓/ }),
+  ).not.toBeInTheDocument();
+});
 
 test("stop waits for cleanup across reconnect and never revives pending decisions", async () => {
   source.snapshot.notices = [notice];

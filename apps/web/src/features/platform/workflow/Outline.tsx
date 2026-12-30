@@ -6,12 +6,13 @@ import type { Canvas } from "./Canvas";
 import { ComponentIcon } from "./CanvasLibrary";
 import { useLibraryPreferences } from "./LibraryPreferences";
 import { FixedValues } from "./ToolAccess";
-import { Source, stepStates } from "./Inspector";
+import { Source, stepLabel } from "./Inspector";
 import {
   createNode,
   depends,
   issues,
   operations,
+  previousResult,
   outputPorts,
   orderedFields,
   removeNodes,
@@ -151,6 +152,7 @@ export function Outline(props: Props) {
                 ? Math.max(...graph.nodes.map((n) => n.x)) + 386
                 : 0;
               const node = createNode(op, x, 120, graph.nodes);
+              previousResult(graph, node, selected ? [selected] : []);
               onChange({ ...graph, nodes: [...graph.nodes, node] });
               preferences?.remember(op);
               onSelect(node.id);
@@ -209,15 +211,13 @@ export function Outline(props: Props) {
                   <ComponentIcon operation={op} />
                   <strong>{name || titles[op]}</strong>
                   {step && (
-                    <small data-status={step.status}>
-                      {stepStates[step.status] ?? step.status}
-                    </small>
+                    <small data-status={step.status}>{stepLabel(step)}</small>
                   )}
                   <ChevronRight size={14} />
                 </button>
                 {op !== "note" && (
                   <Button
-                    title="运行到这里"
+                    title="从头跑到这一步"
                     size="icon-sm"
                     variant="ghost"
                     aria-label={"运行到 " + name}

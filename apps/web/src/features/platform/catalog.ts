@@ -40,6 +40,7 @@ export type Agent = AgentSummary & {
 export type AgentDetail = Agent & {
   owner_id: string;
   mcp_names: string[];
+  published_has_mcp?: boolean;
   successful_trials: {
     id: string;
     conversation_id: string;

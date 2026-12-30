@@ -25,9 +25,9 @@ import type { PublishedAgent } from "../catalog";
 import { ComponentIcon } from "./CanvasLibrary";
 import { AgentCapabilities } from "./AgentCapabilities";
 import { ToolFields } from "./ToolAccess";
-import { AgentVersionSelect, stepStates } from "./Inspector";
+import { AgentVersionSelect, stepLabel } from "./Inspector";
 import { StepDuration } from "./StepDuration";
-import { FreezeButton } from "./FrozenSamples";
+
 import {
   descriptions,
   contentPatch,
@@ -41,6 +41,7 @@ import type { GraphNode, Port } from "./types";
 
 type Step = components["schemas"]["WorkflowStep"];
 type CardData = {
+  overview: boolean;
   node: GraphNode;
   agents: PublishedAgent[];
   update: (patch: Partial<GraphNode>) => void;
@@ -61,8 +62,8 @@ export type CardNode = Node<CardData, "component">;
 
 function CommonInputs({ node, agents, locked, update }: CardData) {
   const op = node.operation;
-  const hasAgent = ["stock", "packaging", "agent"].includes(op);
-  const body = ["agent", "text", "full", "note"].includes(op);
+  const hasAgent = op === "agent";
+  const body = ["human", "agent", "text", "note"].includes(op);
   const math = op === "math" || op === "condition";
   if (op === "mcp" || op === "extract" || op === "subflow")
     return (
@@ -95,11 +96,13 @@ function CommonInputs({ node, agents, locked, update }: CardData) {
           placeholder={
             op === "note"
               ? "写下说明…"
-              : op === "agent"
-                ? "输入委派要求…"
-                : op === "text"
-                  ? "输入 {order_id} 自动添加字段…"
-                  : "输入固定文本…"
+              : op === "human"
+                ? "填写要核对的事项…"
+                : op === "agent"
+                  ? "输入委派要求…"
+                  : op === "text"
+                    ? "输入 {count} 自动添加字段…"
+                    : "输入固定文本…"
           }
           rows={op === "note" ? 5 : 2}
           maxLength={4000}
@@ -202,11 +205,58 @@ function display(value: unknown) {
   return typeof value === "boolean" ? (value ? "是" : "否") : String(value);
 }
 
+function overviewText(node: GraphNode, inputs: Port[], outputs: Port[]) {
+  switch (node.operation) {
+    case "input":
+      return (
+        "收集 · " +
+        outputs
+          .filter((p) => p.type !== "control")
+          .map((p) => p.label)
+          .join("、")
+      );
+    case "output":
+      return (
+        "交付 · " +
+        inputs
+          .filter((p) => !!node.fields[p.key])
+          .map((p) => p.label)
+          .join("、")
+      );
+    case "agent":
+      return (
+        "交付 · " +
+        (Object.keys(node.report_fields ?? {}).length
+          ? outputs
+              .filter((p) => p.type !== "control")
+              .map((p) => p.label)
+              .join("、")
+          : "分析报告")
+      );
+    case "human":
+      return node.fields.required
+        ? "条件成立时由发起人复核，否则免复核"
+        : "每次都由发起人复核";
+    case "condition":
+      return "按输入值判断是否满足条件";
+  }
+}
+
 export function ComponentCard({ data, selected }: NodeProps<CardNode>) {
   const { node, update, step, locked, problem } = data;
   const inputs = inputPorts(node),
     outputs = outputPorts(node);
-  const pins = JSON.stringify([node.collapsed, inputs, outputs, step?.status]);
+  const overview = data.overview && node.operation !== "note";
+  const summary = overview
+    ? overviewText(node, inputs, outputs)
+    : descriptions[node.operation];
+  const pins = JSON.stringify([
+    overview,
+    node.collapsed,
+    inputs,
+    outputs,
+    step?.status,
+  ]);
   const refresh = useUpdateNodeInternals();
   useLayoutEffect(() => refresh(node.id), [refresh, pins, node.id]);
   const select = (ev: MouseEvent) => ev.stopPropagation();
@@ -275,10 +325,10 @@ export function ComponentCard({ data, selected }: NodeProps<CardNode>) {
               variant="ghost"
               size="sm"
               onClick={() => data.run("until")}
-              title="连同上游一起试跑"
+              title="重新执行这一步和它依赖的步骤"
             >
               <ArrowRightToLine />
-              运行到这里
+              从头跑到这一步
             </Button>
           )}
           {!locked && canCopy && (
@@ -319,13 +369,12 @@ export function ComponentCard({ data, selected }: NodeProps<CardNode>) {
           </button>
         )}
         <div className="nodrag inline-flex" onClick={select}>
-          {step && <FreezeButton step={step} compact />}
           {!note && (
             <Button
               variant="ghost"
               size="icon-sm"
-              aria-label={"仅测" + node.name}
-              title="仅测试本组件"
+              aria-label={"只试这一步 · " + node.name}
+              title="只试这一步"
               onClick={() => data.run("only")}
             >
               <Play />
@@ -344,15 +393,34 @@ export function ComponentCard({ data, selected }: NodeProps<CardNode>) {
         </div>
       </div>
       {!node.collapsed && !note && (
-        <p title={descriptions[node.operation]}>
-          {descriptions[node.operation]}
+        <p className="line-clamp-2 [overflow-wrap:anywhere]" title={summary}>
+          {summary}
         </p>
       )}
       {!node.collapsed && <CommonInputs {...data} />}
-      <div className="omf-ports">
-        {rows(inputs, "target")}
-        {rows(outputs, "source")}
-      </div>
+      {overview ? (
+        <>
+          {inputs.length > 0 && (
+            <Handle
+              type="target"
+              position={Position.Left}
+              isConnectable={false}
+            />
+          )}
+          {outputs.length > 0 && (
+            <Handle
+              type="source"
+              position={Position.Right}
+              isConnectable={false}
+            />
+          )}
+        </>
+      ) : (
+        <div className="omf-ports">
+          {rows(inputs, "target")}
+          {rows(outputs, "source")}
+        </div>
+      )}
       {step && (
         <button
           className="omf-result nodrag"
@@ -364,7 +432,7 @@ export function ComponentCard({ data, selected }: NodeProps<CardNode>) {
           }}
         >
           <ListFilter size={14} />
-          {stepStates[step.status] || step.status}
+          {stepLabel(step)}
           <StepDuration step={step} />
           <span>
             {step.error ??

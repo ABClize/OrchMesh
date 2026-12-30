@@ -62,6 +62,7 @@ async def test_tool_names_do_not_change_model_input_or_reveal_credentials():
         model_request_parameters=ModelRequestParameters(function_tools=[spec]),
     )
     assert await InspectRequest().prepare_model_request(ctx, value) is value
+    assert req.metadata["orchmesh_context"]["retain_short_evidence"] is True
     assert req.metadata["other"] == "value" and req.metadata["orchmesh_tools"] == [
         "lookup"
     ]
@@ -137,6 +138,30 @@ async def test_prompt_needs_current_request_and_excludes_private_reasoning(
     ]
     assert all(k not in str(captured) for k in ["hidden", "secret", "private"])
     store.load.assert_awaited_with(task.session_id, scope=str(task.owner_id))
+
+
+async def test_old_prompt_does_not_gain_tool_contents_after_an_upgrade(monkeypatch):
+    task = task_row(uuid.uuid4(), "chat")
+    messages = [
+        ModelRequest([ToolReturnPart("read", f"record-{i}" + "a" * 600, str(i))])
+        for i in range(3)
+    ]
+    root = Conversation(messages=messages)
+    store = SimpleNamespace(load=AsyncMock(return_value=root))
+    monkeypatch.setattr(transcript, "store", AsyncMock(return_value=store))
+    monkeypatch.setattr(
+        transcript,
+        "entries",
+        AsyncMock(return_value=[SimpleNamespace(message=m) for m in messages]),
+    )
+    session = SimpleNamespace(
+        get_bind=lambda: SimpleNamespace(dialect=SimpleNamespace(name="postgresql"))
+    )
+    legacy = await transcript.effective_prompt(session, task)
+    assert "record-0" not in str(legacy) and "record-1" in str(legacy)
+    root.messages[-1].metadata = {"orchmesh_context": {"retain_short_evidence": True}}
+    current = await transcript.effective_prompt(session, task)
+    assert "record-0" in str(current)
 
 
 async def test_prompt_has_scoped_enabled_preferences_and_never_reveals_model_secrets(

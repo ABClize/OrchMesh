@@ -230,6 +230,7 @@ def _suggested_fields(data: dict) -> dict[str, ToolKind]:
 
 
 class WorkflowStep(BaseModel):
+    review_required: bool | None = None
     private_to_caller: bool = False
     inputs: dict | None = None
     started_at: str | None = None

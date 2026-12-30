@@ -37,7 +37,13 @@ import {
 import { platformRequest } from "@/lib/platform";
 import { isActive } from "@/features/observation/model";
 import type { PublishedAgent } from "../catalog";
-import { route, exportGraph, type Draft, type Trial } from "./documents";
+import {
+  route,
+  exportGraph,
+  type Draft,
+  type Listing,
+  type Trial,
+} from "./documents";
 import {
   WorkflowConnections,
   type ConnectionTarget,
@@ -128,6 +134,7 @@ export default function Studio({
   const [request, ask] = useState<Target>();
   const [sample, remember] = useState<TrialSample>();
   const [record, pick] = useState<string>();
+  const [releaseRuns, setReleaseRuns] = useState<Trial[]>([]);
   const [error, warn] = useState("");
   const [busy, block] = useState(false);
   const [epoch, bump] = useState(0);
@@ -262,7 +269,15 @@ export default function Studio({
       modal(which);
       return;
     }
-    void perform(async () => modal(which));
+    void perform(async () => {
+      if (which === "publish") {
+        // The detail view may finish before the list's next poll. Take one
+        // fresh snapshot so a later poll cannot switch the proof under review.
+        const result = await trials.refetch({ throwOnError: true });
+        setReleaseRuns(result.data ?? []);
+      }
+      modal(which);
+    });
   }
   const common = {
     graph,
@@ -593,7 +608,8 @@ export default function Studio({
         <ReleaseDialog
           modal={popup}
           doc={popup === "edit" ? { ...doc, graph } : doc}
-          runs={runs}
+          runs={releaseRuns}
+          selectedTrial={record}
           busy={busy}
           agents={agents}
           error={problem}
@@ -619,7 +635,7 @@ export default function Studio({
           onTest={() => launch({ scope: "whole" })}
           onConfirm={(proof) =>
             void perform(async (current) => {
-              const next = await platformRequest<Draft>(
+              const next = await platformRequest<Listing>(
                 base + (proof ? "/publish" : "/unpublish"),
                 "POST",
                 { revision: current.revision, proof_id: proof?.id },

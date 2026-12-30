@@ -1,6 +1,7 @@
 import dagre from "@dagrejs/dagre";
-import type { Connection, Edge } from "@xyflow/react";
+import { MarkerType, type Connection, type Edge } from "@xyflow/react";
 import {
+  ancestors,
   createNode,
   inputPorts,
   outputPorts,
@@ -101,6 +102,44 @@ export function wires(graph: WorkflowGraph): Edge[] {
     for (const id of node.needs ?? []) wire(id + ".done", "needs");
   }
   return edges;
+}
+
+// Overview arrows represent execution order only. Field connections stay in
+// the graph, including direct inputs also passed via an intermediate step.
+export function executionOrder(graph: WorkflowGraph): Edge[] {
+  const parents = new Map<string, Set<string>>();
+  for (const { source, target } of wires(graph)) {
+    if (!parents.has(target)) parents.set(target, new Set());
+    parents.get(target)!.add(source);
+  }
+  const paths = new Map(graph.nodes.map((n) => [n.id, ancestors(graph, n.id)]));
+  const links: Edge[] = [];
+  for (const [target, sources] of parents) {
+    for (const source of sources) {
+      if (
+        [...sources].some(
+          (other) => other !== source && paths.get(other)?.has(source),
+        )
+      )
+        continue;
+      links.push({
+        source,
+        target,
+        id: "order/" + source + "/" + target,
+        selectable: false,
+        deletable: false,
+        reconnectable: false,
+        markerEnd: {
+          type: MarkerType.ArrowClosed,
+          color: "var(--primary)",
+          width: 15,
+          height: 15,
+        },
+        style: { stroke: "var(--primary)" },
+      });
+    }
+  }
+  return links;
 }
 
 export function endpoints(

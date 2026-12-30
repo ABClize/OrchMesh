@@ -6,7 +6,7 @@ import {
 import { useMemo } from "react";
 import { useCapabilities, type SkillChoice } from "./capabilities";
 import { skillKey } from "./skillTokens";
-import { skillDescription } from "@/features/skills/catalog";
+import { skillDescription, skillTitle } from "@/features/skills/catalog";
 
 function adapter(items: TriggerItem[]): TriggerAdapter {
   return {
@@ -29,7 +29,10 @@ export function CapabilityTriggers() {
           id: skillKey(item),
           type: "skill",
           label: item.name,
-          description: skillDescription(item),
+          description:
+            skillTitle(item) === item.name
+              ? skillDescription(item)
+              : skillTitle(item) + " · " + skillDescription(item),
         })),
       ),
     [context?.choices?.skills],

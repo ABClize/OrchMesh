@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { platformRequest } from "@/lib/platform";
-import { route, type Draft } from "./documents";
+import { route, type Draft, type Listing } from "./documents";
 import type { WorkflowGraph } from "./types";
 
 // The server owns revision numbers. A queued write always uses the last
@@ -18,7 +18,7 @@ export function useDraft(initial: Draft) {
   const { past, now: graph, future } = edits;
   const dirty = document.graph !== graph;
   const queue = useRef<Promise<void>>(Promise.resolve());
-  const apply = useCallback((doc: Draft, snapshot: WorkflowGraph) => {
+  const apply = useCallback((doc: Listing, snapshot: WorkflowGraph) => {
     const next = { ...doc, graph: snapshot };
     committed.current = next;
     setDocument(next);

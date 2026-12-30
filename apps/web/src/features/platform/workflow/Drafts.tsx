@@ -4,14 +4,22 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Archive,
   ArchiveRestore,
-  Boxes,
+  Bot,
   Copy,
   FileUp,
   Plus,
   Workflow,
-  PackageCheck,
+  ClipboardCheck,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+  DialogDescription,
+  DialogFooter,
+} from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { platformRequest } from "@/lib/platform";
 import type { components } from "@/lib/api-schema";
@@ -48,17 +56,18 @@ export function Drafts({
   const [accessId, setAccessId] = useState<string>();
   const [error, warn] = useState("");
   const [archived, showArchived] = useState(false);
+  const [retiring, setRetiring] = useState<Listing>();
   const [busy, setBusy] = useState(false);
   const [term, search] = useState("");
   const input = useRef<HTMLInputElement>(null);
   const refresh = () => void cache.invalidateQueries({ queryKey: ["agents"] });
-  async function act(action: () => Promise<Draft>, edit = true) {
+  async function act(action: () => Promise<Draft | Listing>, edit = true) {
     if (busy) return;
     setBusy(true);
     warn("");
     try {
       const doc = await action();
-      if (edit) open(doc);
+      if (edit && "graph" in doc) open(doc);
       if (!doc.archived) showArchived(false);
       refresh();
     } catch (e) {
@@ -125,19 +134,19 @@ export function Drafts({
           disabled={busy}
           variant="outline"
           size="sm"
-          onClick={() => void act(() => create(template("packing")))}
+          onClick={() => void act(() => create(template("assistant")))}
         >
-          <Boxes />
-          从装箱复核创建
+          <Bot />
+          从智能体任务创建
         </Button>
         <Button
           disabled={busy}
           variant="outline"
           size="sm"
-          onClick={() => void act(() => create(template("shipping")))}
+          onClick={() => void act(() => create(template("approval")))}
         >
-          <PackageCheck />
-          从出货复核创建
+          <ClipboardCheck />
+          从金额分级复核创建
         </Button>
         <TemplateGallery
           busy={busy}
@@ -157,7 +166,7 @@ export function Drafts({
       {((query.data?.length ?? 0) > 3 || term) && (
         <Input
           aria-label="搜索工作流"
-          placeholder="搜索名称或描述"
+          placeholder="在我的工作流中搜索名称或描述"
           value={term}
           onChange={(e) => search(e.target.value)}
         />
@@ -183,7 +192,11 @@ export function Drafts({
                 </strong>
                 <span className="block truncate text-xs text-muted-foreground">
                   {row.current_version
-                    ? (flow && !flow.available ? "依赖不可用" : "已发布") +
+                    ? (!flow
+                        ? "版本不兼容"
+                        : !flow.available
+                          ? "依赖不可用"
+                          : "已发布") +
                       " · " +
                       row.current_version.slice(0, 8) +
                       (row.current_version !== row.candidate_id
@@ -213,7 +226,17 @@ export function Drafts({
               >
                 <Copy />
               </Button>
-              {!row.current_version && (
+              {row.current_version ? (
+                <Button
+                  disabled={busy}
+                  size="sm"
+                  variant="ghost"
+                  aria-label={"下架" + row.name}
+                  onClick={() => setRetiring(row)}
+                >
+                  下架
+                </Button>
+              ) : (
                 <Button
                   disabled={busy}
                   size="icon-sm"
@@ -223,9 +246,13 @@ export function Drafts({
                   onClick={() =>
                     void act(
                       () =>
-                        platformRequest(route(row.id) + "/archive", "POST", {
-                          revision: row.revision,
-                        }),
+                        platformRequest<Listing>(
+                          route(row.id) + "/archive",
+                          "POST",
+                          {
+                            revision: row.revision,
+                          },
+                        ),
                       false,
                     )
                   }
@@ -308,11 +335,49 @@ export function Drafts({
       {query.data && !rows.length && (
         <p className="text-sm text-muted-foreground">
           {term
-            ? "没有符合条件的工作流"
+            ? "我的工作流中没有匹配项"
             : "从空白画布开始，或选择示例后修改、试跑和发布。仅本人可用。"}
         </p>
       )}
-      <h2 className="border-t pt-5 font-medium">内置流程</h2>
+      {retiring && (
+        <Dialog
+          open
+          onOpenChange={(value) => {
+            if (!value) setRetiring(undefined);
+          }}
+        >
+          <DialogContent>
+            <DialogHeader>
+              <DialogTitle>下架「{retiring.name}」？</DialogTitle>
+              <DialogDescription>
+                下架后不能发起新任务。已受理的任务和历史版本会保留。
+              </DialogDescription>
+            </DialogHeader>
+            <DialogFooter>
+              <Button variant="outline" onClick={() => setRetiring(undefined)}>
+                取消
+              </Button>
+              <Button
+                disabled={busy}
+                onClick={() => {
+                  setRetiring(undefined);
+                  void act(
+                    () =>
+                      platformRequest<Listing>(
+                        route(retiring.id) + "/unpublish",
+                        "POST",
+                        { revision: retiring.revision },
+                      ),
+                    false,
+                  );
+                }}
+              >
+                确认下架
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+      )}
       {draft &&
         createPortal(
           <Suspense

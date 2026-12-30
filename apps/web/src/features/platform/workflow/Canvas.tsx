@@ -49,6 +49,7 @@ import { useResources } from "./ToolAccess";
 import { ComponentCard, type CardNode } from "./ComponentCard";
 import {
   arrange,
+  executionOrder,
   cardWidth,
   duplicate,
   endpoints,
@@ -58,9 +59,11 @@ import {
   type Socket,
 } from "./canvasGraph";
 import {
+  commonSteps,
   connect,
   connectionError,
   createNode,
+  previousResult,
   disconnect,
   issues,
   operations,
@@ -197,7 +200,22 @@ function WorkArea({
         : undefined,
     [active, graph, agents, tools, flows],
   );
-  const edges = useMemo(() => wires(graph), [graph]);
+  const [showFields, setShowFields] = useState(false);
+  const simple =
+    graph.nodes.some(
+      (n) => n.operation === "agent" || n.operation === "human",
+    ) &&
+    graph.nodes.every(
+      (n) =>
+        (commonSteps.includes(n.operation) || n.operation === "note") &&
+        !n.when &&
+        !n.needs?.length,
+    );
+  const overview = simple && !showFields && !active && !dragSocket;
+  const edges = useMemo(
+    () => (overview ? executionOrder(graph) : wires(graph)),
+    [graph, overview],
+  );
   const byId = new Map(steps.map((step) => [step.id, step]));
   const links = edges.map((edge) => {
     const skipped = [edge.source, edge.target].some(
@@ -420,10 +438,11 @@ function WorkArea({
       nodes,
     );
     if (preset) Object.assign(node, preset);
+    const prior = previousResult(graph, node, active ? null : ids);
     if (!at) {
-      const origin = nodes.find((n) => n.id === active?.nodeId);
+      const origin = prior ?? nodes.find((n) => n.id === active?.nodeId);
       if (origin) {
-        node.x = origin.x + (active?.side === "source" ? 384 : -384);
+        node.x = origin.x + (prior || active?.side === "source" ? 384 : -384);
         node.y = origin.y;
       }
       while (
@@ -444,6 +463,8 @@ function WorkArea({
         ? connect(draft, ...newConnection(active, node.id, key))
         : draft,
     );
+    if (prior)
+      tell("已连接「" + prior.name + "」的成果，可在节点中调整传入字段");
     preferences?.remember(token);
     choose([node.id]);
     selectEdges([]);
@@ -474,6 +495,7 @@ function WorkArea({
     selected: ids.includes(node.id),
     style: { width: cardWidth },
     data: {
+      overview,
       node,
       agents,
       locked,
@@ -621,6 +643,11 @@ function WorkArea({
           onMoveStart={(event) => {
             if (event) automatic.current = false;
           }}
+          onNodeDragStart={() => {
+            // Deselecting another card can close the inspector during the drag.
+            // Keep the pointer and the cards in the same coordinate system.
+            automatic.current = false;
+          }}
           maxZoom={2}
           minZoom={0.12}
           attributionPosition="bottom-left"
@@ -660,7 +687,9 @@ function WorkArea({
             automatic.current = false;
             void view.fitView({ ...fit, nodes: [node] });
           }}
-          onEdgeDoubleClick={(_, edge) => remove([], [edge])}
+          onEdgeDoubleClick={
+            overview ? undefined : (_, edge) => remove([], [edge])
+          }
           onConnect={(edge) => commit(connect(graph, ...endpoints(edge)))}
           onReconnect={(before, after) => {
             const base = disconnect(graph, ...endpoints(before));
@@ -755,6 +784,21 @@ function WorkArea({
             >
               <Grid2X2 />
             </Button>
+            {simple && (
+              <Button
+                size="sm"
+                variant={overview ? "ghost" : "selected"}
+                aria-pressed={!overview}
+                title="切换执行顺序和可编辑的字段连线"
+                onClick={() => {
+                  arm(undefined);
+                  selectEdges([]);
+                  setShowFields(overview);
+                }}
+              >
+                字段连线
+              </Button>
+            )}
           </Panel>
           <ZoomControls
             manual={() => {

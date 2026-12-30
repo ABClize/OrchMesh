@@ -1,3 +1,4 @@
+import { SkillExamples } from "./SkillExamples";
 import { TextReveal } from "@/components/ui/text-reveal";
 import "./welcome.css";
 
@@ -49,15 +50,15 @@ export function CreatorWelcome({ agent }: { agent: boolean }) {
         caption={agent ? "智能体库" : "技能库"}
         description={
           agent
-            ? "描述它要做的工作，给一个输入和期望结果。草稿保存后，你可以先试运行，再决定是否发布。"
-            : "描述需要复用的工作步骤和一份具体示例。"
+            ? "想让它帮谁做什么？比如每周读一份项目周报，列出延期的任务和负责人。给一份输入和你想看到的结果，保存后就能试跑。"
+            : "平时有哪些事你总要重复做？比如每次开完会，把记录整理成待办，列出负责人和截止日期。说说你平时怎么做，也可以上传一份整理好的样本。草稿保存在「我的技能」，只有你能看到。"
         }
       />
     </div>
   );
 }
 
-export function Welcome() {
+export function Welcome({ suggest = false }: { suggest?: boolean } = {}) {
   return (
     <div className="chat-start">
       <ChatIntro
@@ -65,6 +66,7 @@ export function Welcome() {
         caption="智能体工作空间"
         description="直接告诉我你想做什么，也可以在智能体库选择或创建专用助手。"
       />
+      {suggest && <SkillExamples />}
     </div>
   );
 }

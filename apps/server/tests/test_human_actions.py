@@ -18,7 +18,7 @@ from toolkit import all_tools, invoke, toolset
 
 from orchmesh.platform.coordination import NoLongerActive
 from orchmesh.platform.dependencies import RunDeps
-from orchmesh.platform.lifecycle import advance, stop_tree
+from orchmesh.platform.lifecycle import advance, confirm_stop, stop_tree
 from orchmesh.platform.pauses import deferred_actions, pause
 from orchmesh.platform.remote_tools import discover, profiles
 from orchmesh.platform.tool_errors import PlatformToolError
@@ -86,6 +86,27 @@ async def proposal(app):
         ):
             assert secret not in str(row)
         yield manager, client, token, pid, spec, effects
+
+
+@pytest.mark.parametrize("note", [None, "只核对，不登记。", '已确认订单。\n"再发一次"'])
+async def test_owner_denial_is_not_a_missing_permission(proposal, note):
+    import json
+
+    manager, client, token, pid, _, effects = proposal
+    answer = {"kind": "approval", "approved": False}
+    if note is not None:
+        answer["reason"] = note
+    payload = {"pause_id": pid, "call_id": "ship", "answer": answer}
+    path = f"/api/tasks/{token.task_id}/answers"
+    assert (await client.post(path, json=payload)).status_code == 200
+    async with manager.db.sessions.begin() as session:
+        resumed = await advance(session, manager, token.task_id, pid)
+    decision = resumed.results["ship"]
+    assert not decision.approved and not effects
+    assert decision.denial_message.startswith("用户已在审批卡上拒绝此次操作。")
+    if note:
+        assert decision.denial_message.endswith(json.dumps(note, ensure_ascii=False))
+        assert "\n" not in decision.denial_message
 
 
 async def approve(proposal):
@@ -199,13 +220,45 @@ async def test_deadline_checked_again_between_catalog_and_intent(proposal, monke
 
 
 async def test_stop_after_grant_and_before_dispatch_revokes_writer(proposal):
-    manager, _, token, _, _, effects = proposal
+    manager, client, token, _, _, effects = proposal
     ctx = await approve(proposal)
     async with manager.db.sessions.begin() as session:
         await stop_tree(session, manager, await session.get(Task, token.task_id))
     with pytest.raises(NoLongerActive):
         await dispatch(ctx)
     assert not effects
+    async with manager.db.sessions.begin() as session:
+        await confirm_stop(session, manager, token.task_id)
+    response = await client.get(f"/api/tasks/{token.task_id}")
+    assert response.json()["notices"] == []
+
+
+async def test_stopped_approved_call_shows_receipt_without_returning_its_data(
+    proposal, app
+):
+    manager, client, token, _, spec, effects = proposal
+    ctx = await approve(proposal)
+    await dispatch(ctx)
+    assert effects == ["one"]
+    path = f"/api/conversations/{token.conversation_id}"
+    assert not (await client.get(path)).json()["notices"]
+    async with manager.db.sessions.begin() as session:
+        await stop_tree(session, manager, await session.get(Task, token.task_id))
+    async with manager.db.sessions.begin() as session:
+        await confirm_stop(session, manager, token.task_id)
+    snapshot = (await client.get(path)).json()
+    assert not snapshot["pending_actions"]
+    (notice,) = snapshot["notices"]
+    assert notice["receipt_recorded"] and notice["tool"] == spec["name"]
+    assert notice["operation_id"] == ctx.tool_call_metadata["operation_id"]
+    assert not {"arguments", "receipt", "result", "host"} & set(notice)
+    task_path = f"/api/tasks/{token.task_id}"
+    detail = (await client.get(task_path)).json()
+    assert detail["notices"] == [notice]
+    assert detail["status"] == "cancelled" and not detail["actions"]
+    async with aclosing(await authenticated(app, "two@example.com")) as other:
+        assert (await other.get(task_path)).status_code == 404
+        assert (await other.get(path)).status_code == 404
 
 
 def test_unverified_calls_cannot_be_approved_as_workflow_actions():

@@ -5,6 +5,7 @@ import { afterEach, expect, test, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { Inspector } from "./Inspector";
 import { template } from "./templates";
+import { exampleGraph } from "./workflowFixtures";
 import { disconnect } from "./nodes";
 import type { WorkflowGraph } from "./types";
 import type { PublishedAgent } from "../catalog";
@@ -40,16 +41,16 @@ function open(
   return { onRun, draft: () => changed.mock.lastCall?.[0] as WorkflowGraph };
 }
 test("a missing source is repaired in the inspector before running only this node or its upstream path", () => {
-  const g = disconnect(template("packing"), "input", "cups", "pack", "cups");
+  const g = disconnect(exampleGraph("packing"), "input", "cups", "pack", "a");
   const { onRun, draft } = open(g, "pack");
-  expect(screen.getByText(/总杯数缺少来源/)).toBeInTheDocument();
-  fireEvent.change(screen.getByRole("combobox", { name: "总杯数来源" }), {
+  expect(screen.getByText(/左值缺少来源/)).toBeInTheDocument();
+  fireEvent.change(screen.getByRole("combobox", { name: "左值来源" }), {
     target: { value: "input.cups" },
   });
-  expect(draft().nodes[1].fields.cups).toBe("input.cups");
-  expect(screen.queryByText(/总杯数缺少来源/)).not.toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "仅测本节点" }));
-  fireEvent.click(screen.getByRole("button", { name: "运行到这里" }));
+  expect(draft().nodes[1].fields.a).toBe("input.cups");
+  expect(screen.queryByText(/左值缺少来源/)).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "只试这一步" }));
+  fireEvent.click(screen.getByRole("button", { name: "从头跑到这一步" }));
   expect(onRun.mock.calls).toEqual([
     ["only", "pack"],
     ["until", "pack"],
@@ -57,7 +58,7 @@ test("a missing source is repaired in the inspector before running only this nod
 });
 
 test("editing an input keeps downstream links intact and rejects reserved names", () => {
-  const { draft } = open(template("packing"), "input");
+  const { draft } = open(exampleGraph("packing"), "input");
   fireEvent.click(screen.getByRole("button", { name: "重命名 cups" }));
   const field = screen.getByRole("textbox", { name: "新字段名" });
   fireEvent.change(field, { target: { value: "constructor" } });
@@ -68,7 +69,7 @@ test("editing an input keeps downstream links intact and rejects reserved names"
     total: "quantity",
     capacity: "quantity",
   });
-  expect(draft().nodes[1].fields.cups).toBe("input.total");
+  expect(draft().nodes[1].fields.a).toBe("input.total");
   fireEvent.click(screen.getByRole("button", { name: "添加字段" }));
   fireEvent.change(screen.getByRole("textbox", { name: "新字段名" }), {
     target: { value: "warehouse" },
@@ -76,10 +77,10 @@ test("editing an input keeps downstream links intact and rejects reserved names"
   fireEvent.click(screen.getByRole("button", { name: "确认" }));
   expect(draft().nodes[0].inputs?.warehouse).toBe("text");
   fireEvent.click(screen.getByRole("button", { name: "移除 total" }));
-  expect(draft().nodes[1].fields.cups).toBe("");
+  expect(draft().nodes[1].fields.a).toBe("");
 });
 test("a pinned agent is visible after an upgrade and only changes on request", () => {
-  const g = template("shipping");
+  const g = exampleGraph("shipping");
   g.nodes[2].binding = { agent_id: "warehouse", version_id: "v3" };
   const agents = [
     {
@@ -104,7 +105,7 @@ test("a pinned agent is visible after an upgrade and only changes on request", (
 });
 
 test("changing a condition keeps both named destinations visible", () => {
-  const { draft } = open(template("shipping"), "condition");
+  const { draft } = open(exampleGraph("shipping"), "condition");
   expect(screen.getByText("包装建议")).toBeInTheDocument();
   expect(screen.getByText("整箱说明")).toBeInTheDocument();
   fireEvent.change(screen.getByRole("combobox", { name: "比较方式" }), {
@@ -119,7 +120,7 @@ test("changing a condition keeps both named destinations visible", () => {
   });
 });
 test("remove an ordering dependency without also removing the mapped field", () => {
-  const { draft } = open(template("shipping"), "stock");
+  const { draft } = open(exampleGraph("shipping"), "stock");
   fireEvent.click(screen.getByRole("button", { name: "取消等待 计算装箱" }));
   expect(draft().nodes[2]).toMatchObject({
     needs: [],
@@ -127,7 +128,7 @@ test("remove an ordering dependency without also removing the mapped field", () 
   });
 });
 test("locked inspector displays actual step inputs and does not accept graph edits", () => {
-  const graph = template("packing");
+  const graph = exampleGraph("packing");
   render(
     <Inspector
       node={graph.nodes[1]}
@@ -152,16 +153,12 @@ test("locked inspector displays actual step inputs and does not accept graph edi
   expect(screen.getByText("14")).toBeInTheDocument();
 });
 
-test("empty input can opt into a shipping order without bringing unused parameters to other graphs", () => {
-  const g = template("packing");
+test("an empty input offers author-defined fields, without demo presets", () => {
+  const g = template("assistant");
   g.nodes[0].inputs = {};
-  const { draft } = open(g, "input");
-  fireEvent.click(screen.getByRole("button", { name: "出货字段" }));
-  expect(draft().nodes[0].inputs).toEqual({
-    cups: "quantity",
-    capacity: "quantity",
-    warehouse: "text",
-  });
+  open(g, "input");
+  expect(screen.getByRole("button", { name: "添加字段" })).toBeVisible();
+  expect(screen.queryByText("出货字段")).toBeNull();
 });
 
 test("typing placeholders creates unique ports and removes only generated, unwired ones", () => {
@@ -208,4 +205,31 @@ test("typing placeholders creates unique ports and removes only generated, unwir
   fill(Array.from({ length: 40 }, (_, i) => "{k" + i + "}").join(" "));
   expect(Object.keys(draft().nodes[1].fields)).toHaveLength(32);
   expect(screen.getByText(/最多 32/)).toBeVisible();
+});
+
+test("an agent can declare a typed report directly from the inspector", () => {
+  const g = template("review");
+  const { draft } = open(g, "agent");
+  fireEvent.change(screen.getByLabelText("交付字段名"), {
+    target: { value: "gap" },
+  });
+  fireEvent.change(screen.getByLabelText("交付字段类型"), {
+    target: { value: "integer" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "添加交付字段" }));
+  expect(draft().nodes.find((n) => n.id === "agent")?.report_fields).toEqual({
+    gap: "integer",
+  });
+});
+
+test("review context is editable, while the report and condition slots remain fixed", () => {
+  const { draft } = open(template("approval"), "human");
+  expect(screen.queryByLabelText("移除 report")).toBeNull();
+  expect(screen.queryByLabelText("移除 required")).toBeNull();
+  fireEvent.click(screen.getByLabelText("移除 risk"));
+  expect(draft().nodes[3].fields).not.toHaveProperty("risk");
+  fireEvent.change(screen.getByLabelText("需要复核来源"), {
+    target: { value: "" },
+  });
+  expect(draft().nodes[3].fields).not.toHaveProperty("required");
 });

@@ -14,7 +14,7 @@ import {
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { LoadingNotice } from "@/components/loading-notice";
 import { DeleteSkillDialog } from "./DeleteSkillDialog";
-import { skillDescription } from "./catalog";
+import { skillDescription, skillTitle } from "./catalog";
 
 export type InstalledSkill = {
   id: string;
@@ -78,7 +78,9 @@ export function InstalledSkills({ onView }: { onView?: (id: string) => void }) {
             <Card key={item.id}>
               <CardHeader>
                 <CardTitle className="flex flex-wrap items-center gap-2">
-                  <span className="min-w-0 break-words">{item.name}</span>
+                  <span className="min-w-0 break-words">
+                    {skillTitle(item)}
+                  </span>
                   <Badge variant="outline">
                     {item.builtin
                       ? "系统内置"

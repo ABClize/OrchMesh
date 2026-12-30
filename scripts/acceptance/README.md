@@ -40,12 +40,12 @@ uv run --directory apps/server --locked python ../../scripts/acceptance/workflow
 
 ## 真实模型
 
-要复验浏览器导出的图，可从「智能体库 → 工作流 → 从出货复核创建」直接导出 JSON。运行下列命令时将路径换成该文件的绝对路径，只使用未修改的测试模板。脚本将流程命名为“东仓装运核单”，绑定两个测试智能体，整图试跑 38 杯，再由主助手调用同一发布版本检查 36 杯。确认两个分支、每单一次本地库存查询和正式订单的一次原对话回报。
+单价复算和订单复核使用普通草稿试跑、发布。加 `--similar` 同时检查同一订单的签收查询。脚本核对选中的版本、结构化输出和实际调用次数，请对照打印的回答检查业务含义。
 
 **以下命令使用配置中的真实模型，会产生费用。** 先核对配置、预算和验收环境，每次只跑所需场景。报告验收的来源和新输出目录见[完整示例](../../docs/development/production-acceptance-20261223.md)。
 
 ```sh
-uv run --directory apps/server --locked python ../../scripts/acceptance/workflows.py --live --shipping-graph /absolute/path/to/shipping.json
+uv run --directory apps/server --locked python ../../scripts/acceptance/workflow_order.py --live --similar
 uv run --directory apps/server --locked python ../../scripts/acceptance/workflows.py --live
 uv run --directory apps/server --locked python ../../scripts/acceptance/workflow_tools.py --live
 uv run --directory apps/server --locked python ../../scripts/acceptance/live_access.py --live

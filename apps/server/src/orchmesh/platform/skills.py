@@ -356,6 +356,10 @@ async def store(session, settings, directory, source, replace_id=None, expected=
     return export(item)
 
 
+# UI metadata belongs to a revision. Catalogs never need to fetch bundle files.
+SKILL_TITLE = SkillRevision.definition["metadata"]["title"].as_string().label("title")
+
+
 def export(item):
     return {
         key: getattr(item, key)
@@ -593,7 +597,11 @@ def router(auth, manager):
     @api.get("")
     async def listing(user=Depends(auth.current_user)) -> list[dict]:
         async with db.sessions() as session:
-            rows = (await session.scalars(select(Skill).order_by(Skill.name))).all()
+            rows = await session.execute(
+                select(Skill, SKILL_TITLE)
+                .join(SkillRevision, Skill.revision == SkillRevision.id)
+                .order_by(Skill.name)
+            )
             installed = set(
                 await session.scalars(
                     select(SkillInstallation.skill_id).where(
@@ -602,8 +610,12 @@ def router(auth, manager):
                 )
             )
             return [
-                {**export(row), "installed": row.builtin or row.id in installed}
-                for row in rows
+                {
+                    **export(row),
+                    **({"title": title} if title else {}),
+                    "installed": row.builtin or row.id in installed,
+                }
+                for row, title in rows
             ]
 
     @api.get("/{identifier}")
@@ -627,8 +639,11 @@ def router(auth, manager):
             ):
                 raise HTTPException(404, "Skill 版本不存在")
             agents = await draft_users(session, identifier)
+            meta = rev.definition.get("metadata")
+            title = meta.get("title") if isinstance(meta, dict) else None
             return {
                 **export(item),
+                **({"title": title} if isinstance(title, str) else {}),
                 "installed": item.builtin
                 or await session.get(SkillInstallation, (user.id, item.id)) is not None,
                 "author_id": str(item.author_id) if item.author_id else None,

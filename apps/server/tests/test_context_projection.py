@@ -151,6 +151,44 @@ def test_adjacent_reports_keep_real_user_text_and_history_window_positions():
     assert history.run_boundaries(stored[2:], view[2:], 0)[1] == 0
 
 
+def test_large_workflow_lookup_retains_the_complete_title_page():
+    from orchmesh.platform.outputs import project_outputs
+
+    names = ["订单装箱", "订单退货", "订单核销", "订单核销", "区域订单"]
+    data = {
+        "total": 9,
+        "next_offset": 6,
+        "workflows": [{"name": title, "description": LARGE} for title in names],
+    }
+    raw = flow("discover_workflows", data)
+    for tight in (False, True):
+        page = project_outputs(raw, tight=tight)[2].parts[0].content
+        assert page["titles"] == names
+        assert page["next_offset"] == 6 and page["total"] == 9
+        assert page["ref"] and page["read"] == "read_tool_result"
+        assert "workflows" not in page and "preview" not in page
+        assert len(str(page)) < 500
+    assert raw[2].parts[0].content == data
+
+    other = flow("mcp__test__discover_workflows", data)
+    assert "titles" not in project_outputs(other)[2].parts[0].content
+
+
+def test_long_titles_get_a_bounded_fallback_instead_of_an_incomplete_list():
+    from orchmesh.platform.outputs import project_outputs
+
+    data = {
+        "total": 20,
+        "next_offset": None,
+        "workflows": [{"name": "超" * 100, "description": LARGE}] * 20,
+    }
+    page = project_outputs(flow("discover_workflows", data))[2].parts[0].content
+    assert page["total"] == 20 and page["next_offset"] is None
+    assert page["ref"] and "limit" in page["hint"]
+    assert "titles" not in page and "preview" not in page
+    assert len(str(page)) < 500
+
+
 def test_remote_unknown_statistics_are_data_not_a_platform_decision():
     from orchmesh.platform.outputs import project_outputs
 
@@ -269,3 +307,47 @@ def test_only_chat_expands_the_draft_card_and_keeps_the_model_receipt(name):
     assert visible(project_outputs(stored)) == receipt
     assert visible(history.completed(stored)) == receipt
     assert visible(stored) == card
+
+
+def test_active_checks_keep_short_evidence_together_until_tight():
+    from orchmesh.platform.outputs import project_outputs
+
+    data = [
+        ("read", "核对脚本 " + "a" * 844),
+        ("read", "原始样本 " + "b" * 823),
+        ("mcp__example__balance", "库存依据 " + "c" * 698),
+        ("mcp__example__quality", "质检 " + "d" * 610),
+        ("run_command", "核对完成 " + "e" * 701),
+    ]
+    raw = [
+        ModelRequest([ToolReturnPart(name, text, str(i))])
+        for i, (name, text) in enumerate(data)
+    ]
+    assert project_outputs(raw) == raw
+    tight = project_outputs(raw, tight=True)
+    for m in tight[:3]:
+        assert m.parts[0].content["read"] == "read_tool_result"
+    assert tight[-2:] == raw[-2:]
+    assert raw[0].parts[0].content == data[0][1]
+
+
+def test_extra_active_evidence_for_older_calls_is_bounded_and_scoped():
+    from orchmesh.platform.outputs import project_outputs
+
+    raw = [
+        ModelRequest([ToolReturnPart("read", str(i) + "f" * 1000, str(i))])
+        for i in range(12)
+    ]
+    large = flow("read", "x" * 2000)[2]
+    internal = flow("discover_workflows", "y" * 600)[2]
+    expected = raw[-6:-2]
+    raw[-2:-2] = [large, internal]
+    projected = project_outputs(raw)
+    assert len(projected) == len(raw)
+    kept = [m for m in projected[:-2] if isinstance(m.parts[0].content, str)]
+    assert kept == expected
+    assert sum(len(m.parts[0].content) for m in kept) <= 4096
+    for i in (0, 5, -4, -3):
+        part = projected[i].parts[0]
+        assert part.content["ref"] and "preview" not in part.content
+    assert projected[-2:] == raw[-2:]

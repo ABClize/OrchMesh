@@ -1,21 +1,17 @@
-import type { PublishedAgent } from "../catalog";
 import type { GraphNode, Operation, Port, WorkflowGraph } from "./types";
 
 export const titles: Record<Operation, string> = {
   input: "工作流输入",
   output: "交付结果",
   agent: "智能体",
+  human: "人工复核",
   subflow: "子流程",
   mcp: "MCP 工具",
   extract: "提取 JSON 字段",
   text: "文本模板",
   math: "整数运算",
   condition: "条件判断",
-  full: "固定文本",
   merge: "汇合分支",
-  pack: "计算装箱",
-  stock: "核对库存",
-  packaging: "包装建议",
   note: "便签",
 };
 export const operations = Object.keys(titles) as Operation[];
@@ -25,28 +21,28 @@ export const descriptions: Record<Operation, string> = {
   subflow: "调用已发布的工作流，按固定版本返回各字段。",
   mcp: "使用个人连接，执行到这里时调用指定工具。",
   extract: "从 JSON 对象中读取一个字段，按指定类型交给下游。",
-  agent: "把指令和选定字段交给已发布的智能体，获取文字答复。",
+  agent: "按任务要求使用已绑定的技能和 MCP，交付分析结果。",
+  human: "由任务发起人复核。可连接条件，未连接时每次都需确认。",
   text: "使用 {字段名} 插入上游的值。",
   math: "对两个整数进行运算。整除结果向下取整。",
   condition: "比较一个整数与阈值，成立时走“是”分支，否则走“否”分支。",
-  full: "返回固定文字，可用作某一分支的结果。",
   merge: "汇合同一条件的两条分支，只读取实际执行的一支。",
-  pack: "根据总杯数和每箱容量计算所需箱数及尾箱余量。",
-  stock: "仅发送仓库名，要求智能体交付包含 available_boxes 的结构化原件。",
-  packaging: "仅发送装箱数据，请智能体给出尾箱固定建议。",
   note: "在画布上添加说明。便签不会参与执行。",
 };
+export const commonSteps: Operation[] = [
+  "input",
+  "agent",
+  "condition",
+  "human",
+  "output",
+];
+
 export const portLabels: Record<string, string> = {
-  cups: "总杯数",
-  capacity: "每箱容量",
-  warehouse: "仓库",
-  boxes: "所需箱数",
-  last_box_cups: "尾箱杯数",
-  empty_slots: "空位",
-  available_boxes: "可用箱数",
-  sufficient: "库存充足",
   partial: "条件成立",
   advice: "文本",
+  report: "报告",
+  reviewed: "已复核",
+  required: "需要复核",
   result: "结果",
   source: "JSON 文本",
   value: "比较字段",
@@ -63,7 +59,7 @@ export const typeNames: Record<Port["type"], string> = {
   quantity: "正整数",
   integer: "整数",
   text: "文本",
-  boolean: "布尔",
+  boolean: "是或否",
   branch: "条件分支",
   any: "任意",
   control: "执行顺序",
@@ -71,9 +67,7 @@ export const typeNames: Record<Port["type"], string> = {
 export const dynamic = (node: GraphNode) =>
   ["agent", "text", "output"].includes(node.operation);
 export const conditional = (node: GraphNode) =>
-  ["agent", "text", "full", "packaging", "mcp", "subflow"].includes(
-    node.operation,
-  );
+  ["agent", "text", "mcp", "subflow"].includes(node.operation);
 export function validKey(key: string) {
   return (
     /^[a-zA-Z][a-zA-Z0-9_]{0,39}$/.test(key) &&
@@ -113,69 +107,35 @@ export function contentPatch(
   return { content, fields, [generated]: implicit };
 }
 
-export function eligibleAgents(node: GraphNode, agents: PublishedAgent[]) {
-  return agents.filter(
-    (a) =>
-      node.operation !== "stock" ||
-      a.mcp_count ||
-      a.tools.includes("execution"),
-  );
+function field(key: string, type: Port["type"]): Port {
+  return { key, label: key, type };
 }
 function port(key: string, type: Port["type"]): Port {
   return {
     key,
-    label: Object.hasOwn(portLabels, key) ? portLabels[key] : key,
+    label: portLabels[key] ?? key,
     type,
   };
 }
-const order = { cups: "quantity", capacity: "quantity" } as const;
-export function orderInputs(
-  shipping: boolean,
-): NonNullable<GraphNode["inputs"]> {
-  return shipping ? { ...order, warehouse: "text" } : { ...order };
-}
-const packOutput = {
-  boxes: "integer",
-  last_box_cups: "integer",
-  empty_slots: "integer",
-} as const;
 const inputs: Partial<Record<Operation, Record<string, Port["type"]>>> = {
-  pack: order,
   condition: { value: "integer" },
-  stock: { warehouse: "text" },
-  packaging: { ...order, ...packOutput },
+  human: { report: "text", required: "boolean" },
   merge: { yes: "text", no: "text" },
   math: { a: "integer", b: "integer" },
   extract: { source: "text" },
 };
 const outputs: Partial<Record<Operation, Record<string, Port["type"]>>> = {
-  pack: packOutput,
-  stock: { available_boxes: "integer" },
+  human: { advice: "text", reviewed: "boolean" },
   condition: { partial: "boolean", yes: "branch", no: "branch" },
   math: { result: "integer" },
   mcp: { result: "text" },
   merge: { advice: "text" },
-  packaging: { advice: "text" },
-  full: { advice: "text" },
   text: { advice: "text" },
   agent: { advice: "text" },
 };
 
-// JSONB does not retain insertion order. Show the result in the same
-// order on connectors, result previews and in a reopened document.
 export function orderedFields(values: Record<string, unknown>) {
-  const keys = Object.keys(values);
-  if (!Object.keys(packOutput).every((key) => keys.includes(key))) return keys;
-  const preferred = [
-    ...Object.keys(packOutput),
-    "available_boxes",
-    "sufficient",
-    "advice",
-  ];
-  return [
-    ...preferred.filter((key) => keys.includes(key)),
-    ...keys.filter((key) => !preferred.includes(key)),
-  ];
+  return Object.keys(values);
 }
 export function orderedEntries(
   data?: Record<string, unknown> | null,
@@ -184,9 +144,9 @@ export function orderedEntries(
 }
 export function inputPorts(node: GraphNode): Port[] {
   const ports = dynamic(node)
-    ? orderedFields(node.fields).map((k) => port(k, "any"))
+    ? orderedFields(node.fields).map((k) => field(k, "any"))
     : node.operation === "subflow"
-      ? Object.entries(node.subflow?.inputs ?? {}).map(([k, t]) => port(k, t))
+      ? Object.entries(node.subflow?.inputs ?? {}).map(([k, t]) => field(k, t))
       : node.operation === "mcp"
         ? Object.entries(node.tool?.parameters ?? {}).map(([key, type]) => ({
             key,
@@ -196,7 +156,14 @@ export function inputPorts(node: GraphNode): Port[] {
         : Object.entries(inputs[node.operation] ?? {}).map(([k, t]) =>
             port(k, t),
           );
-  if (dynamic(node) && ports.length < 32) ports.push(port("add", "any"));
+  if (node.operation === "human")
+    ports.push(
+      ...orderedFields(node.fields)
+        .filter((key) => !["report", "required"].includes(key))
+        .map((key) => field(key, "any")),
+    );
+  if ((dynamic(node) || node.operation === "human") && ports.length < 32)
+    ports.push(port("add", "any"));
   if (conditional(node)) ports.push(port("when", "branch"));
   if (!["input", "note"].includes(node.operation))
     ports.push(port("needs", "control"));
@@ -204,14 +171,22 @@ export function inputPorts(node: GraphNode): Port[] {
 }
 export function outputPorts(node: GraphNode): Port[] {
   const data =
-    node.operation === "input"
-      ? node.inputs
-      : node.operation === "subflow"
-        ? node.subflow?.outputs
-        : node.operation === "extract"
-          ? { result: node.result_kind ?? "text" }
-          : outputs[node.operation];
-  const ports = Object.entries(data ?? {}).map(([k, t]) => port(k, t));
+    node.operation === "agent" && Object.keys(node.report_fields ?? {}).length
+      ? node.report_fields
+      : node.operation === "input"
+        ? node.inputs
+        : node.operation === "subflow"
+          ? node.subflow?.outputs
+          : node.operation === "extract"
+            ? { result: node.result_kind ?? "text" }
+            : outputs[node.operation];
+  const make =
+    node.operation === "input" ||
+    node.operation === "subflow" ||
+    (node.operation === "agent" && Object.keys(node.report_fields ?? {}).length)
+      ? field
+      : port;
+  const ports = Object.entries(data ?? {}).map(([k, t]) => make(k, t));
   if (!["note", "output"].includes(node.operation) && !node.when)
     ports.push(port("done", "control"));
   return ports;
@@ -226,6 +201,11 @@ export function resolvedInputs(graph: WorkflowGraph, node: GraphNode): Port[] {
     .filter(
       (p) =>
         !["when", "needs", "add"].includes(p.key) &&
+        !(
+          node.operation === "human" &&
+          p.key === "required" &&
+          !node.fields.required
+        ) &&
         !(
           node.operation === "mcp" && Object.hasOwn(node.constants ?? {}, p.key)
         ) &&
@@ -263,6 +243,59 @@ export function createNode(
   return node;
 }
 
+// Materialize ordinary wires so publishing, undo and access checks use the
+// same field mappings as hand wiring. Never guess across parallel branches.
+export function previousResult(
+  graph: WorkflowGraph,
+  node: GraphNode,
+  selected: string[] | null,
+) {
+  if (node.operation === "input") node.inputs = { request: "text" };
+  if (node.operation === "agent")
+    node.content = "根据收到的资料完成任务，说明结论、依据和待确认事项。";
+  if (!selected || !["agent", "human", "output"].includes(node.operation))
+    return;
+  const used = new Set(graph.nodes.flatMap(depends));
+  const sources = graph.nodes.filter(
+    (n) => n.operation !== "note" && !used.has(n.id),
+  );
+  const source =
+    selected.length === 1
+      ? find(graph, selected[0])
+      : !selected.length && sources.length === 1
+        ? sources[0]
+        : undefined;
+  if (
+    !source ||
+    source.when ||
+    !["input", "agent", "human", "merge", "subflow", "text"].includes(
+      source.operation,
+    )
+  )
+    return;
+  const ports = outputPorts(source).filter(
+    (p) => p.type !== "control" && p.type !== "branch",
+  );
+  if (!ports.length || ports.length > 32) return;
+  if (node.operation === "human") {
+    const texts = ports.filter((p) => p.type === "text");
+    const report =
+      texts.find((p) => p.key === "report") ??
+      (texts.length === 1 ? texts[0] : undefined);
+    if (!report) return;
+    node.fields = { report: source.id + "." + report.key };
+    for (const item of ports) {
+      if (item !== report)
+        node.fields[freeKey(node, item.key)] = source.id + "." + item.key;
+    }
+  } else {
+    node.fields = Object.fromEntries(
+      ports.map((p) => [p.key, source.id + "." + p.key]),
+    );
+  }
+  return source;
+}
+
 export function depends(node: GraphNode) {
   const refs = Object.values(node.fields);
   if (node.when) refs.push(node.when);
@@ -284,8 +317,7 @@ export function ancestors(graph: WorkflowGraph, id: string) {
 }
 
 function incompatible(from: GraphNode, p: Port, to: GraphNode, q: Port) {
-  const targetKey = q.key,
-    sourceKey = p.key;
+  const targetKey = q.key;
   if (!["add", "when", "needs"].includes(targetKey) && !validKey(targetKey))
     return "字段名不可用";
   if (
@@ -297,6 +329,12 @@ function incompatible(from: GraphNode, p: Port, to: GraphNode, q: Port) {
     !(q.type === "any" && !["branch", "control"].includes(p.type))
   )
     return "端口类型不兼容";
+  if (
+    to.operation === "human" &&
+    targetKey === "required" &&
+    from.operation !== "condition"
+  )
+    return "请连接条件判断的结果";
   if (targetKey === "needs") return "";
   if (from.when && to.operation !== "merge") return "条件分支必须先汇合";
   if (
@@ -304,30 +342,6 @@ function incompatible(from: GraphNode, p: Port, to: GraphNode, q: Port) {
     (!from.when || from.when.split(".")[1] !== targetKey)
   )
     return "请选择对应的条件分支";
-  if (to.operation === "packaging" || isPacked(to)) {
-    if (
-      Object.hasOwn(packOutput, targetKey) &&
-      ((from.operation !== "pack" &&
-        !(to.operation === "output" && from.operation === "subflow")) ||
-        targetKey !== sourceKey)
-    )
-      return "请选择对应的装箱结果";
-    if (
-      targetKey === "available_boxes" &&
-      from.operation !== "stock" &&
-      !(
-        to.operation === "output" &&
-        from.operation === "subflow" &&
-        sourceKey === "available_boxes"
-      ) &&
-      !(
-        from.operation === "extract" &&
-        from.content === "available_boxes" &&
-        from.result_kind === "integer"
-      )
-    )
-      return "请选择核对库存的可用箱数";
-  }
   return "";
 }
 export function connectionError(
@@ -379,6 +393,17 @@ function replace(graph: WorkflowGraph, node: GraphNode) {
     nodes: graph.nodes.map((n) => (n.id === node.id ? node : n)),
   };
 }
+function freeKey(node: GraphNode, preferred: string) {
+  let key = preferred;
+  for (
+    let n = 2;
+    Object.hasOwn(node.fields, key) ||
+    (node.operation === "human" && ["report", "required"].includes(key));
+    n++
+  )
+    key = preferred.slice(0, 36) + "_" + n;
+  return key;
+}
 export function connect(
   graph: WorkflowGraph,
   source: string,
@@ -404,9 +429,7 @@ export function connect(
       validKey(origin.content)
         ? origin.content
         : sourceKey;
-    key = preferred;
-    for (let n = 2; Object.hasOwn(node.fields, key); n++)
-      key = preferred.slice(0, 36) + "_" + n;
+    key = freeKey(node, preferred);
   }
   const next = { ...node, fields: { ...node.fields, [key]: ref } };
   if (node.constants && Object.hasOwn(node.constants, key)) {
@@ -434,7 +457,11 @@ export function disconnect(
     });
   if (node.fields[targetKey] !== ref) return graph;
   const fields = { ...node.fields, [targetKey]: "" };
-  if (node.operation === "mcp") delete fields[targetKey];
+  if (
+    node.operation === "mcp" ||
+    (node.operation === "human" && targetKey !== "report")
+  )
+    delete fields[targetKey];
   return replace(graph, { ...node, fields });
 }
 export function removeNodes(
@@ -451,8 +478,11 @@ export function removeNodes(
         fields: Object.fromEntries(
           Object.entries(n.fields)
             .filter(
-              ([, v]) =>
-                n.operation !== "mcp" || !ids.includes(v.split(".")[0]),
+              ([k, v]) =>
+                !(
+                  n.operation === "mcp" ||
+                  (n.operation === "human" && k === "required")
+                ) || !ids.includes(v.split(".")[0]),
             )
             .map(([k, v]) => [k, ids.includes(v.split(".")[0]) ? "" : v]),
         ),
@@ -462,10 +492,6 @@ export function removeNodes(
     }),
   };
 }
-
-const isPacked = (n: GraphNode) =>
-  n.operation === "output" &&
-  Object.keys(packOutput).every((k) => Object.hasOwn(n.fields, k));
 
 export function issues(graph: WorkflowGraph) {
   const errors: { id: string; message: string }[] = [];
@@ -510,7 +536,7 @@ export function issues(graph: WorkflowGraph) {
       (!node.content?.trim() || node.content.length > 128)
     )
       warn("请填写 JSON 字段名，最多 128 字");
-    if (["agent", "packaging", "stock"].includes(op)) {
+    if (op === "agent") {
       if (!node.binding) warn("请选择已发布的智能体版本");
     } else if (node.binding) warn("此节点不接受智能体绑定");
     if (op !== "input" && Object.keys(node.inputs ?? {}).length)
@@ -531,7 +557,7 @@ export function issues(graph: WorkflowGraph) {
       !["+", "-", "*", "//", "%"].includes(node.operator ?? ">")
     )
       warn("不支持此整数运算");
-    if (["agent", "text", "full"].includes(op) && !node.content?.trim())
+    if (["agent", "text"].includes(op) && !node.content?.trim())
       warn(op === "agent" ? "请填写委派说明" : "请填写文本");
     if (op === "text") {
       const template = node.content ?? "";
@@ -561,6 +587,12 @@ export function issues(graph: WorkflowGraph) {
       if (p.key === "add" || p.key === "needs") continue;
       const ref = p.key === "when" ? node.when : fields[p.key];
       if (!ref) {
+        if (
+          op === "human" &&
+          p.key === "required" &&
+          !Object.hasOwn(fields, "required")
+        )
+          continue;
         if (op === "mcp" && Object.hasOwn(node.constants ?? {}, p.key))
           continue;
         if (
@@ -581,54 +613,11 @@ export function issues(graph: WorkflowGraph) {
       const error = connectionError(graph, upstream, "done", id, "needs");
       if (error) warn("前置节点 · " + error);
     }
-    if (
-      op === "full" &&
-      node.content?.trim().startsWith("全部装满") &&
-      node.when
-    ) {
-      const [gate, side] = node.when.split(".");
-      const c = find(graph, gate);
-      const value = c?.fields.value;
-      if (
-        side !== "no" ||
-        (c?.operator ?? ">") !== ">" ||
-        (c?.threshold ?? 0) !== 0 ||
-        !value?.endsWith(".empty_slots") ||
-        find(graph, value.split(".")[0])?.operation !== "pack"
-      )
-        warn("当前分支不一定满箱，请修改整箱说明");
-    }
     if (op === "merge" && fields.yes && fields.no) {
       const gate = (ref: string) =>
         find(graph, ref.split(".")[0])?.when?.split(".")[0];
       if (gate(fields.yes) !== gate(fields.no))
         warn("请汇合同一条件的两条分支");
-    }
-    if (op === "packaging" || isPacked(node)) {
-      const sourceIds = Object.keys(packOutput)
-        .map((k) => fields[k]?.split(".")[0])
-        .filter(Boolean);
-      if (new Set(sourceIds).size > 1) warn("请使用同一装箱节点的结果");
-      const stock =
-        fields.available_boxes &&
-        find(graph, fields.available_boxes.split(".")[0]);
-      if (
-        stock &&
-        stock.operation === "extract" &&
-        find(graph, stock.fields.source?.split(".")[0])?.operation !== "mcp"
-      )
-        warn("库存原件须来自 MCP 工具");
-      const pack = find(graph, sourceIds[0]);
-      if (
-        op === "packaging" &&
-        pack &&
-        Object.keys(order).some(
-          (k) => fields[k] && fields[k] !== pack.fields[k],
-        )
-      )
-        warn("杯数和容量应与装箱计算的来源相同");
-      if (fields.available_boxes && fields.sufficient)
-        warn("库存是否充足由系统计算，请删除 sufficient 字段");
     }
   }
   return errors;
@@ -643,7 +632,10 @@ export function editField(
   to: string,
 ): WorkflowGraph {
   const input = node.operation === "input";
-  if (!input && !dynamic(node)) return graph;
+  if (node.operation === "human") {
+    if ([from, to].some((key) => key === "report" || key === "required"))
+      return graph;
+  } else if (!input && !dynamic(node)) return graph;
   const current = input ? (node.inputs ?? {}) : node.fields;
   if (
     from === to ||

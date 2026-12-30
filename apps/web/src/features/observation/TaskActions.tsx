@@ -96,7 +96,7 @@ function Approval({
   );
 }
 
-function UnknownOperation({
+function OperationSummary({
   item,
 }: {
   item: Pick<Notice, "name" | "tool" | "operation_id"> & Partial<Notice>;
@@ -105,14 +105,18 @@ function UnknownOperation({
     <>
       <p className="flex items-start gap-2 font-medium">
         <TriangleAlert className="mt-0.5 size-4 shrink-0 text-amber-600" />
-        {item.name} 无法确认「{toolLabel(item.tool)}」是否已经执行完成。
+        {item.receipt_recorded
+          ? `${item.name} 已停止，已收到「${toolLabel(item.tool)}」的回执。`
+          : `${item.name} 无法确认「${toolLabel(item.tool)}」是否已经执行完成。`}
       </p>
       <p className="text-xs text-muted-foreground">
         {item.registered_at != null && <>{formatTime(item.registered_at)} · </>}
         操作编号 <code>{item.operation_id}</code>
       </p>
       <p className="text-muted-foreground">
-        {item.acknowledged && "你已知晓，结果仍未知。"}
+        {item.receipt_recorded
+          ? "停止任务不会撤回已发出的请求。"
+          : item.acknowledged && "你已知晓，结果仍未知。"}
         请先在目标系统核实执行记录，避免重复操作。
       </p>
     </>
@@ -163,9 +167,11 @@ function ActionCard({
       aria-label={
         action.kind === "review"
           ? "核实操作结果"
-          : action.kind === "approval"
-            ? "审批本次操作"
-            : undefined
+          : action.kind === "workflow_review"
+            ? "人工复核"
+            : action.kind === "approval"
+              ? "审批本次操作"
+              : undefined
       }
     >
       {action.kind === "question" && (
@@ -180,6 +186,45 @@ function ActionCard({
           act={submit}
         />
       )}
+      {action.kind === "workflow_review" && (
+        <>
+          <p className="font-medium">人工复核 · {action.title}</p>
+          {action.instruction && <p>{action.instruction}</p>}
+          {Object.entries(action.context ?? {}).map(([key, value]) => (
+            <div key={key} className="rounded-lg border px-3 py-2">
+              <div className="text-xs text-muted-foreground">{key}</div>
+              <p className="whitespace-pre-wrap">{String(value)}</p>
+            </div>
+          ))}
+          <pre
+            className="max-h-72 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-muted p-3 text-sm"
+            tabIndex={0}
+            aria-label="待复核内容"
+          >
+            {action.report}
+          </pre>
+          <p className="text-xs text-muted-foreground">
+            由你确认本次内容。拒绝将终止流程。通过仅允许流程继续，不授予工具权限。
+          </p>
+          <div className="flex flex-wrap justify-end gap-2">
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={disabled}
+              onClick={() => void submit({ kind: "approval", approved: false })}
+            >
+              拒绝并终止
+            </Button>
+            <Button
+              size="sm"
+              disabled={disabled}
+              onClick={() => void submit({ kind: "approval", approved: true })}
+            >
+              通过复核
+            </Button>
+          </div>
+        </>
+      )}
       {action.kind === "approval" && (
         <Approval
           action={action}
@@ -190,7 +235,7 @@ function ActionCard({
       )}
       {action.kind === "review" && (
         <>
-          <UnknownOperation item={notice ?? { ...action, name }} />
+          <OperationSummary item={notice ?? { ...action, name }} />
           <Button
             size="sm"
             className="self-start"
@@ -207,7 +252,9 @@ function ActionCard({
           <time dateTime={new Date(action.deadline).toISOString()}>
             {formatTime(action.deadline)}
           </time>
-          {action.kind === "approval" ? "，逾期自动拒绝" : "，逾期任务将结束"}
+          {action.kind === "approval" || action.kind === "workflow_review"
+            ? "，逾期自动拒绝"
+            : "，逾期任务将结束"}
         </p>
       )}
       {error && (
@@ -273,7 +320,7 @@ export function TaskActions({
       {actions}
       {[...outstanding].map(([key, item]) => (
         <Alert key={key} className="min-w-0 gap-2 [overflow-wrap:anywhere]">
-          <UnknownOperation item={item} />
+          <OperationSummary item={item} />
         </Alert>
       ))}
     </div>

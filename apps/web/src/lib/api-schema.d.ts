@@ -736,26 +736,6 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
-  "/api/workflows/shipping": {
-    parameters: {
-      query?: never;
-      header?: never;
-      path?: never;
-      cookie?: never;
-    };
-    get?: never;
-    put?: never;
-    /**
-     * Publish Shipping
-     * @description Publish only the predefined private template. No client-supplied graph.
-     */
-    post: operations["publish_shipping_api_workflows_shipping_post"];
-    delete?: never;
-    options?: never;
-    head?: never;
-    patch?: never;
-    trace?: never;
-  };
   "/api/workflows/drafts": {
     parameters: {
       query?: never;
@@ -2227,14 +2207,11 @@ export interface components {
        */
       operation:
         | "input"
-        | "pack"
         | "condition"
-        | "stock"
-        | "packaging"
-        | "full"
         | "merge"
         | "output"
         | "agent"
+        | "human"
         | "subflow"
         | "mcp"
         | "extract"
@@ -2261,6 +2238,10 @@ export interface components {
       /** Constants */
       constants?: {
         [key: string]: string | number | boolean;
+      };
+      /** Report Fields */
+      report_fields?: {
+        [key: string]: "integer" | "text" | "boolean";
       };
       /**
        * Result Kind
@@ -2469,6 +2450,11 @@ export interface components {
       registered_at: number;
       /** Acknowledged */
       acknowledged: boolean;
+      /**
+       * Receipt Recorded
+       * @default false
+       */
+      receipt_recorded: boolean;
     };
     /** PreviousAccess */
     PreviousAccess: {
@@ -2782,13 +2768,6 @@ export interface components {
       /** Finished At */
       finished_at: string | null;
     };
-    /** ShippingPublication */
-    ShippingPublication: {
-      stock: components["schemas"]["Binding"];
-      packaging: components["schemas"]["Binding"];
-      /** Expected Version Id */
-      expected_version_id?: string | null;
-    };
     /** SkillBinding */
     SkillBinding: {
       /** Id */
@@ -2798,6 +2777,8 @@ export interface components {
     };
     /** SkillHint */
     SkillHint: {
+      /** Title */
+      title?: string | null;
       /** Id */
       id: string;
       /** Name */
@@ -2917,6 +2898,7 @@ export interface components {
         | components["schemas"]["QuestionCard"]
         | components["schemas"]["ApprovalCard"]
         | components["schemas"]["ReviewCard"]
+        | components["schemas"]["WorkflowReviewCard"]
       )[];
     };
     /** TaskDetail */
@@ -2985,6 +2967,7 @@ export interface components {
         | components["schemas"]["QuestionCard"]
         | components["schemas"]["ApprovalCard"]
         | components["schemas"]["ReviewCard"]
+        | components["schemas"]["WorkflowReviewCard"]
       )[];
       /** Notices */
       notices: components["schemas"]["OperationNotice"][];
@@ -3267,6 +3250,30 @@ export interface components {
         [key: string]: components["schemas"]["ToolHint"];
       };
     };
+    /** WorkflowReviewCard */
+    WorkflowReviewCard: {
+      /** Pause Id */
+      pause_id: string;
+      /** Call Id */
+      call_id: string;
+      /**
+       * @description discriminator enum property added by openapi-typescript
+       * @enum {string}
+       */
+      kind: "workflow_review";
+      /** Deadline */
+      deadline: number;
+      /** Title */
+      title: string;
+      /** Instruction */
+      instruction: string;
+      /** Report */
+      report: string;
+      /** Context */
+      context?: {
+        [key: string]: string | number | boolean;
+      };
+    };
     /** WorkflowSnapshot */
     WorkflowSnapshot: {
       /** Id */
@@ -3284,6 +3291,8 @@ export interface components {
     };
     /** WorkflowStep */
     WorkflowStep: {
+      /** Review Required */
+      review_required?: boolean | null;
       /**
        * Private To Caller
        * @default false
@@ -3333,6 +3342,8 @@ export interface components {
     };
     /** WorkflowTrial */
     WorkflowTrial: {
+      /** Current Format */
+      current_format: boolean;
       /** Id */
       id: string;
       /** Candidate Id */
@@ -5375,41 +5386,6 @@ export interface operations {
       };
     };
   };
-  publish_shipping_api_workflows_shipping_post: {
-    parameters: {
-      query?: never;
-      header?: never;
-      path?: never;
-      cookie?: never;
-    };
-    requestBody: {
-      content: {
-        "application/json": components["schemas"]["ShippingPublication"];
-      };
-    };
-    responses: {
-      /** @description Successful Response */
-      201: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/json": {
-            [key: string]: unknown;
-          };
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/json": components["schemas"]["HTTPValidationError"];
-        };
-      };
-    };
-  };
   drafts_api_workflows_drafts_get: {
     parameters: {
       query?: never;
@@ -5835,7 +5811,9 @@ export interface operations {
           [name: string]: unknown;
         };
         content: {
-          "application/json": components["schemas"]["DraftDocument"];
+          "application/json":
+            | components["schemas"]["DraftDocument"]
+            | components["schemas"]["DraftSummary"];
         };
       };
       /** @description Validation Error */
@@ -5870,7 +5848,9 @@ export interface operations {
           [name: string]: unknown;
         };
         content: {
-          "application/json": components["schemas"]["DraftDocument"];
+          "application/json":
+            | components["schemas"]["DraftDocument"]
+            | components["schemas"]["DraftSummary"];
         };
       };
       /** @description Validation Error */

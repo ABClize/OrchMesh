@@ -64,7 +64,7 @@ def prepare(app, url):
         ),
     )
     graph["nodes"][-1]["fields"] = {
-        "advice": "stock.advice",
+        "shortage": "stock.shortage",
         "stock": "stock.available_boxes",
     }
     app.client.put(parent, json={"graph": graph, "revision": 1}).raise_for_status()
@@ -88,6 +88,9 @@ def review(app, parent, request_id):
 
 
 def dispatch(user, seen, body):
+    if user.endswith("后台任务回报"):
+        assert not body.get("tools") and "shortage · 1" in user
+        return {"content": "待补箱，还缺 1 个。"}
     if "请生成出货建议" not in user:
         return respond(user, seen, body)
     if "find" not in seen:
@@ -126,7 +129,7 @@ def main():
             verify(app, cid, child, "SO-1025", binding, check)
             app.wait(cid, tid)
             result = app.get("tasks/" + tid)["workflow_steps"][-1]["output"]
-            assert result["stock"] == 6 and "待补箱" in result["advice"]
+            assert result["stock"] == 6 and result["shortage"] == 1
             assert not any(t["kind"] == "report" for t in app.tasks(cid))
             assert effects == ["SO-1024", "SO-1025"]
             print(
@@ -157,7 +160,7 @@ def main():
             verify(app, cid, child, "SO-1025", binding, check)
             app.wait(cid, tid)
             report = app.wait(cid, report_for(app, cid, tid))
-            assert "待补箱" in report["result"]
+            assert report["result"] == "待补箱，还缺 1 个。"
             assert len([t for t in app.tasks(cid) if t["kind"] == "report"]) == 1
             print("PASS nested workflow reports once to its conversation")
             cid, tid, child, card = background("emergency")

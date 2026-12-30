@@ -18,7 +18,7 @@ from ..storage import (
     SkillRevision,
     User,
 )
-from .skills import freeze_skills
+from .skills import SKILL_TITLE, freeze_skills
 
 MAX_EXPLICIT_SKILLS = 30
 SKILLS = re.compile(r"(?:^|\s)/([a-z0-9]+(?:-[a-z0-9]+)*)(?=\s|$)")
@@ -42,10 +42,12 @@ def user_invocable(revision):
     )
 
 
-# Select individual JSON fields. Skill bodies, metadata and file contents never
+# Select individual JSON fields. Skill bodies and file contents never
 # need to cross the database boundary when displaying the picker.
 _SUMMARY = (
     SkillRevision.id.label("revision"),
+    SKILL_TITLE,
+    SkillRevision.files["usage.json"].as_string().is_not(None).label("has_example"),
     SkillRevision.definition["name"].as_string().label("name"),
     SkillRevision.definition["description"].as_string().label("description"),
     SkillRevision.definition["invocation"]["userInvocable"]
@@ -326,6 +328,8 @@ def router(auth, db):
                         "description": item.description,
                         "kind": kind,
                         "category": category,
+                        "has_example": item.has_example,
+                        **({"title": item.title} if item.title else {}),
                     }
                 )
 

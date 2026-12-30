@@ -108,8 +108,6 @@ async def grant(session, owner, key, graph: WorkflowGraph, body: WorkflowConsent
 
 async def snapshot(session, owner, release) -> dict:
     """Only grant the tools needed for the selected trial or complete run."""
-    if not release.graph:
-        return {}
     tools = selected(release.graph)
     used = {n.id for n in release.nodes if n.operation == "mcp"}
     if not used:

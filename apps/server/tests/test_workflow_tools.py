@@ -199,6 +199,83 @@ async def test_owner_approves_exact_arguments_and_replay_reuses_receipt(app):
         assert row["available"] and not row["tool_error"]
 
 
+async def test_conflict_after_approval_reports_no_dispatch(app, monkeypatch):
+    from orchmesh.platform import operations, workflow_runtime
+
+    service = configure(app)
+    async with (
+        aclosing(await authenticated(app)) as client,
+        endpoint("streamable-http") as (url, effects, _),
+    ):
+        tid, card, *_ = await run_until_approval(client, service, url)
+        decision = await approve(client, service, tid, card)
+        async with service.db.sessions.begin() as session:
+            job = await workflow_runtime.advance(
+                session, service, decision.token, answers=decision.results
+            )
+
+        async def conflict(*args, reserve=False):
+            assert reserve
+            return True
+
+        monkeypatch.setattr(operations, "remote_conflict", conflict)
+        result = await workflow_runtime.invoke_tool(service, decision.token, job)
+        assert not effects
+        async with service.db.sessions.begin() as session:
+            await workflow_runtime.advance(
+                session, service, decision.token, completed=result
+            )
+        detail = (await client.get("/api/tasks/" + tid)).raise_for_status().json()
+        assert detail["status"] == "failed"
+        assert "相同操作" in detail["error"] and "本次调用未发出" in detail["error"]
+        assert "本次调用未发出" in detail["workflow_steps"][1]["error"]
+
+
+async def test_only_local_pre_dispatch_codes_can_report_no_dispatch(app, monkeypatch):
+    from orchmesh.platform import remote_tools, workflow_runtime
+    from orchmesh.platform.tool_errors import PlatformToolError
+
+    service = configure(app)
+    async with (
+        aclosing(await authenticated(app)) as client,
+        endpoint("streamable-http") as (url, effects, _),
+    ):
+        tid, card, *_ = await run_until_approval(client, service, url)
+        decision = await approve(client, service, tid, card)
+        async with service.db.sessions.begin() as session:
+            job = await workflow_runtime.advance(
+                session, service, decision.token, answers=decision.results
+            )
+
+        async def invoke(value):
+            async def execute(*args):
+                if isinstance(value, Exception):
+                    raise value
+                return value
+
+            monkeypatch.setattr(remote_tools, "execute_mcp", execute)
+            return await workflow_runtime.invoke_tool(service, decision.token, job)
+
+        for value in (
+            PlatformToolError("UNCONFIRMED_OPERATION", "unconfirmed"),
+            {"error": "DUPLICATE_OPERATION"},
+            {"error": "PENDING_OPERATION"},
+        ):
+            result = await invoke(value)
+            assert "本次调用未发出" in result.error
+        for value in (None, {"error": "MCP_RESULT_SIZE", "message": "本次调用未发出"}):
+            result = await invoke(value)
+            assert "没有可交付的完整回执" in result.error
+
+        external, wrapped = remote_tools._receipt(
+            {"error": "UNCONFIRMED_OPERATION"}, "op"
+        )
+        assert wrapped
+        result = await invoke(external)
+        assert not result.error and "mcp_result" in result.output
+        assert not effects
+
+
 async def test_revoking_and_granting_again_cannot_reactivate_an_approved_call(app):
     from orchmesh.platform import workflow_runtime
 

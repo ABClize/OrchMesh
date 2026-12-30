@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { platformRequest } from "@/lib/platform";
 export type Skill = {
+  title?: string;
   id: string;
   name: string;
   description: string;
@@ -47,5 +48,53 @@ export function decode(value: string) {
     );
   } catch {
     return null;
+  }
+}
+
+// The stable slash command remains the identity, even when the label changes.
+export function skillTitle(skill: { name: string; title?: string | null }) {
+  const title = skill.title?.trim();
+  return title && title.length <= 80 && !/\p{C}/u.test(title)
+    ? title
+    : skill.name;
+}
+
+export type SkillExample = Pick<Skill, "id" | "revision"> & {
+  title: string;
+  example: string;
+  prepare: string;
+};
+
+// Bundles are untrusted. Only offer a short, visible, plain text question.
+// Never pass through slash commands, mentions or hidden control characters.
+export function usageGuide(item: Pick<Detail, "files">) {
+  const file = item.files["usage.json"];
+  if (!file || file.length > 16384) return;
+  try {
+    const { example, prepare, result, scope } = JSON.parse(decode(file) ?? "");
+    if (
+      ![example, prepare, result, scope].every(
+        (v) =>
+          typeof v === "string" &&
+          v.trim() &&
+          v.length <= 500 &&
+          !/\p{C}/u.test(v),
+      )
+    )
+      return;
+    if (
+      !/^[\p{L}\p{M}\p{N} ，。？！、：；,.?!（）()“”「」…—·%-]{1,200}$/u.test(
+        example,
+      )
+    )
+      return;
+    return {
+      example: String(example),
+      prepare: String(prepare),
+      result: String(result),
+      scope: String(scope),
+    };
+  } catch {
+    return;
   }
 }

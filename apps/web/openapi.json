@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "OrchMesh",
-    "version": "0.4.0"
+    "version": "0.5.0"
   },
   "paths": {
     "/api/settings/models": {
@@ -3153,55 +3153,6 @@
         ]
       }
     },
-    "/api/workflows/shipping": {
-      "post": {
-        "tags": [
-          "workflows"
-        ],
-        "summary": "Publish Shipping",
-        "description": "Publish only the predefined private template. No client-supplied graph.",
-        "operationId": "publish_shipping_api_workflows_shipping_post",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ShippingPublication"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "201": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "additionalProperties": true,
-                  "type": "object",
-                  "title": "Response Publish Shipping Api Workflows Shipping Post"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "OAuth2PasswordBearer": []
-          }
-        ]
-      }
-    },
     "/api/workflows/drafts": {
       "get": {
         "tags": [
@@ -3882,7 +3833,15 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/DraftDocument"
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/DraftDocument"
+                    },
+                    {
+                      "$ref": "#/components/schemas/DraftSummary"
+                    }
+                  ],
+                  "title": "Response Unpublish Api Workflows Drafts  Key  Unpublish Post"
                 }
               }
             }
@@ -3939,7 +3898,15 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/DraftDocument"
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/DraftDocument"
+                    },
+                    {
+                      "$ref": "#/components/schemas/DraftSummary"
+                    }
+                  ],
+                  "title": "Response Archive Api Workflows Drafts  Key  Archive Post"
                 }
               }
             }
@@ -8084,14 +8051,11 @@
             "type": "string",
             "enum": [
               "input",
-              "pack",
               "condition",
-              "stock",
-              "packaging",
-              "full",
               "merge",
               "output",
               "agent",
+              "human",
               "subflow",
               "mcp",
               "extract",
@@ -8177,6 +8141,21 @@
             "type": "object",
             "maxProperties": 32,
             "title": "Constants"
+          },
+          "report_fields": {
+            "patternProperties": {
+              "^[a-zA-Z][a-zA-Z0-9_]{0,39}$": {
+                "type": "string",
+                "enum": [
+                  "integer",
+                  "text",
+                  "boolean"
+                ]
+              }
+            },
+            "type": "object",
+            "maxProperties": 32,
+            "title": "Report Fields"
           },
           "result_kind": {
             "type": "string",
@@ -8693,6 +8672,11 @@
           "acknowledged": {
             "type": "boolean",
             "title": "Acknowledged"
+          },
+          "receipt_recorded": {
+            "type": "boolean",
+            "title": "Receipt Recorded",
+            "default": false
           }
         },
         "type": "object",
@@ -9536,34 +9520,6 @@
         ],
         "title": "SessionTraceTask"
       },
-      "ShippingPublication": {
-        "properties": {
-          "stock": {
-            "$ref": "#/components/schemas/Binding"
-          },
-          "packaging": {
-            "$ref": "#/components/schemas/Binding"
-          },
-          "expected_version_id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Expected Version Id"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "stock",
-          "packaging"
-        ],
-        "title": "ShippingPublication"
-      },
       "SkillBinding": {
         "properties": {
           "id": {
@@ -9585,6 +9541,17 @@
       },
       "SkillHint": {
         "properties": {
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
           "id": {
             "type": "string",
             "title": "Id"
@@ -9942,6 +9909,9 @@
                 },
                 {
                   "$ref": "#/components/schemas/ReviewCard"
+                },
+                {
+                  "$ref": "#/components/schemas/WorkflowReviewCard"
                 }
               ],
               "discriminator": {
@@ -9949,7 +9919,8 @@
                 "mapping": {
                   "approval": "#/components/schemas/ApprovalCard",
                   "question": "#/components/schemas/QuestionCard",
-                  "review": "#/components/schemas/ReviewCard"
+                  "review": "#/components/schemas/ReviewCard",
+                  "workflow_review": "#/components/schemas/WorkflowReviewCard"
                 }
               }
             },
@@ -10175,6 +10146,9 @@
                 },
                 {
                   "$ref": "#/components/schemas/ReviewCard"
+                },
+                {
+                  "$ref": "#/components/schemas/WorkflowReviewCard"
                 }
               ],
               "discriminator": {
@@ -10182,7 +10156,8 @@
                 "mapping": {
                   "approval": "#/components/schemas/ApprovalCard",
                   "question": "#/components/schemas/QuestionCard",
-                  "review": "#/components/schemas/ReviewCard"
+                  "review": "#/components/schemas/ReviewCard",
+                  "workflow_review": "#/components/schemas/WorkflowReviewCard"
                 }
               }
             },
@@ -11021,6 +10996,67 @@
         ],
         "title": "WorkflowResources"
       },
+      "WorkflowReviewCard": {
+        "properties": {
+          "pause_id": {
+            "type": "string",
+            "title": "Pause Id"
+          },
+          "call_id": {
+            "type": "string",
+            "title": "Call Id"
+          },
+          "kind": {
+            "type": "string",
+            "const": "workflow_review",
+            "title": "Kind"
+          },
+          "deadline": {
+            "type": "number",
+            "title": "Deadline"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "instruction": {
+            "type": "string",
+            "title": "Instruction"
+          },
+          "report": {
+            "type": "string",
+            "title": "Report"
+          },
+          "context": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "boolean"
+                }
+              ]
+            },
+            "type": "object",
+            "title": "Context"
+          }
+        },
+        "type": "object",
+        "required": [
+          "pause_id",
+          "call_id",
+          "kind",
+          "deadline",
+          "title",
+          "instruction",
+          "report"
+        ],
+        "title": "WorkflowReviewCard"
+      },
       "WorkflowSnapshot": {
         "properties": {
           "id": {
@@ -11063,6 +11099,17 @@
       },
       "WorkflowStep": {
         "properties": {
+          "review_required": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Review Required"
+          },
           "private_to_caller": {
             "type": "boolean",
             "title": "Private To Caller",
@@ -11226,6 +11273,10 @@
       },
       "WorkflowTrial": {
         "properties": {
+          "current_format": {
+            "type": "boolean",
+            "title": "Current Format"
+          },
           "id": {
             "type": "string",
             "title": "Id"
@@ -11286,6 +11337,7 @@
         },
         "type": "object",
         "required": [
+          "current_format",
           "id",
           "candidate_id",
           "conversation_id",

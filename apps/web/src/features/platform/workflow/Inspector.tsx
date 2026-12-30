@@ -1,3 +1,4 @@
+import { reviewLabel } from "@/features/observation/model";
 import { useMemo, useState } from "react";
 import {
   Check,
@@ -29,10 +30,8 @@ import {
   disconnect,
   dynamic,
   editField,
-  eligibleAgents,
   inputPorts,
   issues,
-  orderInputs,
   outputPorts,
   orderedEntries,
   sourceOptions,
@@ -91,7 +90,13 @@ export function Source({
       }}
     >
       <option value="">
-        {p.key === "when" ? "始终执行" : value ? "断开连线" : "选择上游字段"}
+        {node.operation === "human" && p.key === "required"
+          ? "每次都复核"
+          : p.key === "when"
+            ? "始终执行"
+            : value
+              ? "断开连线"
+              : "选择数据来源"}
       </option>
       {stale && (
         <option disabled value={value}>
@@ -161,7 +166,7 @@ export function Inspector(props: Props) {
               </p>
             ))}
           </section>
-          {["agent", "stock", "packaging"].includes(op) && (
+          {op === "agent" && (
             <Binding node={node} agents={props.agents} edit={edit} />
           )}
           {(op === "mcp" || op === "extract" || op === "subflow") && (
@@ -170,12 +175,15 @@ export function Inspector(props: Props) {
               {props.sampleFrom && (
                 <p>
                   样例来自 {props.sampleFrom}
-                  。点「仅测本节点」可复用回执，整图运行会重新查询。
+                  。点「只试这一步」可用上次返回的数据，完整试跑会重新查询。
                 </p>
               )}
             </section>
           )}
           <Settings editor={props} edit={edit} />
+          {op === "agent" && (
+            <ReportFields node={node} key={node.id} edit={edit} />
+          )}
           <Ports editor={props} edit={edit} />
           {op !== "input" && op !== "note" && <Scheduling editor={props} />}
         </fieldset>
@@ -187,11 +195,11 @@ export function Inspector(props: Props) {
             variant="outline"
             onClick={() => onRun("only", node.id)}
           >
-            仅测本节点
+            只试这一步
           </Button>
           <Button size="sm" onClick={() => onRun("until", node.id)}>
             <Play />
-            运行到这里
+            从头跑到这一步
           </Button>
         </footer>
       )}
@@ -214,7 +222,7 @@ export function AgentVersionSelect({
   label,
   disabled,
 }: AgentProps) {
-  const choices = eligibleAgents(node, agents);
+  const choices = agents;
   const current = agents.find((a) => a.id === node.binding?.agent_id);
   const version = node.binding?.version_id;
   const pinned =
@@ -252,7 +260,7 @@ export function AgentVersionSelect({
   );
 }
 function Binding({ node, agents, edit }: AgentProps) {
-  const choices = eligibleAgents(node, agents);
+  const choices = agents;
   const current = agents.find((a) => a.id === node.binding?.agent_id);
   const version = node.binding?.version_id;
   const pinned =
@@ -263,13 +271,7 @@ function Binding({ node, agents, edit }: AgentProps) {
         已发布的智能体
         <AgentVersionSelect node={node} agents={agents} edit={edit} />
       </label>
-      {!choices.length && (
-        <p>
-          {node.operation === "stock"
-            ? "没有可交付结构化原件的智能体。请先发布支持 MCP 或文件执行的库存助手。"
-            : "请先发布可用的智能体。"}
-        </p>
-      )}
+      {!choices.length && <p>请先发布可用的智能体。</p>}
       {pinned ? (
         <p>
           {current
@@ -288,6 +290,79 @@ function Binding({ node, agents, edit }: AgentProps) {
     </section>
   );
 }
+function ReportFields({ node, edit }: { node: GraphNode; edit: Edit }) {
+  const [name, setName] = useState("");
+  const [kind, setKind] = useState<"text" | "integer" | "boolean">("text");
+  const fields = node.report_fields ?? {};
+  const keys = Object.keys(fields);
+  const invalid = !!name && (!validKey(name) || Object.hasOwn(fields, name));
+  return (
+    <details
+      className="rounded-lg border p-3"
+      open={keys.length > 0 || undefined}
+    >
+      <summary className="cursor-pointer text-sm font-medium">
+        交付格式 · {keys.length ? keys.length + " 个字段" : "文字报告"}
+      </summary>
+      <p className="mt-2 text-xs text-muted-foreground">
+        默认交付一份文字报告。需要按结果分支时，可改用指定字段。更改后请核对下游连线。字段校验只检查格式。
+      </p>
+      {keys.map((key) => (
+        <div key={key} className="omfi-row mt-2">
+          <code>{key}</code>
+          <span>{typeNames[fields[key]]}</span>
+          <Button
+            size="icon-xs"
+            variant="ghost"
+            aria-label={"移除交付字段 " + key}
+            onClick={() => {
+              const next = { ...fields };
+              delete next[key];
+              edit({ report_fields: next });
+            }}
+          >
+            <Trash2 />
+          </Button>
+        </div>
+      ))}
+      <div className="omfi-row mt-2">
+        <Input
+          aria-label="交付字段名"
+          value={name}
+          placeholder="如 gap"
+          maxLength={40}
+          onChange={(e) => setName(e.target.value.trim())}
+        />
+        <NativeSelect
+          aria-label="交付字段类型"
+          size="sm"
+          value={kind}
+          onChange={(e) => setKind(e.target.value as typeof kind)}
+        >
+          <option value="text">文本</option>
+          <option value="integer">整数</option>
+          <option value="boolean">是或否</option>
+        </NativeSelect>
+        <Button
+          aria-label="添加交付字段"
+          size="icon-xs"
+          disabled={!name || invalid || keys.length >= 32}
+          onClick={() => {
+            edit({ report_fields: { ...fields, [name]: kind } });
+            setName("");
+          }}
+        >
+          <Plus />
+        </Button>
+      </div>
+      {invalid && (
+        <p className="omfi-error">
+          字段名不可重复，请用字母开头的英文、数字或下划线。
+        </p>
+      )}
+    </details>
+  );
+}
 function FieldName({
   editor,
   field,
@@ -303,7 +378,8 @@ function FieldName({
     node.operation === "input" ? (node.inputs ?? {}) : node.fields;
   const message = !value
     ? ""
-    : !validKey(value)
+    : !validKey(value) ||
+        (node.operation === "human" && ["required", "report"].includes(value))
       ? "请用字母开头的英文、数字和下划线，避开保留字。"
       : value !== field && Object.hasOwn(current, value)
         ? "字段名重复。"
@@ -323,7 +399,7 @@ function FieldName({
           maxLength={40}
           autoFocus
           aria-label="新字段名"
-          placeholder="字段名，如 order_id"
+          placeholder="字段名，如 count"
           value={value}
           aria-invalid={!!message}
           onChange={(e) => set(e.target.value)}
@@ -363,7 +439,8 @@ function Ports({ editor, edit }: { editor: Editor; edit: Edit }) {
   const options = useMemo(() => sourceOptions(graph), [graph]);
   const [editing, set] = useState<string | null>(null);
   const input = node.operation === "input";
-  const editable = dynamic(node) || input;
+  const review = node.operation === "human";
+  const editable = dynamic(node) || input || review;
   const sources = input
     ? outputPorts(node).filter((p) => p.key !== "done")
     : inputPorts(node).filter((p) => !["needs", "when", "add"].includes(p.key));
@@ -396,24 +473,6 @@ function Ports({ editor, edit }: { editor: Editor; edit: Edit }) {
           {editing === "" && (
             <FieldName editor={editor} field="" close={close} />
           )}
-          {input && !sources.length && editing === null && (
-            <div className="flex flex-wrap gap-2">
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={() => edit({ inputs: orderInputs(false) })}
-              >
-                装箱字段
-              </Button>
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={() => edit({ inputs: orderInputs(true) })}
-              >
-                出货字段
-              </Button>
-            </div>
-          )}
           {!sources.length && editing === null && (
             <p>
               {input
@@ -429,7 +488,8 @@ function Ports({ editor, edit }: { editor: Editor; edit: Edit }) {
                 <div className="omfi-row">
                   <strong>{p.label}</strong>
                   {p.label !== p.key && <code>{p.key}</code>}
-                  {editable ? (
+                  {editable &&
+                  !(review && ["required", "report"].includes(p.key)) ? (
                     <div className="ml-auto flex">
                       <Button
                         size="icon-xs"
@@ -504,8 +564,8 @@ function Ports({ editor, edit }: { editor: Editor; edit: Edit }) {
 
 const contentLabels = {
   agent: "委派说明",
+  human: "复核说明",
   text: "模板内容",
-  full: "返回文字",
   note: "便签说明",
 };
 const mathOperators = {
@@ -527,7 +587,7 @@ const comparisons = {
 function Settings({ editor, edit }: { editor: Editor; edit: Edit }) {
   const { node, graph } = editor;
   const op = node.operation;
-  if (op === "agent" || op === "full" || op === "text" || op === "note") {
+  if (op === "human" || op === "agent" || op === "text" || op === "note") {
     return (
       <section>
         <label>
@@ -538,7 +598,7 @@ function Settings({ editor, edit }: { editor: Editor; edit: Edit }) {
             value={node.content ?? ""}
             placeholder={
               op === "text"
-                ? "例如，共 {boxes} 箱"
+                ? "例如，共 {count} 条记录"
                 : op === "agent"
                   ? "写明任务目标和交付要求"
                   : ""
@@ -548,7 +608,7 @@ function Settings({ editor, edit }: { editor: Editor; edit: Edit }) {
         </label>
         {op === "text" && (
           <p>
-            输入 {"{order_id}"}{" "}
+            输入 {"{count}"}{" "}
             自动添加字段。删除占位符时保留手动字段和已接好的连线。
           </p>
         )}
@@ -689,7 +749,10 @@ function Scheduling({ editor }: { editor: Editor }) {
   );
 }
 
-export const stepStates: Record<string, string> = {
+export function stepLabel(step: NonNullable<Props["step"]>) {
+  return reviewLabel(step) ?? stepStates[step.status] ?? step.status;
+}
+const stepStates: Record<string, string> = {
   pending: "未执行",
   running: "执行中",
   succeeded: "已完成",
@@ -703,10 +766,7 @@ function Evidence({ step }: { step: NonNullable<Props["step"]> }) {
   return (
     <section className="omfi-evidence">
       <h3>
-        试运行结果{" "}
-        <span data-status={step.status}>
-          {stepStates[step.status] ?? step.status}
-        </span>{" "}
+        试运行结果 <span data-status={step.status}>{stepLabel(step)}</span>{" "}
         <StepDuration step={step} />
       </h3>
       {step.error && <p className="omfi-error">{step.error}</p>}
@@ -719,9 +779,15 @@ function Evidence({ step }: { step: NonNullable<Props["step"]> }) {
             <dl>
               {entries.map(([name, value]) => (
                 <div key={name}>
-                  <dt>{name}</dt>
+                  <dt title={name}>{name}</dt>
                   <dd>
-                    {typeof value === "string" ? value : JSON.stringify(value)}
+                    {typeof value === "boolean"
+                      ? value
+                        ? "是"
+                        : "否"
+                      : typeof value === "string"
+                        ? value
+                        : JSON.stringify(value)}
                   </dd>
                 </div>
               ))}

@@ -1,6 +1,6 @@
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
-import type { TaskDetail } from "./model";
+import { reviewLabel, type TaskDetail } from "./model";
 
 const statuses: Record<string, string> = {
   pending: "待执行",
@@ -11,16 +11,11 @@ const statuses: Record<string, string> = {
   skipped: "已跳过",
 };
 const fields: Record<string, string> = {
-  cups: "杯数",
-  capacity: "每箱容量",
-  warehouse: "仓库",
-  boxes: "箱数",
-  last_box_cups: "尾箱杯数",
-  empty_slots: "空位",
-  partial: "有空位",
-  available_boxes: "可用箱数",
-  sufficient: "库存充足",
-  advice: "包装建议",
+  partial: "条件成立",
+  advice: "交付内容",
+  report: "报告",
+  reviewed: "已复核",
+  risk: "风险",
 };
 
 export function WorkflowSteps({
@@ -71,7 +66,10 @@ export function WorkflowSteps({
               <Badge
                 variant={step.status === "failed" ? "destructive" : "secondary"}
               >
-                {statuses[step.status] ?? step.status}
+                {reviewLabel(step) ??
+                  (step.status === "waiting" && !step.task_id
+                    ? "等待处理"
+                    : (statuses[step.status] ?? step.status))}
               </Badge>
             </div>
             {step.output && (
@@ -79,7 +77,7 @@ export function WorkflowSteps({
                 {Object.entries(step.output).map(([key, value]) => (
                   <div key={key} className="flex min-w-0 gap-2">
                     <dt className="shrink-0 text-muted-foreground">
-                      {fields[key] ?? key}
+                      {Object.hasOwn(fields, key) ? fields[key] : key}
                     </dt>
                     <dd className="whitespace-pre-wrap tabular-nums">
                       {typeof value === "boolean"

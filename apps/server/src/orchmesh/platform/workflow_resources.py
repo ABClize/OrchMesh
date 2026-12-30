@@ -9,11 +9,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ..storage import AgentDefinition, AgentVersion, Skill, SkillRevision, WorkflowDraft
 from . import workflow_tools
 from .mcp_grants import connection_grant, owned_servers
-from .skills import published_revision
+from .skills import SKILL_TITLE, published_revision
 from .workflow_graph import Subflow
 
 
 class SkillHint(BaseModel):
+    title: str | None = None
     id: str
     name: str
     revision: str
@@ -95,9 +96,14 @@ async def resources(session: AsyncSession, draft: WorkflowDraft) -> WorkflowReso
     revisions.update(s["revision"] for a in agents for s in a.skills or [])
     # Only read public metadata. Do not fetch skill files or agent prompts.
     modes = {
-        (key, rev): invocation or {}
-        for key, rev, invocation in await session.execute(
-            select(Skill.id, SkillRevision.id, SkillRevision.definition["invocation"])
+        (key, rev): (invocation or {}, title)
+        for key, rev, invocation, title in await session.execute(
+            select(
+                Skill.id,
+                SkillRevision.id,
+                SkillRevision.definition["invocation"],
+                SKILL_TITLE,
+            )
             .join(
                 SkillRevision,
                 Skill.name == SkillRevision.definition["name"].as_string(),
@@ -125,7 +131,7 @@ async def resources(session: AsyncSession, draft: WorkflowDraft) -> WorkflowReso
         return [spec["remote"] for spec in (server.last_probe or {})["tools"]]
 
     def hint(key, rev, name, description):
-        flags = modes.get((key, rev))
+        flags, title = modes.get((key, rev), (None, None))
         mode: Literal["automatic", "manual", "unavailable"] = "unavailable"
         if flags is not None:
             if flags.get("modelInvocable", True):
@@ -133,7 +139,12 @@ async def resources(session: AsyncSession, draft: WorkflowDraft) -> WorkflowReso
             elif flags.get("userInvocable", True):
                 mode = "manual"
         return SkillHint(
-            id=key, revision=rev, name=name, description=description[:300], mode=mode
+            id=key,
+            revision=rev,
+            name=name,
+            title=title,
+            description=description[:300],
+            mode=mode,
         )
 
     from .workflow_subflows import reusable

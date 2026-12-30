@@ -3,7 +3,8 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { AgentRelations } from "./AgentRelations";
 import type { AgentGraph } from "./model";
-import { fixture } from "./graphFixture";
+import { call, fixture } from "./graphFixture";
+import { scopeGraph } from "./model";
 vi.mock("@/components/ui/button-clean", () => ({
   Button: ({
     children,
@@ -352,4 +353,43 @@ test("status markers retain actual running, waiting, failed and completed counts
   expect(
     mixed.querySelector(".relation-map-symbol")!.getAttribute("data-tone"),
   ).toBe("failed");
+});
+
+test("a background workflow renders its own nested calls without the initiating chat", () => {
+  const graph = {
+    ...fixture,
+    calls: [
+      ...fixture.calls,
+      { ...call("job", "job", "succeeded", "v4"), kind: "background" as const },
+      call("month", "job", "succeeded", "v5"),
+    ],
+    nodes: [
+      ...fixture.nodes,
+      { ...fixture.nodes[0], id: "budget", task_ids: ["job"] },
+      { ...fixture.nodes[0], id: "monthly", task_ids: ["month"] },
+    ],
+    edges: [
+      {
+        ...fixture.edges[0],
+        id: "launch",
+        target: "budget",
+        task_ids: ["job"],
+      },
+      {
+        ...fixture.edges[0],
+        id: "nested",
+        source: "budget",
+        target: "monthly",
+        task_ids: ["month"],
+      },
+    ],
+  };
+  const scoped = scopeGraph(graph, "job");
+  render(<AgentRelations graph={scoped} selected={null} onSelect={vi.fn()} />);
+  expect(scoped.edges.map((edge) => edge.id)).toEqual(["nested"]);
+  expect(scoped.nodes.map((node) => node.id)).toEqual(["budget", "monthly"]);
+  expect(scopeGraph(graph, null).edges.map((edge) => edge.id)).toEqual([
+    "launch",
+    "nested",
+  ]);
 });

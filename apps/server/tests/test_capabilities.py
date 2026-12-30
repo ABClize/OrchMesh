@@ -372,3 +372,41 @@ async def test_hidden_skill_cannot_be_explicitly_selected_and_bad_paths_are_reje
                 "/api/mcp", json={"url": "https://example.com", "transport": "stdio"}
             )
         ).status_code == 422
+
+
+async def test_example_title_uses_question_while_task_keeps_selected_skill(app):
+    client, owner = await admin(app)
+    app.state.manager.settings.models = profiles()
+    app.state.manager.client = Mock()
+    async with aclosing(client):
+        async with app.state.db.sessions.begin() as session:
+            chosen = seed_skill(session, owner, "stock-check")
+            await session.flush()
+            rev = await session.get(SkillRevision, chosen["revision"])
+            rev.files = {"usage.json": "e30="}
+            rev.definition = {**rev.definition, "metadata": {"title": "查库存"}}
+            seed_skill(session, owner, "no-example")
+        choices = (await client.get("/api/capabilities")).json()["skills"]
+        assert [item["name"] for item in choices if item.get("has_example")] == [
+            "stock-check"
+        ]
+        cid = (await client.post("/api/conversations")).json()["id"]
+        for items in (
+            choices,
+            (await client.get("/api/skills")).json(),
+            (await client.get("/api/skill-installations")).json(),
+        ):
+            entry = next(item for item in items if item["name"] == "stock-check")
+            assert entry["title"] == "查库存"
+        detail = (await client.get("/api/skills/" + chosen["id"])).json()
+        assert detail["title"] == "查库存"
+        prompt = "/stock-check 那一车够发吗？"
+        accepted = await client.post(
+            f"/api/conversations/{cid}/runs", json={"text": prompt, "skills": [chosen]}
+        )
+        assert accepted.status_code == 202, accepted.text
+        async with app.state.db.sessions() as session:
+            task = await session.get(Task, accepted.json()["id"])
+            assert task.prompt == prompt
+            chat = await session.get(Conversation, cid)
+            assert chat.title == "那一车够发吗？"

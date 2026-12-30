@@ -166,56 +166,35 @@ async def test_indirect_cycle_is_hidden_and_cannot_be_imported(app):
         assert res.status_code == 422 and "间接引用" in res.text
 
 
-async def test_packing_subflow_alone_is_not_a_publication_proof(app):
+async def test_unlisted_subflow_cannot_be_injected(app):
     async with aclosing(await authenticated(app)) as client:
-        service, _ = await series(app, client, 0)
-        doc = await post(client, DRAFTS, **graph())
-        path = DRAFTS + "/" + doc["id"]
-        (packing,) = (await client.get(path + "/resources")).json()["subflows"]
-        g = outer(packing)
-        g["nodes"][1]["fields"] = {"cups": "order.count", "capacity": "order.price"}
-        g["nodes"][2]["fields"] = {k: "cost." + k for k in packing["outputs"]}
-        saved = await client.put(path, json={"revision": 1, "graph": g})
-        rev = saved.json()["revision"]
-        for single in (True, False):
-            args = (
-                {
-                    "scope": "only",
-                    "target": "cost",
-                    "inputs": {"cups": 38, "capacity": 9},
-                }
-                if single
-                else {"inputs": {"count": 38, "price": 9}}
-            )
-            trial = await post(
-                client,
-                path + "/trials",
-                revision=rev,
-                request_id="pack-" + str(single),
-                **args,
-            )
-            tid = trial["id"]
-            pid = await run_step(service, tid)
-            await run_step(service, await child_id(client, tid))
-            await resume_flow(service, tid, pid)
-            data = (await client.get("/api/tasks/" + tid)).json()
-            assert data["workflow_steps"][-1]["output"] == {
-                "boxes": 5,
-                "last_box_cups": 2,
-                "empty_slots": 7,
-            }
-            result = await client.post(
-                path + "/publish", json={"revision": rev, "proof_id": tid}
-            )
-            assert result.status_code == (409 if single else 200)
+        await series(app, client, 0)
+        ref = {
+            "workflow_id": "packing",
+            "version_id": "packing-v1",
+            "name": "装箱复核",
+            "inputs": {"price": "quantity", "count": "quantity"},
+            "outputs": {"total": "integer"},
+        }
+        parent = await post(client, DRAFTS, **outer(ref))
+        response = await client.post(
+            DRAFTS + "/" + parent["id"] + "/trials",
+            json={
+                "revision": parent["revision"],
+                "request_id": "hidden",
+                "inputs": {"price": 38, "count": 9},
+            },
+        )
+        assert response.status_code == 409
 
 
 async def test_repeated_calls_count_separately_towards_plan_limit(app):
     async with aclosing(await authenticated(app)) as client:
         service, _ = await series(app, client, 0)
+        await publish(client, service, await post(client, DRAFTS, **graph()))
         doc = await post(client, DRAFTS, **graph())
         path = DRAFTS + "/" + doc["id"]
-        (packing,) = (await client.get(path + "/resources")).json()["subflows"]
+        (child,) = (await client.get(path + "/resources")).json()["subflows"]
         data = graph()
         first, _, last = data["nodes"]
         calls = [
@@ -223,12 +202,12 @@ async def test_repeated_calls_count_separately_towards_plan_limit(app):
                 "id": f"check{i}",
                 "name": f"核算{i}",
                 "operation": "subflow",
-                "subflow": packing,
-                "fields": {"cups": "order.count", "capacity": "order.price"},
+                "subflow": child,
+                "fields": {"count": "order.count", "price": "order.price"},
             }
             for i in range(16)
         ]
-        last["fields"] = {n["id"]: n["id"] + ".boxes" for n in calls}
+        last["fields"] = {n["id"]: n["id"] + ".total" for n in calls}
         data["nodes"] = [first, *calls, last]
         saved = await client.put(path, json={"revision": 1, "graph": data})
         result = await client.post(
@@ -248,13 +227,18 @@ async def test_repeated_calls_count_separately_towards_plan_limit(app):
             request_id="small",
             scope="only",
             target="check0",
-            inputs={"capacity": 2, "cups": 10},
+            inputs={"price": 2, "count": 10},
         )
         pid = await run_step(service, trial["id"])
         data = (await client.get("/api/tasks/" + trial["id"])).json()
         (step,) = data["workflow_steps"]
         await run_step(service, step["task_id"])
         await resume_flow(service, trial["id"], pid)
+        denied = await client.post(
+            path + "/publish",
+            json={"revision": saved.json()["revision"], "proof_id": trial["id"]},
+        )
+        assert denied.status_code == 409
         assert (await client.get("/api/tasks/" + trial["id"])).json()[
             "status"
         ] == "succeeded"

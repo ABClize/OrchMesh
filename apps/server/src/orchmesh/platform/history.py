@@ -274,5 +274,14 @@ async def save(session: AsyncSession, task: Task, conversation: Conversation) ->
     delta = window(conversation, conversation.new_message_index or 0)
     entries = await (await store(session)).save(delta, scope=str(task.owner_id))
     if not entries:
+        # An approved tool can immediately defer again for receipt review.
+        # The store advanced its revision and pending batch without appending
+        # a message. A pause needs no new delivery cursor.
+        if (
+            conversation.revision is not None
+            and not delta.messages
+            and delta.deferred_tool_requests is not None
+        ):
+            return {}
         raise ValueError("No conversation entries")
     return {"head": entries[-1].id, "source_session": task.session_id}

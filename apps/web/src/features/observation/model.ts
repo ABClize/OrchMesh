@@ -7,6 +7,11 @@ export type EventPage = components["schemas"]["EventPage"];
 export type HumanAction = TaskDetail["actions"][number];
 export type HumanAnswer = components["schemas"]["ActionAnswer"]["answer"];
 export type ObservedEvent = components["schemas"]["ObservedEvent"];
+export function reviewLabel(step: components["schemas"]["WorkflowStep"]) {
+  if (step.status === "waiting" && step.review_required) return "待人工复核";
+  if (step.status === "succeeded" && step.review_required != null)
+    return step.review_required ? "复核通过" : "本次免复核";
+}
 export const emptyGraph: AgentGraph = { nodes: [], edges: [], calls: [] };
 export const isForeground = (call: Call) =>
   call.kind === "chat" || call.kind === "report";
@@ -92,28 +97,33 @@ export function scopeGraph(
       items,
     };
   };
+  const nodes = graph.nodes.flatMap((node) => {
+    const { items, ...summary } = summarize(node.task_ids);
+    return items.length
+      ? [
+          {
+            ...node,
+            ...summary,
+            name: items.at(-1)!.name,
+            version_ids: [
+              ...new Set(
+                items.flatMap((c) => (c.version_id ? [c.version_id] : [])),
+              ),
+            ],
+            activity_counts: counts(items, "activity"),
+          },
+        ]
+      : [];
+  });
+  // A background root keeps its launch edge in the conversation graph.
+  // Its calling chat can be outside the selected root.
+  const visible = new Set(nodes.map((node) => node.id));
   return {
     calls,
     mcp_calls: graph.mcp_calls?.filter((call) => byId.has(call.task_id)),
-    nodes: graph.nodes.flatMap((node) => {
-      const { items, ...summary } = summarize(node.task_ids);
-      return items.length
-        ? [
-            {
-              ...node,
-              ...summary,
-              name: items.at(-1)!.name,
-              version_ids: [
-                ...new Set(
-                  items.flatMap((c) => (c.version_id ? [c.version_id] : [])),
-                ),
-              ],
-              activity_counts: counts(items, "activity"),
-            },
-          ]
-        : [];
-    }),
+    nodes,
     edges: graph.edges.flatMap((edge) => {
+      if (!visible.has(edge.source) || !visible.has(edge.target)) return [];
       const { items, ...summary } = summarize(edge.task_ids);
       return items.length ? [{ ...edge, ...summary }] : [];
     }),

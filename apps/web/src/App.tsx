@@ -2,6 +2,7 @@ import { McpLibrary } from "@/features/mcp/McpLibrary";
 import { requestNavigation } from "@/lib/unsavedChanges";
 import { BrandMark } from "@/components/brand-mark";
 import { initializeTheme } from "@/features/workspace/ThemeToggle";
+import type { SkillExample } from "@/features/skills/catalog";
 import { SkillLibrary } from "@/features/skills/SkillLibrary";
 import { AdminPanel, adminSection } from "@/features/admin/AdminPanel";
 import { PersonalSettings } from "@/features/settings/PersonalSettings";
@@ -105,6 +106,7 @@ function Workspace() {
   const [skillDraftId, setSkillDraftId] = useState<string | null>(null);
   const [agentDraftId, setAgentDraftId] = useState<string | null>(null);
   const [draftAgent, setDraftAgent] = useState<AgentChatTarget | null>(null);
+  const [example, setExample] = useState<SkillExample>();
   const [creatorSkill, setCreatorSkill] = useState<
     "agent-creator" | "skill-creator" | null
   >(null);
@@ -160,6 +162,7 @@ function Workspace() {
     function creator(event: Event) {
       requestNavigation(() => {
         setCreatorInvocation((value) => value + 1);
+        setExample(undefined);
         setDraftAgent(null);
         setCreatorSkill(
           event.type === "orchmesh:agent-creator"
@@ -209,6 +212,7 @@ function Workspace() {
         setProjectId(null);
         setSkillDraftId(null);
         setAgentDraftId(null);
+        setExample(undefined);
         setDraftAgent(null);
         setCreatorSkill(null);
         setStarting(false);
@@ -222,15 +226,20 @@ function Workspace() {
     setStarting(false);
     setToken(null);
     setProjectId(null);
+    setExample(undefined);
     setDraftAgent(null);
     useChat.getState().reset();
     useDetails.getState().reset();
     query.setQueryData(["me"], null);
   }
   const busy = signIn.isPending || starting;
-  const newChat = (agent: AgentChatTarget | null = null) => {
+  const newChat = (
+    agent: AgentChatTarget | null = null,
+    sample?: SkillExample,
+  ) => {
     requestNavigation(() => {
       setCreatorSkill(null);
+      setExample(sample);
       setDraftAgent(agent);
       setError("");
       activatePage("chat");
@@ -408,6 +417,7 @@ function Workspace() {
               onSelect={(conversation) => {
                 navigate("chat", () => {
                   setError("");
+                  setExample(undefined);
                   setDraftAgent(null);
                   setId(conversation.id);
                   setProjectId(conversation.project_id);
@@ -415,6 +425,7 @@ function Workspace() {
               }}
               onArchive={(archivedId) => {
                 if (id === archivedId) {
+                  setExample(undefined);
                   setDraftAgent(null);
                   setId(null);
                 }
@@ -487,6 +498,7 @@ function Workspace() {
                   onSelect={(conversationId, taskId) => {
                     navigate("chat", () => {
                       setError("");
+                      setExample(undefined);
                       setDraftAgent(null);
                       setProjectId(
                         conversations.data?.find((c) => c.id === conversationId)
@@ -553,6 +565,7 @@ function Workspace() {
               <SkillLibrary
                 key={skillDraftId ?? "catalog"}
                 initialDraftId={skillDraftId}
+                onTry={(sample) => newChat(null, sample)}
               />
             )}
             {page === "mcp" && <McpLibrary />}
@@ -576,6 +589,7 @@ function Workspace() {
                 onOpen={(conversation) =>
                   navigate("chat", () => {
                     setError("");
+                    setExample(undefined);
                     setDraftAgent(null);
                     setId(conversation.id);
                     setProjectId(conversation.project_id);
@@ -583,6 +597,7 @@ function Workspace() {
                 }
                 onDeleted={(deletedId) => {
                   if (id === deletedId) {
+                    setExample(undefined);
                     setDraftAgent(null);
                     setId(null);
                   }
@@ -650,13 +665,15 @@ function Workspace() {
                 ) : (
                   <Suspense fallback={<p className="p-6">正在准备工作空间…</p>}>
                     <DraftChat
-                      key={`${me.data.id}:${projectId ?? "default"}:${draftAgent?.published_version ?? "default"}:${draftAgent?.blank ? "blank" : "normal"}:${creatorSkill ? `${creatorSkill}:${creatorInvocation}` : "ordinary"}`}
+                      key={`${me.data.id}:${example?.id ?? ""}:${example?.revision ?? ""}:${projectId ?? "default"}:${draftAgent?.published_version ?? "default"}:${draftAgent?.blank ? "blank" : "normal"}:${creatorSkill ? `${creatorSkill}:${creatorInvocation}` : "ordinary"}`}
                       ownerId={me.data.id}
                       projectId={projectId}
                       agent={draftAgent}
                       creatorSkill={creatorSkill}
+                      example={example}
                       onBusyChange={setStarting}
                       onStarted={(conversationId) => {
+                        setExample(undefined);
                         setCreatorSkill(null);
                         setId(conversationId);
                         setShowConversations(false);

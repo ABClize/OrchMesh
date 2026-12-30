@@ -1,9 +1,9 @@
-"""Owner-scoped projections. Fetch only active, unresolved items."""
+"""Owner-scoped projections of task actions and operation notices."""
 
 from collections import defaultdict
 from collections.abc import Collection
 
-from sqlalchemy import or_, select
+from sqlalchemy import and_, or_, select
 
 from ..storage import (
     Artifact,
@@ -21,6 +21,7 @@ from .interactions import (
     OperationNotice,
     QuestionCard,
     ReviewCard,
+    WorkflowReviewCard,
 )
 
 
@@ -83,7 +84,19 @@ def human_actions(actions: list[PendingAction]) -> list[HumanAction]:
             )
         elif action.deadline and utc(action.deadline) > now:
             deadline = utc(action.deadline).timestamp() * 1000
-            if action.kind == "approval":
+            if action.kind == "approval" and data.get("workflow_review") is True:
+                cards.append(
+                    WorkflowReviewCard(
+                        **ids,
+                        kind="workflow_review",
+                        deadline=deadline,
+                        title=data["title"],
+                        instruction=data["instruction"],
+                        report=data["report"],
+                        context=data["context"],
+                    )
+                )
+            elif action.kind == "approval":
                 cards.append(
                     ApprovalCard(
                         **ids,
@@ -116,29 +129,47 @@ def human_actions(actions: list[PendingAction]) -> list[HumanAction]:
 async def operation_notices(
     session, owner, conversation_id, task_id=None
 ) -> list[OperationNotice]:
-    """An ordinary in-flight call is not a lost receipt. Closed reviews stay visible."""
-    review = (
-        select(PendingAction.call_id)
-        .where(
-            PendingAction.task_id == Task.id,
-            PendingAction.kind == "review",
-            PendingAction.payload["operation_id"].as_string() == Operation.operation_id,
-        )
-        .exists()
+    """Distinguish unresolved calls from approved operations on stopped tasks."""
+    linked = select(PendingAction.call_id).where(
+        PendingAction.task_id == Task.id,
+        PendingAction.payload["operation_id"].as_string() == Operation.operation_id,
     )
+    review = linked.where(PendingAction.kind == "review").exists()
+    approved = linked.where(
+        PendingAction.kind == "approval",
+        PendingAction.resolution["answer"]["approved"].as_boolean().is_(True),
+    ).exists()
+    # Never project the receipt body. Arrival is not proof of business success.
     query = (
-        select(Operation, TaskInput.execution_spec["agent_name"].as_string())
+        select(
+            Operation.task_id,
+            Operation.operation_id,
+            Operation.tool,
+            Operation.registered_at,
+            Operation.acknowledged_at,
+            Operation.receipt.is_not(None).label("receipt_recorded"),
+            TaskInput.execution_spec["agent_name"].as_string().label("name"),
+        )
         .join(Task, Task.id == Operation.task_id)
         .join(TaskInput, TaskInput.task_id == Task.id)
         .where(
             Task.owner_id == owner,
             Task.conversation_id == conversation_id,
-            Operation.receipt.is_(None),
             or_(
-                Task.outcome.is_not(None),
-                Task.stop_requested_at.is_not(None),
-                Operation.acknowledged_at.is_not(None),
-                review,
+                and_(
+                    Operation.receipt.is_(None),
+                    or_(
+                        Task.outcome.is_not(None),
+                        Task.stop_requested_at.is_not(None),
+                        Operation.acknowledged_at.is_not(None),
+                        review,
+                    ),
+                ),
+                and_(
+                    Task.outcome == "cancelled",
+                    Operation.receipt.is_not(None),
+                    approved,
+                ),
             ),
         )
         .order_by(Operation.registered_at, Operation.operation_id)
@@ -148,13 +179,14 @@ async def operation_notices(
     return [
         OperationNotice(
             task_id=op.task_id,
-            name=name,
+            name=op.name,
             operation_id=op.operation_id,
+            receipt_recorded=op.receipt_recorded,
             tool=op.tool,
             registered_at=utc(op.registered_at).timestamp() * 1000,
             acknowledged=op.acknowledged_at is not None,
         )
-        for op, name in await session.execute(query)
+        for op in await session.execute(query)
     ]
 
 

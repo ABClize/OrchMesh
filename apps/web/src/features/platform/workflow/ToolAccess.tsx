@@ -178,7 +178,7 @@ export function ToolFields({
           JSON 字段名
           <Input
             aria-label={name + "JSON 字段名"}
-            placeholder="available_boxes"
+            placeholder="例如 total"
             maxLength={128}
             value={node.content ?? ""}
             disabled={disabled}
@@ -199,7 +199,7 @@ export function ToolFields({
           >
             <option value="text">文本</option>
             <option value="integer">整数</option>
-            <option value="boolean">布尔</option>
+            <option value="boolean">是或否</option>
           </NativeSelect>
         </label>
       </>
@@ -272,7 +272,7 @@ export function ToolFields({
       {error ? (
         <p role="alert">{error}</p>
       ) : !pending && !options.length ? (
-        <p>请先检测连接。当前支持文本、整数和布尔参数。</p>
+        <p>请先检测连接。当前支持文本、整数和是非判断参数。</p>
       ) : !compact && current ? (
         <>
           {resources?.tools?.[current.key]?.description && (
@@ -356,7 +356,7 @@ export function ToolAccess({
         return (
           <section key={v.id} className="space-y-2 rounded-lg border p-3">
             <strong>
-              {v.id === doc.candidate_id ? "当前候选" : "当前发布"} ·{" "}
+              {v.id === doc.candidate_id ? "当前草稿" : "当前发布"} ·{" "}
               {v.id.slice(0, 8)}
             </strong>
             {v.nodes.map((n) => (
@@ -404,7 +404,7 @@ export function ToolAccess({
             {a.version_id === doc.current_version
               ? "当前发布"
               : a.version_id === doc.candidate_id
-                ? "当前候选"
+                ? "当前草稿"
                 : "历史版本"}
           </p>
           <p className="text-xs">

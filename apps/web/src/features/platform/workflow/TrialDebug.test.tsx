@@ -14,7 +14,7 @@ import { platformRequest } from "@/lib/platform";
 import type { components } from "@/lib/api-schema";
 import type { Draft, Trial } from "./documents";
 import Studio from "./Studio";
-import { template } from "./templates";
+import { exampleGraph } from "./workflowFixtures";
 
 vi.mock("@/lib/platform", () => ({ platformRequest: vi.fn() }));
 
@@ -76,6 +76,7 @@ const draft: Draft = {
   },
 };
 const trial: Trial = {
+  current_format: true,
   id: "proof-01",
   conversation_id: "conv",
   candidate_id: "v1",
@@ -109,6 +110,7 @@ function launch(
   responses: Record<string, unknown> = {},
   current: Trial = trial,
   initial: Draft = draft,
+  client = new QueryClient({ defaultOptions: { queries: { retry: false } } }),
 ) {
   const run = steps.some((s) => s.status === "failed")
     ? { ...current, status: "failed", result: null }
@@ -117,6 +119,8 @@ function launch(
   const request = vi
     .mocked(platformRequest)
     .mockImplementation(async (path, method, body) => {
+      if (path.endsWith("/publish"))
+        return { ...initial, current_version: initial.candidate_id };
       if (path === "/tasks/proof-01")
         return { id: run.id, status: run.status, workflow_steps: steps };
       if (method !== "POST" && Object.hasOwn(responses, path))
@@ -137,11 +141,7 @@ function launch(
       return [];
     });
   render(
-    <QueryClientProvider
-      client={
-        new QueryClient({ defaultOptions: { queries: { retry: false } } })
-      }
-    >
+    <QueryClientProvider client={client}>
       <Studio initial={initial} agents={[]} onExit={vi.fn()} />
     </QueryClientProvider>,
   );
@@ -153,15 +153,15 @@ test("freeze both upstream outputs for one step, then release one and enter its 
   const request = launch([source, balance]);
   const panel = () => within(screen.getByLabelText("试运行与日志"));
   fireEvent.click(await panel().findByText("库存"));
-  click("冻结 库存 的输出");
+  click("用 库存 的结果测试后续步骤");
   fireEvent.click(panel().getByText("余量"));
-  click("冻结 余量 的输出");
+  click("用 余量 的结果测试后续步骤");
   click("配置 复核");
-  click("仅测本节点");
+  click("只试这一步");
   expect(panel().getByLabelText("左值")).toHaveValue(0);
   expect(panel().getByLabelText("右值")).toHaveValue(6);
   expect(panel().getAllByText(/proof-01/).length).toBeGreaterThan(0);
-  click("解冻 库存");
+  click("取消使用 库存");
   expect(panel().getByLabelText("右值")).toHaveValue(null);
   fireEvent.change(panel().getByLabelText("右值"), { target: { value: "3" } });
   click("开始试跑");
@@ -187,13 +187,13 @@ test("replay only fills editable fields and never replaces the manual value bene
   fireEvent.click(
     await within(screen.getByLabelText("试运行与日志")).findByText("余量"),
   );
-  click("冻结 余量 的输出");
+  click("用 余量 的结果测试后续步骤");
   click("配置 复核");
-  click("仅测本节点");
-  click("填入未冻结的节点输入");
+  click("只试这一步");
+  click("用上次输入填入可编辑项");
   expect(screen.getByLabelText("左值")).toHaveValue(0);
   expect(screen.getByLabelText("右值")).toHaveValue(7);
-  click("解冻 余量");
+  click("取消使用 余量");
   expect(screen.getByLabelText("左值")).toHaveValue(null);
 });
 
@@ -202,10 +202,12 @@ test("private answers can be inspected but never frozen or replayed through anot
   fireEvent.click(
     await within(screen.getByLabelText("试运行与日志")).findByText("余量"),
   );
-  expect(screen.queryByRole("button", { name: "冻结 余量 的输出" })).toBeNull();
+  expect(
+    screen.queryByRole("button", { name: "用 余量 的结果测试后续步骤" }),
+  ).toBeNull();
   expect(screen.getByText(/私有答复/)).toBeVisible();
   click("配置 余量");
-  click("仅测本节点");
+  click("只试这一步");
   expect(
     screen.queryByRole("button", { name: "填入所选试跑的节点输入" }),
   ).toBeNull();
@@ -232,7 +234,7 @@ test("a failed step shows its duration and opens the inspector with its actual i
   expect(inspector.getByText("实际输入")).toBeVisible();
   expect(inspector.getByText("库存不足")).toBeVisible();
   expect(inspector.getByText("1.3 s")).toBeVisible();
-  click("仅测本节点");
+  click("只试这一步");
   click("填入所选试跑的节点输入");
   expect(screen.getByLabelText("左值")).toHaveValue(6);
 });
@@ -247,6 +249,16 @@ test("inspects a nested workflow and its agent task on demand, without using chi
     "/tasks/child-agent": {
       status: "succeeded",
       workflow_skills: [{ name: "复盘", revision: "0123456789", read: true }],
+      messages: [
+        {
+          role: "assistant",
+          content: [
+            { type: "toolCall", id: "one", name: "mcp__warehouse__lookup" },
+            { type: "toolCall", id: "two", name: "mcp__warehouse__stock" },
+          ],
+        },
+        { role: "toolResult", toolCallId: "one", isError: false },
+      ],
       result: "复查完毕",
     },
   });
@@ -264,8 +276,10 @@ test("inspects a nested workflow and its agent task on demand, without using chi
   fireEvent.click(child);
   expect(await panel.findByText("复查完毕")).toBeVisible();
   expect(panel.getByText(/已读取 SKILL.md/)).toBeVisible();
+  expect(panel.getByText(/warehouse · lookup · 已收到回执/)).toBeVisible();
+  expect(panel.getByText(/warehouse · stock · 未见回执/)).toBeVisible();
   expect(
-    panel.queryByRole("button", { name: "冻结 复查库存 的输出" }),
+    panel.queryByRole("button", { name: "用 复查库存 的结果测试后续步骤" }),
   ).toBeNull();
   expect(panel.getAllByRole("button", { name: "检查节点" })).toHaveLength(1);
 });
@@ -273,9 +287,9 @@ test("running to a step and running the full graph use real inputs, and edits re
   const request = launch([{ ...source, output: { stock: 15, reserved: 1 } }]);
   const panel = () => within(screen.getByLabelText("试运行与日志"));
   fireEvent.click(await panel().findByText("库存"));
-  click("冻结 库存 的输出");
+  click("用 库存 的结果测试后续步骤");
   click("运行到 复核");
-  expect(panel().getByText(/不使用冻结结果/)).toBeVisible();
+  expect(panel().getByText(/本次不使用已选样例/)).toBeVisible();
   expect(panel().getByLabelText("reserved")).toHaveValue(null);
   click("试运行");
   expect(panel().getByLabelText("reserved")).toHaveValue(6);
@@ -293,11 +307,11 @@ test("running to a step and running the full graph use real inputs, and edits re
   expect(await panel().findByText(/历史试跑/)).toBeVisible();
   fireEvent.click(panel().getByText("库存"));
   expect(
-    panel().queryByRole("button", { name: "冻结 库存 的输出" }),
+    panel().queryByRole("button", { name: "用 库存 的结果测试后续步骤" }),
   ).toBeNull();
   click("配置 复核");
-  click("仅测本节点");
-  expect(panel().queryByText(/已冻结/)).toBeNull();
+  click("只试这一步");
+  expect(panel().queryByText(/已选样例/)).toBeNull();
   expect(panel().getByLabelText("右值")).toHaveValue(null);
 });
 
@@ -306,9 +320,18 @@ test("freezing a single-step success from the inspector never qualifies it for p
   const logs = within(screen.getByLabelText("试运行与日志"));
   await logs.findByText("库存");
   click("配置 库存");
-  click("冻结 库存 的输出");
+  click("用 库存 的结果测试后续步骤");
   click("发布");
-  expect(await screen.findByText(/没有成功的整图试跑/)).toBeVisible();
+  expect(await screen.findByText(/没有成功的完整试跑/)).toBeVisible();
+});
+
+test("a previous format stays in trial history but is not offered as proof", async () => {
+  launch([source], {}, { ...trial, current_format: false });
+  const logs = within(screen.getByLabelText("试运行与日志"));
+  await logs.findByText("库存");
+  click("发布");
+  expect(await screen.findByText(/没有成功的完整试跑/)).toBeVisible();
+  expect(screen.queryByLabelText("选择成功的完整试跑")).toBeNull();
 });
 
 test("does not offer to freeze the workflow's final delivery", async () => {
@@ -316,7 +339,9 @@ test("does not offer to freeze the workflow's final delivery", async () => {
   fireEvent.click(
     await within(screen.getByLabelText("试运行与日志")).findByText("交付"),
   );
-  expect(screen.queryByRole("button", { name: "冻结 交付 的输出" })).toBeNull();
+  expect(
+    screen.queryByRole("button", { name: "用 交付 的结果测试后续步骤" }),
+  ).toBeNull();
 });
 
 test("subflow trials warn about possible calls, frozen false travels intact to the next node", async () => {
@@ -351,12 +376,12 @@ test("subflow trials warn about possible calls, frozen false travels intact to t
   fireEvent.click(
     await within(screen.getByLabelText("试运行与日志")).findByText("余量"),
   );
-  click("冻结 余量 的输出");
+  click("用 余量 的结果测试后续步骤");
   click("配置 余量");
-  click("仅测本节点");
+  click("只试这一步");
   expect(screen.getByText(/可能调用智能体或 MCP/)).toBeVisible();
   click("配置 交付");
-  click("仅测本节点");
+  click("只试这一步");
   expect(screen.queryByText(/可能调用智能体或 MCP/)).toBeNull();
   const value = screen.getByLabelText("send");
   expect(value).toHaveValue("false");
@@ -390,21 +415,21 @@ test("frozen results from opposite branches cannot be mixed in one merge trial",
       },
     },
     trial,
-    { ...draft, graph: template("shipping") },
+    { ...draft, graph: exampleGraph("shipping") },
   );
   const panel = () => within(screen.getByLabelText("试运行与日志"));
   fireEvent.click(await panel().findByText("整箱说明"));
-  click("冻结 整箱说明 的输出");
+  click("用 整箱说明 的结果测试后续步骤");
   fireEvent.change(panel().getByLabelText("查看试跑"), {
     target: { value: second.id },
   });
   fireEvent.click(await panel().findByText("包装建议"));
-  click("冻结 包装建议 的输出");
+  click("用 包装建议 的结果测试后续步骤");
   click("配置 汇合分支");
-  click("仅测本节点");
-  expect(panel().getByText(/两条分支都已冻结/)).toBeVisible();
+  click("只试这一步");
+  expect(panel().getByText(/两条分支都有样例/)).toBeVisible();
   expect(panel().getByRole("button", { name: "开始试跑" })).toBeDisabled();
-  click("解冻 整箱说明");
+  click("取消使用 整箱说明");
   expect(panel().getByLabelText("是")).toHaveValue("补充填充物");
   expect(panel().getByLabelText("否")).toHaveValue("");
   click("开始试跑");
@@ -415,4 +440,122 @@ test("frozen results from opposite branches cannot be mixed in one merge trial",
       expect.objectContaining({ inputs: { yes: "补充填充物" } }),
     ),
   );
+});
+
+test("publishing refetches just-finished trials and keeps the reviewed result fixed", async () => {
+  const current = {
+    ...trial,
+    id: "proof-02",
+    inputs: { stock: 10, reserved: 3 },
+    result: "count · 10",
+  };
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  const responses: Record<string, unknown> = {
+    "/workflows/drafts/price/trials": [trial],
+    "/tasks/proof-02": {
+      id: current.id,
+      status: "succeeded",
+      workflow_steps: [{ ...balance, status: "skipped" }],
+    },
+  };
+  const request = launch([source], responses, trial, draft, client);
+  const logs = screen.getByLabelText("试运行与日志");
+  await within(logs).findByText("库存");
+  responses["/workflows/drafts/price/trials"] = [current, trial];
+  click("发布");
+  const dialog = within(
+    await screen.findByRole("dialog", { name: "确认发布" }),
+  );
+  const proof = await dialog.findByLabelText("选择成功的完整试跑");
+  expect(proof).toHaveValue("proof-02");
+  expect(await dialog.findByText("本次试跑跳过的步骤 · 余量")).toBeVisible();
+
+  const other = { ...current, id: "proof-03", result: "count · 50" };
+  client.setQueryData(["workflow-runs", draft.id], [other, current, trial]);
+  await waitFor(() =>
+    expect(within(logs).getByLabelText("查看试跑")).toHaveValue("proof-03"),
+  );
+  expect(proof).toHaveValue("proof-02");
+  expect(dialog.getByText("count · 10")).toBeVisible();
+  await waitFor(() =>
+    expect(
+      dialog.getByRole("button", { name: "确认发布到我的工作流" }),
+    ).toBeEnabled(),
+  );
+  fireEvent.click(dialog.getByRole("button", { name: "确认发布到我的工作流" }));
+  await waitFor(() =>
+    expect(request).toHaveBeenCalledWith(
+      "/workflows/drafts/price/publish",
+      "POST",
+      { proof_id: "proof-02", revision: draft.revision },
+    ),
+  );
+});
+
+test("the release opens with the selected eligible run and allows switching proof", async () => {
+  const newer = { ...trial, id: "proof-02", result: "count · 12" };
+  const fake = {
+    "/workflows/drafts/price/trials": [newer, trial],
+    "/tasks/proof-02": {
+      id: newer.id,
+      status: newer.status,
+      workflow_steps: [balance],
+    },
+  };
+  launch([source], fake);
+  const logs = within(screen.getByLabelText("试运行与日志"));
+  const choice = await logs.findByLabelText("查看试跑");
+  fireEvent.change(choice, { target: { value: trial.id } });
+  await logs.findByText("库存");
+  click("发布");
+  const dialog = within(
+    await screen.findByRole("dialog", { name: "确认发布" }),
+  );
+  const selection = await dialog.findByLabelText("选择成功的完整试跑");
+  expect(selection).toHaveValue("proof-01");
+  expect(await dialog.findByText("本次试跑跳过的步骤 · 无")).toBeVisible();
+  fireEvent.change(selection, { target: { value: newer.id } });
+  expect(await dialog.findByText("count · 12")).toBeVisible();
+});
+
+test("a failed refresh does not authorize a cached proof, and retry works", async () => {
+  let unavailable = false;
+  const request = launch([source], {
+    get "/workflows/drafts/price/trials"() {
+      if (unavailable) throw new Error("试跑列表暂不可用");
+      return [trial];
+    },
+  });
+  await within(screen.getByLabelText("试运行与日志")).findByText("库存");
+  unavailable = true;
+  click("发布");
+  expect(await screen.findByText("试跑列表暂不可用")).toBeVisible();
+  expect(screen.queryByRole("dialog", { name: "确认发布" })).toBeNull();
+  expect(request.mock.calls.some(([path]) => path.endsWith("/publish"))).toBe(
+    false,
+  );
+  unavailable = false;
+  click("发布");
+  const dialog = within(
+    await screen.findByRole("dialog", { name: "确认发布" }),
+  );
+  expect(await dialog.findByLabelText("选择成功的完整试跑")).toHaveValue(
+    trial.id,
+  );
+});
+
+test("keeping a result never suggests the producing step will be skipped when retested", async () => {
+  launch([source, balance]);
+  const panel = () => within(screen.getByLabelText("试运行与日志"));
+  fireEvent.click(await panel().findByText("余量"));
+  click("用 余量 的结果测试后续步骤");
+  click("配置 余量");
+  click("只试这一步");
+  expect(panel().getByText(/本次不使用已选样例/)).toBeVisible();
+  expect(panel().getByText(/会重新执行「余量」/)).toBeVisible();
+  click("试运行");
+  expect(panel().getByText(/可编辑项默认沿用上次输入/)).toBeVisible();
+  expect(panel().getByText(/本次不使用已选样例/)).toBeVisible();
 });

@@ -70,10 +70,14 @@ export function ReceiptFields({
     return null;
   }
   return (
-    <section className="mt-2 space-y-1 rounded-lg border p-2 text-xs">
-      <strong>从 {source.name} 的回执提取</strong>
+    <details className="mt-2 space-y-1 rounded-lg border p-2 text-xs">
+      <summary className="cursor-pointer font-medium">
+        选择「{source.name}」返回的数据供下一步使用
+      </summary>
       {raw.length > 4000 && (
-        <p>回执超过单测输入上限。可添加提取节点，再用较短的样例测试。</p>
+        <p>
+          返回内容太长，无法直接填入。选好要用的字段后，请用较短的样例测试。
+        </p>
       )}
       {fields.map(([key, kind]) => (
         <button
@@ -88,12 +92,17 @@ export function ReceiptFields({
               {key}
             </code>
             <span className="block truncate text-muted-foreground">
-              {typeNames[kind]} · {String(data[key])}
+              {typeNames[kind]} ·{" "}
+              {typeof data[key] === "boolean"
+                ? data[key]
+                  ? "是"
+                  : "否"
+                : String(data[key])}
             </span>
           </div>
           <span className="text-primary">用于下一步</span>
         </button>
       ))}
-    </section>
+    </details>
   );
 }

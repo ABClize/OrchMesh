@@ -291,7 +291,8 @@ async def discover_workflows(
 ) -> dict:
     """Find callable published workflows by name or ID, including required inputs.
 
-    Browse with an empty query. Discovery never starts a run.
+    An empty query lists available workflows. Follow next_offset for more.
+    If only titles fit in the result, search by title to get the inputs and IDs.
     """
     from .workflow_catalog import discover
 

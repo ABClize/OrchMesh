@@ -1,5 +1,6 @@
 """The public decisions a task owner can make and the cards that request them."""
 
+import json
 from dataclasses import dataclass
 from typing import Annotated, Literal
 
@@ -15,6 +16,17 @@ class ApprovalDecision:
     operation_id: str
     approved: bool
     reason: str
+    # Workflow errors can be shared. Keep owner notes in the private reply.
+    public_denial: str = "审批被拒绝或已过期，未执行。"
+
+    @property
+    def denial_message(self) -> str:
+        message = self.public_denial
+        if self.reason:
+            message += "以下是拒绝备注，仅供参考。" + json.dumps(
+                self.reason, ensure_ascii=False
+            )
+        return message
 
 
 class StrictInput(BaseModel):
@@ -90,6 +102,15 @@ class ApprovalCard(Card):
     arguments: str
 
 
+class WorkflowReviewCard(Card):
+    kind: Literal["workflow_review"]
+    deadline: float
+    title: str
+    instruction: str
+    report: str
+    context: dict[str, str | int | bool] = Field(default_factory=dict)
+
+
 class ReviewCard(Card):
     kind: Literal["review"]
     tool: str
@@ -97,7 +118,8 @@ class ReviewCard(Card):
 
 
 HumanAction = Annotated[
-    QuestionCard | ApprovalCard | ReviewCard, Field(discriminator="kind")
+    QuestionCard | ApprovalCard | ReviewCard | WorkflowReviewCard,
+    Field(discriminator="kind"),
 ]
 
 
@@ -115,3 +137,4 @@ class OperationNotice(BaseModel):
     tool: str
     registered_at: float
     acknowledged: bool
+    receipt_recorded: bool = False

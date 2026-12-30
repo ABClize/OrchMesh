@@ -197,6 +197,11 @@ async def export_draft(
         result["successful_trials"] = (
             await trial_previews(session, agent) if current else []
         )
+        result["published_has_mcp"] = bool(
+            published
+            and published.agent_id == agent.id
+            and published.definition.get("mcps")
+        )
         result["mcp_names"] = [b["name"] for b in frozen["mcps"]] if frozen else []
     return result
 

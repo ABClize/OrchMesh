@@ -7,8 +7,15 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..storage import AgentDefinition, AgentVersion, Skill, SkillInstallation, User
-from .skills import BUILTIN_PROTECTED
+from ..storage import (
+    AgentDefinition,
+    AgentVersion,
+    Skill,
+    SkillInstallation,
+    SkillRevision,
+    User,
+)
+from .skills import BUILTIN_PROTECTED, SKILL_TITLE
 
 
 async def install_defaults(session: AsyncSession, user: User) -> None:
@@ -70,15 +77,30 @@ def router(auth, db):
                 )
             )
             catalog = {
-                s.id: s
-                for s in await session.scalars(
-                    select(Skill).where(Skill.id.in_([e.skill_id for e in entries]))
+                row.id: row
+                for row in await session.execute(
+                    select(
+                        Skill.id,
+                        Skill.name,
+                        Skill.revision,
+                        Skill.description,
+                        Skill.enabled,
+                        Skill.builtin,
+                        SKILL_TITLE,
+                    )
+                    .join(SkillRevision, Skill.revision == SkillRevision.id)
+                    .where(Skill.id.in_([e.skill_id for e in entries]))
                 )
             }
             bindings = await personal_bindings(session, user.id)
             return [
                 {
                     "id": entry.skill_id,
+                    **(
+                        {"title": catalog[entry.skill_id].title}
+                        if entry.skill_id in catalog and catalog[entry.skill_id].title
+                        else {}
+                    ),
                     "name": catalog[entry.skill_id].name
                     if entry.skill_id in catalog
                     else entry.name,

@@ -5,6 +5,7 @@ import socket
 import uuid
 from contextlib import aclosing, asynccontextmanager
 from dataclasses import replace
+from types import SimpleNamespace
 
 import pytest
 import uvicorn
@@ -12,6 +13,7 @@ from conftest import authenticated
 from mcp.server import MCPServer
 from pydantic_ai import ModelRetry
 from pydantic_ai.mcp import MCPToolset
+from pydantic_ai.tools import ToolDefinition
 from scenarios import admit, configure, start
 from sqlalchemy import select
 from starlette.responses import PlainTextResponse
@@ -28,6 +30,7 @@ from orchmesh.platform.remote_tools import (
     local_schema,
     profiles,
     public_name,
+    search_catalog,
     tool,
 )
 from orchmesh.platform.tool_errors import PlatformToolError
@@ -400,12 +403,6 @@ async def test_local_endpoint_is_unreachable_without_server_trust(app):
 
 
 def test_search_matches_chinese_phrases_inside_descriptions_and_keeps_latin_tokens():
-    from types import SimpleNamespace
-
-    from pydantic_ai.tools import ToolDefinition
-
-    from orchmesh.platform.remote_tools import search_catalog
-
     ctx = SimpleNamespace(discovered_tool_names=set())
     weather = ToolDefinition(name="mcp__store__weather", description="查询地区天气。")
     receipt = ToolDefinition(
@@ -418,6 +415,27 @@ def test_search_matches_chinese_phrases_inside_descriptions_and_keeps_latin_toke
     assert search_catalog(ctx, ["wea"], tools) == []
     ctx.discovered_tool_names.add(receipt.name)
     assert search_catalog(ctx, ["store", "物流"], tools) == [weather.name, receipt.name]
+
+
+def test_deferred_tool_with_more_distinct_chinese_matches_survives_the_cutoff():
+    ctx = SimpleNamespace(discovered_tool_names=set())
+    tools = [
+        ToolDefinition(name=f"mcp__warehouse__item_{n}", description="盘点库存数量。")
+        for n in range(MAX_SEARCH_RESULTS)
+    ]
+    handover = ToolDefinition(
+        name="mcp__warehouse__handover", description="核对早班装车情况和交接单。"
+    )
+    queries = ["库存 库存", "库存", "早班 交接"]
+    for catalog in (tools + [handover], [handover] + tools):
+        result = search_catalog(ctx, queries, catalog)
+        assert result == [handover.name, *(t.name for t in tools[:-1])]
+
+    ctx.discovered_tool_names.add(handover.name)
+    assert search_catalog(ctx, queries, tools + [handover]) == [t.name for t in tools]
+    assert search_catalog(ctx, [*queries, handover.name], tools + [handover])[0] == (
+        handover.name
+    )
 
 
 async def test_unprobed_and_failed_catalogs_never_contact_the_server_during_discovery(
@@ -589,13 +607,45 @@ async def test_catalog_refresh_does_not_change_a_tasks_grant(app, monkeypatch, l
             assert await session.scalar(select(Operation)) is None
 
 
+def test_search_exact_remote_names_survive_mixed_queries_and_the_result_limit():
+    ctx = SimpleNamespace(discovered_tool_names=set())
+    generic = [
+        ToolDefinition(name=f"mcp__store__summary_{n}", description="签收回执和应收。")
+        for n in range(MAX_SEARCH_RESULTS)
+    ]
+    lookup = ToolDefinition(name="mcp__store__receivable", description="按订单查发票。")
+    proof = ToolDefinition(
+        name="mcp__store__delivery_proof", description="按订单查物流。"
+    )
+    queries = [" receivable ", "DELIVERY_PROOF", "应收", "签收 回执"]
+    for catalog in (generic + [proof, lookup], [lookup, proof] + generic):
+        result = search_catalog(ctx, queries, catalog)
+        assert len(result) == MAX_SEARCH_RESULTS
+        assert set(result[:2]) == {lookup.name, proof.name}
+        assert search_catalog(ctx, ["receiv"], catalog) == []
+        # Exact qualified names take precedence even over an undiscovered alias.
+        ctx.discovered_tool_names.add(generic[-1].name)
+        assert (
+            search_catalog(ctx, queries + [generic[-1].name], catalog)[0]
+            == generic[-1].name
+        )
+
+
+def test_search_short_name_keeps_connections_separate_and_handles_nested_separators():
+    first, second = "mcp__a__check__stock", "mcp__b__check__stock"
+    ctx = SimpleNamespace(discovered_tool_names={first})
+    catalog = [
+        ToolDefinition(name="mcp__other__report", description="查询库存。"),
+        ToolDefinition(name=first),
+        ToolDefinition(name=second),
+    ]
+    found = search_catalog(ctx, ["库存", "check__stock"], catalog)
+    assert found[:2] == [second, first]
+    assert search_catalog(ctx, ["stock", "库存"], catalog)[0] == catalog[0].name
+    assert first not in search_catalog(ctx, [first], [catalog[-1]])
+
+
 def test_catalog_limits_and_exact_search():
-    from types import SimpleNamespace
-
-    from pydantic_ai.tools import ToolDefinition
-
-    from orchmesh.platform.remote_tools import search_catalog
-
     ctx = SimpleNamespace(discovered_tool_names=set())
     tools = [ToolDefinition(name=f"mcp__store__tool_{n}") for n in range(20)]
     assert len(search_catalog(ctx, ["store"], tools)) == MAX_SEARCH_RESULTS

@@ -16,19 +16,8 @@ if TYPE_CHECKING:
 
 def interface(release: "Release") -> Subflow:
     graph = release.graph
-    if graph:
-        inputs = next(n.inputs for n in graph.nodes if n.operation == "input")
-        outputs = output_types(graph, release.target)
-    else:
-        inputs = {"cups": "quantity", "capacity": "quantity"}
-        outputs = {
-            name: "integer" for name in ("boxes", "last_box_cups", "empty_slots")
-        }
-        if release.workflow_id == "shipping":
-            inputs["warehouse"] = "text"
-            outputs.update(
-                available_boxes="integer", sufficient="boolean", advice="text"
-            )
+    inputs = next(n.inputs for n in graph.nodes if n.operation == "input")
+    outputs = output_types(graph, release.target)
     return Subflow.model_validate(
         dict(
             workflow_id=release.workflow_id,
@@ -41,29 +30,26 @@ def interface(release: "Release") -> Subflow:
 
 
 async def _published(session, owner, ref: Subflow) -> "Release":
-    from .workflow_catalog import PACKING, Release, current_version
+    from .workflow_catalog import current_version, read_release
 
-    if ref.workflow_id == PACKING.workflow_id:
-        child = PACKING
-    else:
-        live = await current_version(session, owner, ref.workflow_id)
-        if not live:
-            raise HTTPException(409, "子流程已下架或不可用。")
-        row = (
-            live
-            if live.id == ref.version_id
-            else await session.scalar(
-                select(WorkflowVersion).where(
-                    WorkflowVersion.owner_id == owner,
-                    WorkflowVersion.workflow_id == ref.workflow_id,
-                    WorkflowVersion.id == ref.version_id,
-                )
+    live = await current_version(session, owner, ref.workflow_id)
+    if not live:
+        raise HTTPException(409, "子流程已下架或不可用。")
+    row = (
+        live
+        if live.id == ref.version_id
+        else await session.scalar(
+            select(WorkflowVersion).where(
+                WorkflowVersion.owner_id == owner,
+                WorkflowVersion.workflow_id == ref.workflow_id,
+                WorkflowVersion.id == ref.version_id,
             )
         )
-        if not row:
-            raise HTTPException(409, "找不到该子流程的发布版本。")
-        child = Release.model_validate(row.definition)
-    if child.scope != "whole" or interface(child) != ref:
+    )
+    if not row:
+        raise HTTPException(409, "找不到该子流程的发布版本。")
+    child = read_release(row)
+    if not child or child.scope != "whole" or interface(child) != ref:
         raise HTTPException(409, "子流程版本或字段不匹配，请重新选择。")
     return child
 
@@ -86,7 +72,7 @@ async def snapshot(
         for node in flow.nodes:
             if node.operation != "subflow":
                 continue
-            ref = flow.graph.get(node.id).subflow if flow.graph else None
+            ref = flow.graph.get(node.id).subflow
             if not ref:
                 raise HTTPException(422, "子流程未绑定。")
             child = await _published(session, owner, ref)
@@ -139,13 +125,12 @@ async def recheck(session, owner, spec: dict) -> None:
 
 
 async def reusable(session, owner, key: str) -> list[Subflow]:
-    from .workflow_catalog import PACKING, Release, published, workflow_info
+    from .workflow_catalog import published, workflow_info
 
-    choices = [interface(PACKING)]
-    for row in await published(session, owner):
-        if row.workflow_id == key:
+    choices: list[Subflow] = []
+    for release in await published(session, owner):
+        if release.workflow_id == key:
             continue
-        release = Release.model_validate(row.definition)
         status = await workflow_info(session, owner, release, exclude=key)
         if status.available:
             choices.append(interface(release))

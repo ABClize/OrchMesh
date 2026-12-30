@@ -30,6 +30,8 @@ class Scenario:
         if "lookup" not in seen:
             return call("lookup", "search_tools", queries=["签收凭证"])
         if "ship" not in seen:
+            if order == "SOLO":
+                return call("ship", REMOTE, order="committed-error")
             calls = [ask("city"), call("ship", REMOTE, order=order)]
             if order == "ALLOW":
                 calls.append(call("duplicate", REMOTE, order=order))
@@ -110,6 +112,7 @@ def run(pg, data, model, remote):
         assert submit(app, tid, question, EAST) == 200
         assert app.wait(cid, tid)["result"] == "DONE"
         seen = model.scenario.done["DENY"]
+        assert "用户已在审批卡上拒绝" in seen["ship"]
         assert "DRAFT_ONLY" in seen["ship"] and "APPROVAL_DENIED" in seen["repeat"]
         assert not effects and not app.get(f"conversations/{cid}")["notices"]
         print(
@@ -234,6 +237,41 @@ def run(pg, data, model, remote):
         assert effects == ["ALLOW", "hold"]
         print("PASS connection withdrawn after approval, no dispatch")
 
+        # With only one approval, there is no sibling result to append.
+        # Persist the switch to review even though the history head is unchanged.
+        app.client.put(
+            f"mcp/{dest}/state", json={"id": dest, "enabled": True}
+        ).raise_for_status()
+        cid, tid = app.start("SOLO", "solo")
+        approval = pending(app, cid, tid)["approval"]
+        calls = len(model.requests)
+        assert submit(app, tid, approval, YES) == 200
+        review = until(
+            lambda: next(
+                (
+                    a
+                    for a in app.get(f"tasks/{tid}")["actions"]
+                    if a["kind"] == "review"
+                ),
+                None,
+            ),
+            "single approval switches to review",
+        )
+        assert review["call_id"] == approval["call_id"]
+        assert review["pause_id"] != approval["pause_id"]
+        assert effects.count("committed-error") == 1 and len(model.requests) == calls
+
+    dsn, db = connect(*pg)
+    with db, api(data, model, admin, dsn, overrides=env) as app:
+        assert pending(app, cid, tid) == {"review": review}
+        assert submit(app, tid, review, YES) == 422
+        assert submit(app, tid, review, ACK) == 200
+        assert app.wait(cid, tid)["result"] == "DONE"
+        assert "unknown" in model.scenario.done["SOLO"]["ship"]
+        assert effects.count("committed-error") == 1
+        check_notice(app, cid, tid, review, acknowledged=True)
+        print("PASS single approval, missing receipt, restart, review without resend")
+
     # The test endpoint commits then errors. A simultaneous question must not
     # make its missing receipt disappear when the pause closes.
     env = {**journal_env(url), "ORCHMESH_QUESTION_TIMEOUT": "4"}
@@ -251,7 +289,7 @@ def run(pg, data, model, remote):
             ended = app.wait(cid, tid, end)
             assert not ended["actions"] and not ended["reasons"]
             check_notice(app, cid, tid, items["review"], acknowledged=False)
-        assert effects == ["ALLOW", "hold", "committed-error", "committed-error"]
+        assert effects == ["ALLOW", "hold"] + ["committed-error"] * 3
         print("PASS warnings survive cancellation and question timeout")
 
         # The trusted lookup runs before the human answers. A successful

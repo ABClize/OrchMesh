@@ -1,13 +1,13 @@
+import { skillTitle } from "@/features/skills/catalog";
 import { useState, useRef, type RefObject } from "react";
 import {
   ArrowRightFromLine,
   ArrowRightToLine,
-  Boxes,
+  ClipboardCheck,
   Braces,
   Plug,
   Calculator,
   ChevronRight,
-  FileText,
   GitBranch,
   GitMerge,
   PanelLeftClose,
@@ -35,36 +35,29 @@ import {
   presetOp,
   type Preset,
 } from "./resourcePicker";
-import { descriptions, titles } from "./nodes";
+import { commonSteps, descriptions, titles } from "./nodes";
 
 const families: [string, Operation[]][] = [
-  ["输入与输出", ["input", "output"]],
-  ["智能体", ["agent", "stock", "packaging"]],
+  ["常用步骤", commonSteps],
   ["工作流", ["subflow"]],
   ["工具", ["mcp", "extract"]],
-  ["数据处理", ["text", "math", "pack", "full"]],
-  ["流程控制", ["condition", "merge"]],
+  ["数据处理", ["text", "math"]],
+  ["流程控制", ["merge"]],
   ["标注", ["note"]],
 ];
 
 export const componentMime = "application/x-orchmesh-component";
 
 export function ComponentIcon({ operation }: { operation: Operation }) {
-  if (
-    operation === "agent" ||
-    operation === "stock" ||
-    operation === "packaging"
-  )
-    return <EntityIcon kind="agent" />;
+  if (operation === "agent") return <EntityIcon kind="agent" />;
   const icons = {
     input: ArrowRightFromLine,
+    human: ClipboardCheck,
     output: ArrowRightToLine,
     condition: GitBranch,
     merge: GitMerge,
     math: Calculator,
     text: TextCursorInput,
-    full: FileText,
-    pack: Boxes,
     mcp: Plug,
     extract: Braces,
     note: StickyNote,
@@ -101,10 +94,12 @@ export function CanvasLibrary({
   hide: () => void;
   locked: boolean;
 }) {
+  const [advanced, toggleAdvanced] = useState(false);
   const [filter, change] = useState("");
   const [folded, fold] = useState<string[]>([]);
   const query = filter.trim().toLowerCase();
   const { resources, options: tools, onConnect, error } = useResources();
+  const expandedLibrary = advanced || !!query || !!options;
   const prefs = useLibraryPreferences();
   const [tab, switchTab] = useState<"all" | "favorites" | "recent">("all");
   const listRef = useRef<HTMLElement>(null);
@@ -365,7 +360,21 @@ export function CanvasLibrary({
           )
         ) : (
           <>
-            {!!found.flows.length && (
+            {matches
+              .find((g) => g.name === "常用步骤")
+              ?.list.map(({ op, port }) => row(op, port))}
+            {!query && !options && (
+              <button
+                type="button"
+                className="omf-category"
+                aria-expanded={advanced}
+                onClick={() => toggleAdvanced(!advanced)}
+              >
+                <ChevronRight size={14} />
+                高级组件
+              </button>
+            )}
+            {expandedLibrary && !!found.flows.length && (
               <details
                 className="omf-family"
                 open={!!query || found.flows.length <= 3}
@@ -387,68 +396,70 @@ export function CanvasLibrary({
                 {found.agents.map((a) => item(agentPreset(a)))}
               </details>
             )}
-            {(!!found.servers.size ||
-              !!found.assistants.length ||
-              (!query && onConnect && !options)) && (
-              <div className="omf-resources">
-                <div className="omf-category">
-                  <Plug size={14} />
-                  MCP{" "}
-                  {onConnect && !options && (
+            {expandedLibrary &&
+              (!!found.servers.size ||
+                !!found.assistants.length ||
+                (!query && onConnect && !options)) && (
+                <div className="omf-resources">
+                  <div className="omf-category">
+                    <Plug size={14} />
+                    MCP{" "}
+                    {onConnect && !options && (
+                      <button
+                        className="ml-auto flex items-center gap-1 text-primary"
+                        disabled={locked}
+                        onClick={connect}
+                      >
+                        <Plus size={12} />
+                        {tools.length ? "管理连接" : "添加连接"}
+                      </button>
+                    )}
+                  </div>
+                  {Array.from(found.servers, ([name, items]) => (
+                    <details
+                      key={name}
+                      className="omf-family omf-server"
+                      open={
+                        !!query ||
+                        (found.servers.size === 1 && items.length <= 4)
+                      }
+                    >
+                      <summary>
+                        <span className="truncate">{name}</span>
+                        <small>{items.length}</small>
+                      </summary>
+                      {items.map((tool) => item(toolPreset(tool)))}
+                    </details>
+                  ))}
+                  {!!found.assistants.length && (
+                    <details className="omf-family" open={!!query}>
+                      <summary>
+                        由助手按需调用 <small>{found.assistants.length}</small>
+                      </summary>
+                      {found.assistants.map((a) =>
+                        item(
+                          agentPreset(a),
+                          "由 " + a.name + " 按需调用 MCP",
+                          Object.keys(
+                            resources?.agents.find(
+                              (v) => v.version_id === a.published_version,
+                            )?.connections ?? {},
+                          ).join("、"),
+                        ),
+                      )}
+                    </details>
+                  )}
+                  {!tools.length && !query && !options && onConnect && (
                     <button
-                      className="ml-auto flex items-center gap-1 text-primary"
                       disabled={locked}
+                      className="omf-help text-left"
                       onClick={connect}
                     >
-                      <Plus size={12} />
-                      {tools.length ? "管理连接" : "添加连接"}
+                      添加或检测个人连接后，工具会显示在这里。
                     </button>
                   )}
                 </div>
-                {Array.from(found.servers, ([name, items]) => (
-                  <details
-                    key={name}
-                    className="omf-family omf-server"
-                    open={
-                      !!query || (found.servers.size === 1 && items.length <= 4)
-                    }
-                  >
-                    <summary>
-                      <span className="truncate">{name}</span>
-                      <small>{items.length}</small>
-                    </summary>
-                    {items.map((tool) => item(toolPreset(tool)))}
-                  </details>
-                ))}
-                {!!found.assistants.length && (
-                  <details className="omf-family" open={!!query}>
-                    <summary>
-                      由助手按需调用 <small>{found.assistants.length}</small>
-                    </summary>
-                    {found.assistants.map((a) =>
-                      item(
-                        agentPreset(a),
-                        "由 " + a.name + " 按需调用 MCP",
-                        Object.keys(
-                          resources?.agents.find(
-                            (v) => v.version_id === a.published_version,
-                          )?.connections ?? {},
-                        ).join("、"),
-                      ),
-                    )}
-                  </details>
-                )}
-                {!tools.length && !query && !options && onConnect && (
-                  <button
-                    disabled={locked}
-                    className="omf-help text-left"
-                    onClick={connect}
-                  >
-                    添加或检测个人连接后，工具会显示在这里。
-                  </button>
-                )}
-              </div>
-            )}
+              )}
             {!!skills.length && (
               <details className="omf-family" open={!!query}>
                 <summary>
@@ -461,13 +472,13 @@ export function CanvasLibrary({
                       className="flex items-center gap-2"
                     >
                       <EntityIcon kind="skill" />
-                      <span className="truncate">{skill.name}</span>
+                      <span className="truncate">{skillTitle(skill)}</span>
                     </div>
                     {available.length ? (
                       available.map((a) =>
                         item(
                           agentPreset(a),
-                          "使用 " + skill.name + " · " + a.name,
+                          "使用 " + skillTitle(skill) + " · " + a.name,
                         ),
                       )
                     ) : (
@@ -489,29 +500,32 @@ export function CanvasLibrary({
                 没有匹配的组件
               </p>
             )}
-            {matches.map(({ name, list }) => {
-              const expanded = !!query || !folded.includes(name);
-              return (
-                <div key={name}>
-                  <button
-                    className="omf-category"
-                    aria-expanded={expanded}
-                    disabled={!!query}
-                    onClick={() =>
-                      fold(
-                        expanded
-                          ? [...folded, name]
-                          : folded.filter((k) => k !== name),
-                      )
-                    }
-                  >
-                    <ChevronRight size={14} />
-                    {name}
-                  </button>
-                  {expanded && list.map(({ op, port }) => row(op, port))}
-                </div>
-              );
-            })}
+            {expandedLibrary &&
+              matches
+                .filter((g) => g.name !== "常用步骤")
+                .map(({ name, list }) => {
+                  const expanded = !!query || !folded.includes(name);
+                  return (
+                    <div key={name}>
+                      <button
+                        className="omf-category"
+                        aria-expanded={expanded}
+                        disabled={!!query}
+                        onClick={() =>
+                          fold(
+                            expanded
+                              ? [...folded, name]
+                              : folded.filter((k) => k !== name),
+                          )
+                        }
+                      >
+                        <ChevronRight size={14} />
+                        {name}
+                      </button>
+                      {expanded && list.map(({ op, port }) => row(op, port))}
+                    </div>
+                  );
+                })}
           </>
         )}
       </section>

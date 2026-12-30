@@ -20,11 +20,16 @@ from ..storage import (
 )
 from . import workflow_resources, workflow_subflows, workflow_tools
 from .admission import admission_session, conversation_model
-from .delivery import available_deliveries
 from .operations import identity
 from .publication import active_agent
 from .revocation import stop_affected
-from .workflow_catalog import Release, current_version, enqueue_workflow
+from .workflow_catalog import (
+    CURRENT_FORMAT,
+    Release,
+    current_version,
+    enqueue_workflow,
+    read_release,
+)
 from .workflow_dependencies import resolve
 from .workflow_graph import Scope, WorkflowGraph, WorkflowTool, compile_graph
 
@@ -98,10 +103,30 @@ async def current(session, row):
     return await current_version(session, row.owner_id, row.id)
 
 
+def inactive_document(row: WorkflowDraft) -> DraftDocument | DraftSummary:
+    """Retiring or restoring a draft must work even after a node type is removed."""
+    state = summary(row, None)
+    try:
+        graph = WorkflowGraph.model_validate(row.graph)
+    except ValidationError:
+        return state
+    return DraftDocument(**state.model_dump(), graph=graph)
+
+
+def stored_graph(raw):
+    try:
+        return WorkflowGraph.model_validate(raw)
+    except ValidationError as exc:
+        raise HTTPException(
+            409, "当前版本无法打开这个工作流，请用现有组件重新创建。"
+        ) from exc
+
+
 async def document(session, row):
     live = await current(session, row)
     return DraftDocument(
-        **summary(row, live.id if live else None).model_dump(), graph=row.graph
+        **summary(row, live.id if live else None).model_dump(),
+        graph=stored_graph(row.graph),
     )
 
 
@@ -118,6 +143,7 @@ class WorkflowTrialRequest(Revision):
 
 
 class WorkflowTrial(BaseModel):
+    current_format: bool
     id: str
     candidate_id: str
     conversation_id: str
@@ -155,10 +181,17 @@ def trials(owner, key):
     )
 
 
+def current_format(task: Task) -> bool:
+    return (
+        task.inputs.execution_spec["workflow"].get("format_version") == CURRENT_FORMAT
+    )
+
+
 def trial_info(task: Task):
     body = task.inputs.request_body["trial_request"]
     outcome = task.resolution or {}
     return WorkflowTrial(
+        current_format=current_format(task),
         id=task.id,
         candidate_id=task.workflow_version_id or "",
         conversation_id=task.conversation_id,
@@ -202,18 +235,13 @@ async def check_bindings(session, owner, release: Release):
                     409, f"{node.name}绑定的版本不可用，请选择已发布版本。"
                 )
         try:
-            version, _, grants[node.id] = await resolve(
+            _, _, grants[node.id] = await resolve(
                 session, owner, binding.model_dump(), admitted=False
             )
         except (HTTPException, ValueError):
             raise HTTPException(
                 409, f"{node.name}的版本、技能或 MCP 授权不可用，请重新检查。"
             ) from None
-        base = version.definition
-        if node.operation == "stock" and "structured" not in available_deliveries(
-            base.get("tools"), base.get("mcps")
-        ):
-            raise HTTPException(422, "库存助手需要交付可验证的结构化原件。")
     return grants
 
 
@@ -241,7 +269,7 @@ async def start_trial(manager, session, owner, key, body: WorkflowTrialRequest):
         raise HTTPException(409, "请先恢复工作流。")
     try:
         release = compile_graph(
-            WorkflowGraph.model_validate(row.graph),
+            stored_graph(row.graph),
             key,
             row.candidate_id,
             scope=body.scope,
@@ -386,7 +414,7 @@ def router(auth, manager):
                     raise HTTPException(409, "版本已变化，请重新核对。")
                 graph = live.definition["graph"]
             value = await workflow_tools.grant(
-                session, user.id, key, WorkflowGraph.model_validate(graph), body
+                session, user.id, key, stored_graph(graph), body
             )
             return workflow_tools.WorkflowAccess.model_validate(value)
 
@@ -440,7 +468,7 @@ def router(auth, manager):
             if row.archived:
                 raise HTTPException(409, "请先恢复已归档的工作流。")
             if body.reset or executable(body.graph) != executable(
-                WorkflowGraph.model_validate(row.graph)
+                stored_graph(row.graph)
             ):
                 row.candidate_id = str(uuid.uuid4())
             row.graph = body.graph.model_dump(mode="json")
@@ -480,12 +508,13 @@ def router(auth, manager):
             return [
                 WorkflowSnapshot(
                     id=r.id,
-                    graph=r.definition["graph"],
+                    graph=release.graph,
                     current=r.current,
                     created_at=utc(r.created_at),
                     proof_id=r.proof_id,
                 )
                 for r in rows
+                if (release := read_release(r))
             ]
 
     @api.post("/{key}/publish")
@@ -503,11 +532,14 @@ def router(auth, manager):
             )
             if row.archived or not task or not task.trial:
                 raise HTTPException(409, "请选择当前草稿成功的整图试跑。")
+            if not current_format(task):
+                raise HTTPException(
+                    409, "试跑记录来自旧版，请重新试跑整个工作流后再发布。"
+                )
             release = Release.model_validate(task.inputs.execution_spec["workflow"])
-            graph = WorkflowGraph.model_validate(row.graph)
+            graph = stored_graph(row.graph)
             if (
                 release.scope != "whole"
-                or not release.graph
                 or release.workflow_id != key
                 or release.version_id != row.candidate_id
                 or executable(release.graph) != executable(graph)
@@ -547,7 +579,7 @@ def router(auth, manager):
     @api.post("/{key}/unpublish")
     async def unpublish(
         key: str, body: Revision, user: Annotated[User, Depends(auth.current_user)]
-    ) -> DraftDocument:
+    ) -> DraftDocument | DraftSummary:
         async with db.sessions.begin() as session:
             row = await owned(session, user.id, key, body.revision)
             live = await current_version(session, user.id, key, write=True)
@@ -559,12 +591,12 @@ def router(auth, manager):
             row.revision += 1
             row.updated_at = now_utc()
             await session.flush()
-            return await document(session, row)
+            return inactive_document(row)
 
     @api.post("/{key}/archive")
     async def archive(
         key: str, body: Revision, user: Annotated[User, Depends(auth.current_user)]
-    ) -> DraftDocument:
+    ) -> DraftDocument | DraftSummary:
         async with db.sessions.begin() as session:
             row = await owned(session, user.id, key, body.revision)
             if await current(session, row):
@@ -572,6 +604,6 @@ def router(auth, manager):
             row.archived = not row.archived
             row.revision += 1
             row.updated_at = now_utc()
-            return await document(session, row)
+            return inactive_document(row)
 
     return api

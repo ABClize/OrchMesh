@@ -12,10 +12,14 @@ import {
 import { EntityIcon } from "@/components/entity-icon";
 import { useLexicalComposerContext } from "@lexical/react/LexicalComposerContext";
 import { useEffect } from "react";
+import { skillTitle } from "@/features/skills/catalog";
 import { useCapabilities } from "./capabilities";
 import { referencedSkill, skillSegments } from "./skillTokens";
 
 export function SkillToken({ name }: { name: string }) {
+  const choices = useCapabilities()?.choices?.skills.filter(
+    (s) => s.name === name,
+  );
   return (
     <span
       data-skill-name={name}
@@ -23,7 +27,7 @@ export function SkillToken({ name }: { name: string }) {
       className="mx-0.5 inline-flex items-center gap-1 rounded-md border border-[color-mix(in_oklab,var(--entity-skill)_22%,transparent)] bg-[color-mix(in_oklab,var(--entity-skill)_10%,transparent)] px-1.5 py-0.5 align-baseline text-sm font-medium text-(--entity-skill)"
     >
       <EntityIcon kind="skill" size={14} />
-      {name}
+      {choices?.length === 1 ? skillTitle(choices[0]) : name}
     </span>
   );
 }

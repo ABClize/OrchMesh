@@ -122,3 +122,47 @@ test("sharing a reply requires an explicit choice per question card", async () =
     ),
   );
 });
+
+test("owner can review the actual report without authorizing any tool", async () => {
+  vi.mocked(platformRequest).mockResolvedValue({});
+  render(
+    <TaskActions
+      readOnly={false}
+      groups={[
+        {
+          ...task,
+          actions: [
+            {
+              kind: "workflow_review",
+              pause_id: "pause",
+              call_id: "human/review",
+              deadline: Date.now() + 60000,
+              title: "核对申请",
+              instruction: "核实金额",
+              report: "预算 12000 元",
+              context: { risk: "单价未核实", amount: 12000 },
+            },
+          ],
+        },
+      ]}
+    />,
+  );
+  expect(screen.getByText("预算 12000 元")).toBeTruthy();
+  expect(screen.getByText("单价未核实")).toBeTruthy();
+  expect(screen.getByText("12000")).toBeTruthy();
+  expect(screen.getByText("amount")).toBeTruthy();
+  expect(screen.queryByText(/申请金额（元）/)).toBeNull();
+  expect(screen.queryByText(/MCP 工具/)).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "通过复核" }));
+  await waitFor(() =>
+    expect(platformRequest).toHaveBeenCalledWith(
+      "/tasks/child-task/answers",
+      "POST",
+      {
+        call_id: "human/review",
+        pause_id: "pause",
+        answer: { kind: "approval", approved: true },
+      },
+    ),
+  );
+});

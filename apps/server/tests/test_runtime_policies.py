@@ -306,3 +306,39 @@ async def test_replayed_turn_appends_only_new_messages_and_keeps_the_store_revis
     with pytest.raises(ValueError):
         await history.save(None, task, task_only)
     log.save.assert_awaited_once()
+
+
+async def test_approved_call_can_pause_again_without_an_extra_message(monkeypatch):
+    from pydantic_ai.conversation_store import InMemoryConversationStore
+    from pydantic_ai.messages import ModelResponse, UserPromptPart
+
+    log = InMemoryConversationStore()
+    monkeypatch.setattr(history, "store", AsyncMock(return_value=log))
+    task = SimpleNamespace(session_id="chat", owner_id="owner")
+    call = ToolCallPart("mcp__books__review", {"order": "A"}, "c1")
+    messages = [ModelRequest([UserPromptPart("review")]), ModelResponse([call])]
+    approval = DeferredToolRequests(approvals=[call])
+    conversation = Conversation(
+        conversation_id="chat",
+        messages=messages,
+        new_message_index=0,
+        deferred_tool_requests=approval,
+    )
+    cursor = await history.save(None, task, conversation)
+    waiting = await history.load(None, task, resuming=True)
+    assert waiting.deferred_tool_requests == approval
+    review = DeferredToolRequests(
+        calls=[call], metadata={"c1": {"operation_id": "original"}}
+    )
+    waiting.deferred_tool_requests = review
+    await history.save(None, task, history.unpack(history.pack(waiting)))
+    restored = await history.load(None, task, resuming=True)
+    assert restored.deferred_tool_requests == review
+    assert restored.revision != waiting.revision
+    assert restored.messages == messages
+    assert (await log.read_record("chat")).head_id == cursor["head"]
+
+    # Empty final answers must still fail; a paused save is not a delivery.
+    restored.deferred_tool_requests = None
+    with pytest.raises(ValueError, match="No conversation entries"):
+        await history.save(None, task, restored)

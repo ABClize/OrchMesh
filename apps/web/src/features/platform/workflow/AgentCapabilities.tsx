@@ -1,3 +1,4 @@
+import { skillTitle, skillDescription } from "@/features/skills/catalog";
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
@@ -108,9 +109,19 @@ export function AgentCapabilities({
     ) : null;
   const automatic = pinned.skills.filter((s) => s.mode === "automatic").length;
   if (compact)
-    return pinned.skills.length ? (
+    return pinned.skills.length ||
+      Object.keys(pinned.connections ?? {}).length ? (
       <small>
-        可自动使用 {automatic} / {pinned.skills.length} 项技能
+        {pinned.skills.length > 0 && (
+          <>
+            可自动使用 {automatic} / {pinned.skills.length} 项技能{" "}
+          </>
+        )}
+        {Object.keys(pinned.connections ?? {}).map((name) => (
+          <span className="block truncate" key={name}>
+            MCP · {name}
+          </span>
+        ))}
       </small>
     ) : null;
   return (
@@ -124,7 +135,7 @@ export function AgentCapabilities({
             className="space-y-1 rounded-lg border p-2 text-xs [overflow-wrap:anywhere]"
           >
             <div className="flex flex-wrap justify-between gap-1">
-              <strong>{s.name}</strong>
+              <strong title={s.name}>{skillTitle(s)}</strong>
               <span
                 className={
                   s.mode === "automatic"
@@ -135,7 +146,7 @@ export function AgentCapabilities({
                 {modeLabel[s.mode]}
               </span>
             </div>
-            <p>{s.description}</p>
+            <p>{skillDescription(s)}</p>
             <Button
               size="xs"
               variant="link"

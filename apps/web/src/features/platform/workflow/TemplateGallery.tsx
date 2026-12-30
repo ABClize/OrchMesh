@@ -1,11 +1,11 @@
 import { useState } from "react";
 import {
   ArrowUpRight,
-  Boxes,
+  Bot,
+  ClipboardCheck,
   Calculator,
   GitBranch,
   LayoutTemplate,
-  PackageCheck,
   Plug,
   Users,
 } from "lucide-react";
@@ -22,8 +22,8 @@ import { Input } from "@/components/ui/input";
 import { starters, type Starter } from "./templates";
 
 const icons = {
-  packing: Boxes,
-  shipping: PackageCheck,
+  assistant: Bot,
+  approval: ClipboardCheck,
   quote: Calculator,
   alert: GitBranch,
   review: Users,

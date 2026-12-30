@@ -68,25 +68,38 @@ MAX_RECEIPT_BYTES = 1024 * 1024
 def search_catalog(
     ctx: RunContext, queries: Sequence[str], tools: Sequence[ToolDefinition]
 ) -> list[str]:
-    """Keep PA's word ranking. Han phrases need not have spaces around them."""
+    """Rank exact MCP names ahead of keyword hits. Keep PA's order for ties."""
     ranked = keywords_search(ctx, queries, tools)
     phrases = set(re.findall(r"[\u3400-\u9fff]{2,}", " ".join(queries)))
-    specific = {
-        tool.name
+    # A single common substring must not crowd out a more specific tool at the
+    # result limit. Repeating a query or a word in the description adds no weight.
+    matches = {
+        tool.name: sum(phrase in (tool.description or "") for phrase in phrases)
         for tool in tools
-        if any(phrase in (tool.description or "") for phrase in phrases)
     }
-    # Fold in substring matches without reordering equal results or exposing
-    # anything outside the deferred tools supplied by Pydantic AI.
-    extra = specific.difference(ranked)
+    exact = {query.strip().lower() for query in queries if query.strip()}
+    # A skill can refer to the same tool under different connection names.
+    # Match only the complete public suffix in the supplied, authorized catalog.
+    named = {
+        name
+        for name in matches
+        if name.lower() in exact
+        or (
+            name.startswith("mcp__")
+            and name.lower().removeprefix("mcp__").partition("__")[2] in exact
+        )
+    }
+    extra = named.union(name for name, count in matches.items() if count).difference(
+        ranked
+    )
     ranked.extend(t.name for t in tools if t.name in extra)
-    exact = {query.strip().lower() for query in queries}
     return sorted(
         ranked,
         key=lambda name: (
             name.lower() not in exact,
+            name not in named,
             name in ctx.discovered_tool_names,
-            name not in specific,
+            -matches[name],
         ),
     )[:MAX_SEARCH_RESULTS]
 

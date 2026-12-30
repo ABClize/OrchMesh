@@ -22,7 +22,7 @@ afterEach(() => {
 });
 test("create an editable template and save its new name before leaving", async () => {
   const draft = {
-    graph: template("packing"),
+    graph: template("quote"),
     id: "flow",
     revision: 1,
     candidate_id: "initial",
@@ -44,8 +44,9 @@ test("create an editable template and save its new name before leaving", async (
       <Drafts ownerId="mine" agents={[]} flows={[]} />
     </QueryClientProvider>,
   );
+  fireEvent.click(await screen.findByRole("button", { name: "模板库" }));
   fireEvent.click(
-    await screen.findByRole("button", { name: "从装箱复核创建" }),
+    await screen.findByRole("button", { name: "使用报价核算模板" }),
   );
   fireEvent.click(
     await screen.findByRole(
@@ -179,10 +180,13 @@ test("selecting a receipt field drafts one step and tests it without invoking th
     </QueryClientProvider>,
   );
   fireEvent.click(screen.getByRole("button", { name: "运行日志" }));
+  const details = await screen.findByText(/返回的数据供下一步使用/);
+  expect(details.closest("details")?.open).toBe(false);
+  fireEvent.click(details);
   fireEvent.click(
     await screen.findByRole("button", { name: /使用字段 available_boxes/ }),
   );
-  fireEvent.click(screen.getByRole("button", { name: "仅测本节点" }));
+  fireEvent.click(screen.getByRole("button", { name: "只试这一步" }));
   expect(screen.queryByText("核对 MCP 工具授权")).toBeNull();
   expect(screen.queryByText(/外部操作/)).toBeNull();
   expect(screen.getByDisplayValue(raw)).toBeVisible();
@@ -243,4 +247,52 @@ test("select a ready-to-run template by intent", async () => {
     ),
   );
   expect(screen.queryByRole("dialog", { name: "工作流模板库" })).toBeNull();
+});
+
+test("an incompatible release can be retired and archived without opening the editor", async () => {
+  let row = {
+    id: "old",
+    name: "旧流程",
+    description: "",
+    archived: false,
+    revision: 3,
+    updated_at: "2026-12-01",
+    current_version: "v1" as string | null,
+  };
+  const request = vi.mocked(platformRequest);
+  request.mockImplementation(async (path) => {
+    if (path === "/workflows/drafts") return [row];
+    if (path.endsWith("/unpublish"))
+      return (row = { ...row, revision: 4, current_version: null });
+    if (path.endsWith("/archive"))
+      return (row = { ...row, revision: 5, archived: true });
+    throw Error("无法打开旧版");
+  });
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <Drafts ownerId="mine" agents={[]} flows={[]} />
+    </QueryClientProvider>,
+  );
+  fireEvent.click(await screen.findByRole("button", { name: "下架旧流程" }));
+  expect(request).not.toHaveBeenCalledWith(
+    "/workflows/drafts/old/unpublish",
+    "POST",
+    expect.anything(),
+  );
+  fireEvent.click(await screen.findByRole("button", { name: "确认下架" }));
+  fireEvent.click(await screen.findByRole("button", { name: "归档旧流程" }));
+  expect(request).toHaveBeenCalledWith(
+    "/workflows/drafts/old/unpublish",
+    "POST",
+    { revision: 3 },
+  );
+  expect(request).toHaveBeenCalledWith(
+    "/workflows/drafts/old/archive",
+    "POST",
+    { revision: 4 },
+  );
+  expect(await screen.findByRole("button", { name: "已归档" })).toBeVisible();
+  expect(
+    request.mock.calls.some(([path]) => path === "/workflows/drafts/old"),
+  ).toBe(false);
 });

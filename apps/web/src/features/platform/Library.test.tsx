@@ -156,6 +156,130 @@ test("draft trial stays in the library and returning preserves the tab and searc
   await waitFor(() => expect(onStart).toHaveBeenCalledWith(published));
 });
 
+async function enterCompletedTrial() {
+  const { client } = page();
+  fireEvent.mouseDown(screen.getByRole("tab", { name: "我的智能体" }), {
+    button: 0,
+  });
+  fireEvent.click(await screen.findByRole("button", { name: "试运行草稿" }));
+  await screen.findByTestId("trial-chat");
+  act(() => {
+    client.setQueryData(
+      ["conversations", "alice"],
+      [
+        {
+          id: "trial-one",
+          agent_id: agent.id,
+          trial_revision: agent.revision,
+          agent_version: agent.candidate_version,
+        },
+      ],
+    );
+    useChat.setState({ task_id: "run-two", status: "succeeded" });
+  });
+  return client;
+}
+
+const verified = {
+  ...agent,
+  owner_id: "alice",
+  successful_trials: [
+    { ...successful_trials[0], conversation_id: "trial-other" },
+    { ...successful_trials[1], conversation_id: "trial-one" },
+  ],
+};
+
+test("completed trial opens the existing publication review for exactly that task", async () => {
+  await enterCompletedTrial();
+  const review = await screen.findByRole("button", { name: "核对发布" });
+  vi.mocked(platformRequest).mockResolvedValueOnce(verified);
+  fireEvent.click(review);
+  expect(await screen.findByRole("dialog")).toHaveTextContent("第二次结果");
+  expect(screen.getByRole("combobox", { name: "选择试运行记录" })).toHaveValue(
+    "run-two",
+  );
+  expect(platformRequest).not.toHaveBeenCalledWith(
+    "/agents/research-agent/publish",
+    "POST",
+    expect.anything(),
+  );
+  fireEvent.click(screen.getByRole("button", { name: "确认发布" }));
+  await waitFor(() =>
+    expect(platformRequest).toHaveBeenCalledWith(
+      "/agents/research-agent/publish",
+      "POST",
+      { expected_revision: agent.revision, trial_task_id: "run-two" },
+    ),
+  );
+  expect(screen.getByTestId("trial-chat")).toHaveTextContent("trial-one:true");
+});
+
+test.each([true, false])(
+  "release review describes the previous version's personal MCP grants (bound: %s)",
+  async (bound) => {
+    await enterCompletedTrial();
+    const button = await screen.findByRole("button", { name: "核对发布" });
+    vi.mocked(platformRequest).mockResolvedValueOnce({
+      ...verified,
+      published_has_mcp: bound,
+      draft: { ...verified.draft, mcps: [] },
+    });
+    fireEvent.click(button);
+    const dialog = await screen.findByRole("dialog");
+    if (bound) {
+      expect(dialog).toHaveTextContent(/旧版的个人 MCP 授权将失效/);
+      expect(dialog).toHaveTextContent(/进行中的任务.*后续调用/);
+    } else {
+      expect(dialog).not.toHaveTextContent(/个人 MCP 授权将失效/);
+    }
+  },
+);
+
+test("trial review never substitutes another conversation or a newer draft", async () => {
+  await enterCompletedTrial();
+  const button = await screen.findByRole("button", { name: "核对发布" });
+  vi.mocked(platformRequest).mockResolvedValueOnce({
+    ...verified,
+    successful_trials: [
+      { ...verified.successful_trials[1], conversation_id: "trial-other" },
+    ],
+  });
+  fireEvent.click(button);
+  expect(await screen.findByRole("alert")).toHaveTextContent("本次试运行");
+  expect(screen.queryByRole("dialog")).toBeNull();
+  vi.mocked(platformRequest).mockResolvedValueOnce({
+    ...verified,
+    revision: agent.revision + 1,
+    candidate_version: "candidate-2",
+  });
+  fireEvent.click(button);
+  expect(await screen.findByText(/当前草稿已变更/)).toBeVisible();
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(screen.queryByRole("button", { name: "核对发布" })).toBeNull();
+});
+
+test("running, unsuccessful and already published trials are not offered for publication", async () => {
+  const client = await enterCompletedTrial();
+  await screen.findByRole("button", { name: "核对发布" });
+  for (const status of ["running", "waiting", "cancelled", "failed"] as const) {
+    act(() => useChat.setState({ status }));
+    expect(screen.queryByRole("button", { name: "核对发布" })).toBeNull();
+  }
+  act(() => {
+    useChat.setState({ status: "succeeded" });
+    client.setQueryData(["agents", "draft", agent.id], {
+      ...verified,
+      revision: agent.revision + 1,
+      published_version: agent.candidate_version,
+      candidate_version: null,
+      has_unpublished_changes: false,
+    });
+  });
+  expect(await screen.findByText(/此试运行版本已发布/)).toBeVisible();
+  expect(screen.queryByText(/当前草稿已变更/)).toBeNull();
+  expect(screen.queryByRole("button", { name: "核对发布" })).toBeNull();
+});
+
 test("failed restart keeps the existing trial and allows an explicit retry", async () => {
   page();
   fireEvent.mouseDown(screen.getByRole("tab", { name: "我的智能体" }), {
@@ -393,63 +517,40 @@ test.each([false, true])(
   },
 );
 
-test("private shipping template binds exactly the selected published versions", async () => {
-  const stock = {
-    ...published,
-    id: "stock",
-    name: "库存助手",
-    published_version: "stock-v3",
-    mcp_count: 1,
-  };
-  page(agent, successful_trials, [published, stock]);
-  vi.mocked(platformRequest).mockImplementation(async (path, method) => {
-    if (path === "/agents") return [published, stock];
-    if (path === "/workflows")
-      return [
-        {
-          workflow_id: "packing",
-          name: "装箱复核",
-          version_id: "packing-v1",
-          description: "计算箱数",
-          bindings: [],
-          available: true,
-        },
-      ];
-    if (path === "/workflows/shipping" && method === "POST")
-      return { version_id: "ship-v1" };
-    return [];
-  });
+test("an empty workspace offers authoring without preinstalled demo flows", async () => {
+  page(agent, successful_trials, [published]);
+  vi.mocked(platformRequest).mockImplementation(async (path) =>
+    path === "/agents" ? [published] : [],
+  );
   fireEvent.mouseDown(screen.getByRole("tab", { name: "工作流" }), {
     button: 0,
   });
-  expect(await screen.findByText("装箱复核")).toBeVisible();
-  const select = await screen.findByRole("combobox", { name: "库存助手" });
-  fireEvent.change(select, { target: { value: "stock-v3" } });
-  fireEvent.change(screen.getByRole("combobox", { name: "包装助手" }), {
-    target: { value: "published" },
-  });
-  fireEvent.click(screen.getByRole("button", { name: "启用出货复核" }));
-  await waitFor(() =>
-    expect(platformRequest).toHaveBeenCalledWith(
-      "/workflows/shipping",
-      "POST",
-      {
-        stock: { agent_id: "stock", version_id: "stock-v3" },
-        packaging: { agent_id: "research-agent", version_id: "published" },
-        expected_version_id: null,
-      },
-    ),
-  );
+  expect(await screen.findByRole("button", { name: "模板库" })).toBeVisible();
+  expect(screen.queryByText("内置流程")).toBeNull();
+  expect(screen.queryByText("装箱复核")).toBeNull();
+  expect(screen.queryByText("出货复核")).toBeNull();
 });
 
-test("a grant from a previous shipping release can be revoked without offering to authorize it again", async () => {
+test("a grant from a previous workflow release can be revoked without offering to authorize it again", async () => {
   page(agent, successful_trials, [published]);
   vi.mocked(platformRequest).mockImplementation(async (path) => {
     if (path === "/agents") return [published];
+    if (path === "/workflows/drafts")
+      return [
+        {
+          id: "review",
+          name: "出货复核",
+          description: "",
+          current_version: "ship-v2",
+          candidate_id: "ship-v2",
+          archived: false,
+          updated_at: "2026-12-01",
+        },
+      ];
     if (path === "/workflows")
       return [
         {
-          workflow_id: "shipping",
+          workflow_id: "review",
           version_id: "ship-v2",
           name: "出货复核",
           description: "",

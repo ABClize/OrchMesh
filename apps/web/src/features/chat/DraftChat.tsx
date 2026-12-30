@@ -5,6 +5,7 @@ import {
   useSkillSelection,
 } from "./capabilities";
 import { addSkill } from "./CapabilityPicker";
+import type { SkillExample } from "../skills/catalog";
 import { skillDirective, skillSegments } from "./skillTokens";
 import { useChatModels } from "./useChatModels";
 import { ReasoningSettings } from "./ReasoningSettings";
@@ -33,22 +34,36 @@ export function DraftChat({
   projectId,
   agent,
   creatorSkill = null,
+  example,
   onStarted,
   onBusyChange,
 }: {
   ownerId: string;
   projectId?: string | null;
   agent?: AgentChatTarget | null;
+  example?: SkillExample;
   creatorSkill?: "agent-creator" | "skill-creator" | null;
   onStarted: (id: string) => void;
   onBusyChange: (busy: boolean) => void;
 }) {
-  const scope = creatorSkill
-    ? `new:${creatorSkill}`
-    : agent
-      ? `new:agent:${agent.id}:${agent.published_version}${agent.blank ? ":blank" : ""}`
-      : `new:${projectId ?? "default"}`;
+  const scope = example
+    ? `new:example:${example.id}:${example.revision}`
+    : creatorSkill
+      ? `new:${creatorSkill}`
+      : agent
+        ? `new:agent:${agent.id}:${agent.published_version}${agent.blank ? ":blank" : ""}`
+        : `new:${projectId ?? "default"}`;
   const [error, setError] = useState("");
+  const first = useFirstMessage(ownerId, scope, projectId, agent ?? undefined);
+  const { modelId, reasoning } = first;
+  const capabilities = useCapabilityChoices();
+  const creator = capabilities.data?.skills.find(
+    (skill) =>
+      skill.kind === "published" &&
+      (example
+        ? skill.id === example.id && skill.revision === example.revision
+        : skill.name === creatorSkill),
+  );
   const components = useMemo(
     () => ({
       Welcome: agent
@@ -69,20 +84,31 @@ export function DraftChat({
               )}
             </div>
           )
-        : creatorSkill
-          ? () => <CreatorWelcome agent={creatorSkill === "agent-creator"} />
-          : Welcome,
+        : example
+          ? () => (
+              <div className="chat-start">
+                <ChatIntro
+                  greeting=""
+                  name={example.title}
+                  caption="试用技能"
+                  description={example.prepare}
+                />
+                <p className="text-sm text-muted-foreground">
+                  可以修改下面的问题，发送后才会开始。
+                </p>
+              </div>
+            )
+          : creatorSkill
+            ? () => <CreatorWelcome agent={creatorSkill === "agent-creator"} />
+            : () => <Welcome suggest />,
     }),
-    [agent, creatorSkill],
+    [agent, creatorSkill, example],
   );
-  const capabilities = useCapabilityChoices();
   const [skillSelection, setSkillSelection] = useSkillSelection(ownerId, scope);
   const { draft, storageError, setStorageError } = useComposerDraft(
     ownerId,
     scope,
   );
-  const first = useFirstMessage(ownerId, scope, projectId, agent ?? undefined);
-  const { modelId, reasoning } = first;
   const sending = !!first.pending;
   // A return to this draft may overlap the original submission. Only the
   // currently visible composer should follow it into the new conversation.
@@ -117,10 +143,7 @@ export function DraftChat({
     disabled: sending,
     onRemove: () => setError(""),
   });
-  const [creatorReady, setCreatorReady] = useState(!creatorSkill);
-  const creator = capabilities.data?.skills.find(
-    (skill) => skill.name === creatorSkill && skill.kind === "published",
-  );
+  const [creatorReady, setCreatorReady] = useState(!creatorSkill && !example);
   const catalog = useChatModels(modelId);
   const runtime = useExternalStoreRuntime({
     messages,
@@ -166,6 +189,14 @@ export function DraftChat({
   useEffect(() => {
     if (!creator || creatorReady) return;
     const text = composer.getState().text;
+    if (example) {
+      if (!text) {
+        setSkillSelection([creator]);
+        composer.setText(skillDirective(creator) + " " + example.example);
+      }
+      setCreatorReady(true);
+      return;
+    }
     const existing = skillSegments(text).some(
       (segment) =>
         segment.kind === "mention" &&
@@ -185,7 +216,7 @@ export function DraftChat({
       );
     }
     setCreatorReady(true);
-  }, [creator, creatorReady, composer, setSkillSelection]);
+  }, [creator, creatorReady, composer, setSkillSelection, example]);
   return (
     <CapabilityContext.Provider
       value={{
@@ -209,15 +240,19 @@ export function DraftChat({
             <AlertDescription>{error}</AlertDescription>
           </Alert>
         )}
-        {creatorSkill && !creatorReady && !capabilities.isPending && (
-          <Alert variant="destructive">
-            <AlertDescription>
-              {capabilities.isError
-                ? "读取技能失败，请刷新页面重试。"
-                : `请先在技能库添加并启用 ${creatorSkill}，然后重新打开创建入口。`}
-            </AlertDescription>
-          </Alert>
-        )}
+        {(creatorSkill || example) &&
+          !creatorReady &&
+          !capabilities.isPending && (
+            <Alert variant="destructive">
+              <AlertDescription>
+                {capabilities.isError
+                  ? "读取技能失败，请刷新页面重试。"
+                  : example
+                    ? "这个技能已更新或不可用，请回到技能库重新选择。"
+                    : `请先在技能库添加并启用 ${creatorSkill}，然后重新打开创建入口。`}
+              </AlertDescription>
+            </Alert>
+          )}
         <Thread
           components={components}
           composerHeader={

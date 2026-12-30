@@ -103,7 +103,7 @@ export function McpAccess({
           <DialogTitle>{agent.name} 的 MCP 授权</DialogTitle>
           <DialogDescription>
             {previousGrant
-              ? "旧订单可能仍在使用此版本。你可以撤销这份授权，其他版本的授权将保留。"
+              ? "旧任务可能仍在使用此版本。你可以撤销这份授权，其他版本的授权将保留。"
               : "授权后，此版本可在获准的任务中用你的账号调用下列工具。结果可能交给委派方或工作流。其他版本需要单独授权。"}
           </DialogDescription>
         </DialogHeader>

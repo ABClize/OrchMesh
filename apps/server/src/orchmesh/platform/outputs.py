@@ -1,6 +1,7 @@
 """Bound the model view and page authorized results without re-running tools."""
 
 import hashlib
+import json
 from dataclasses import dataclass, replace
 from typing import Annotated
 
@@ -133,7 +134,27 @@ def _preview(part: ToolReturnPart, text: str, edge: int) -> ToolReturnPart:
     else:
         data["read"] = "read_tool_result"
     if edge:
-        data["preview"] = text[:edge] + "\n…\n" + text[-edge:]
+        # A cut through input schemas loses the middle workflow names. Keep
+        # the whole authorized title page or ask for a smaller page instead.
+        catalog = part.content
+        if (
+            part.tool_name == "discover_workflows"
+            and isinstance(catalog, dict)
+            and isinstance(catalog.get("workflows"), list)
+            and all(
+                isinstance(item, dict) and isinstance(item.get("name"), str)
+                for item in catalog["workflows"]
+            )
+            and isinstance(catalog.get("total"), int)
+        ):
+            data["total"] = catalog["total"]
+            titles = [item["name"] for item in catalog["workflows"]]
+            if len(json.dumps(titles, ensure_ascii=False)) <= 2 * edge:
+                data["titles"] = titles
+            else:
+                data["hint"] = "请减小 discover_workflows 的 limit，按页核对标题。"
+        else:
+            data["preview"] = text[:edge] + "\n…\n" + text[-edge:]
     if isinstance(part.content, dict):
         for key in (
             "exit_code",
@@ -152,6 +173,7 @@ class _Results:
     """Walk from newest to oldest. Never clear PA's typed control records."""
 
     tight: bool
+    remaining_evidence: int
     recent: int = 0
     page_seen: bool = False
     searches: int = 0
@@ -193,7 +215,14 @@ class _Results:
             return part
         self.recent += 1
         if self.recent > 2:
-            return _preview(part, text, 0)
+            # A cross-check may need the skill, input file and several
+            # receipts at once. Retain only whole, short, active-run results.
+            evidence = part.tool_name in {"read", "run_command"} or (
+                part.tool_name.startswith("mcp__")
+            )
+            if not evidence or len(text) > min(1536, self.remaining_evidence):
+                return _preview(part, text, 0)
+            self.remaining_evidence -= len(text)
         if len(text) <= (800 if self.tight else 3000):
             if receipt_key(part):
                 return replace(
@@ -217,10 +246,13 @@ def _call(call: ToolCallPart) -> ToolCallPart:
 
 
 def project_outputs(
-    messages: list[ModelMessage], *, tight: bool = False
+    messages: list[ModelMessage],
+    *,
+    tight: bool = False,
+    retain_short_evidence: bool = True,
 ) -> list[ModelMessage]:
     """Project only the active run. Leave the stored messages and pairs intact."""
-    results = _Results(tight)
+    results = _Results(tight, 4096 if retain_short_evidence and not tight else 0)
     view = list(messages)
     for i in reversed(range(len(messages))):
         message = messages[i]

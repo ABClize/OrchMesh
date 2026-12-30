@@ -90,6 +90,7 @@ class InspectRequest(AbstractCapability[RunDeps]):
                     "check_history_at_send": turn.builtin.recall,
                     "estimated_message_tokens_before_context": cost(view.messages),
                     "tight": view.tight,
+                    "retain_short_evidence": not view.tight,
                     "reference_data": bool(turn.material),
                     "check_preferences_at_send": turn.builtin.memory,
                 },
@@ -177,7 +178,7 @@ async def run(
                 }
             else:
                 approvals[cid] = ToolDenied(
-                    "未执行。请不要重复请求同一操作。原因：" + decision.reason
+                    "请不要重复请求同一操作。" + decision.denial_message
                 )
         if any(isinstance(value, ApprovalDecision) for value in calls.values()):
             raise ValueError("Unexpected approval decision")

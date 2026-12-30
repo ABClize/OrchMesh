@@ -4,6 +4,7 @@ import { afterEach, expect, test, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { Outline } from "./Outline";
 import { template } from "./templates";
+import { exampleGraph } from "./workflowFixtures";
 import type { WorkflowGraph } from "./types";
 
 afterEach(cleanup);
@@ -18,10 +19,10 @@ const editor = (graph: WorkflowGraph) => ({
   steps: [],
 });
 test("mobile steps include parallel and exclusive routes; opening, running or removing one targets its own ID", () => {
-  const props = editor(template("shipping"));
+  const props = editor(exampleGraph("shipping"));
   render(<Outline {...props} mode="steps" />);
-  expect(screen.getByText(/判断尾箱空位 · 是/)).toBeInTheDocument();
-  expect(screen.getByText(/判断尾箱空位 · 否/)).toBeInTheDocument();
+  expect(screen.getByText(/判断余数 · 是/)).toBeInTheDocument();
+  expect(screen.getByText(/判断余数 · 否/)).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "配置 包装建议" }));
   expect(props.onSelect).toHaveBeenCalledWith("packaging");
   fireEvent.click(screen.getByRole("button", { name: "运行到 包装建议" }));
@@ -34,7 +35,7 @@ test("mobile steps include parallel and exclusive routes; opening, running or re
   });
 });
 test("field view preserves zero trial values and can rewire a parameter", () => {
-  const props = editor(template("packing"));
+  const props = editor(exampleGraph("packing"));
   render(
     <Outline
       {...props}
@@ -45,17 +46,17 @@ test("field view preserves zero trial values and can rewire a parameter", () => 
           name: "交付结果",
           status: "succeeded",
           private_to_caller: false,
-          inputs: { empty_slots: 0 },
+          inputs: { remainder: 0 },
         },
       ]}
     />,
   );
   expect(screen.getByText("0")).toBeInTheDocument();
   fireEvent.change(
-    screen.getByRole("combobox", { name: "计算装箱的总杯数来源" }),
+    screen.getByRole("combobox", { name: "计算装箱的左值来源" }),
     { target: { value: "" } },
   );
-  expect(props.onChange.mock.lastCall?.[0].nodes[1].fields.cups).toBe("");
+  expect(props.onChange.mock.lastCall?.[0].nodes[1].fields.a).toBe("");
 });
 test("a new node is selected for configuration", () => {
   const props = editor(template("empty"));

@@ -199,16 +199,18 @@ async def report_ready(session: AsyncSession, dispatch: Dispatch, tid: str) -> N
     await _admit_report(session, dispatch, chat, last, pending)
 
 
-def workflow_report(task: Task) -> str:
+def raw_report(task: Task) -> str:
     if not task.outcome:
-        raise ValueError("Only settled workflows can be reported")
+        raise ValueError("Only settled tasks can be reported")
     labels = {
         "succeeded": "已完成",
         "failed": "失败",
         "cancelled": "已停止",
         "expired": "已超时",
     }
-    text = (task.resolution or {}).get("summary") or task.error
+    text = (task.resolution or {}).get("summary")
+    if task.workflow_version_id and not text:
+        text = task.error
     heading = f"{task.inputs.execution_spec['agent_name']} · {labels[task.outcome]}"
     return f"{heading}\n\n{text}" if text else heading
 
@@ -226,9 +228,27 @@ async def _admit_report(
         "prompt": "后台任务回报",
         "report_sources": [item.id for item in pending],
     }
-    # Publish exact, committed workflow facts alongside any agent review.
-    # Neither the reviewer's guesses nor an unavailable model can change them.
-    fixed = [workflow_report(item) for item in pending if item.workflow_version_id]
+    # Only complete public results can be interpreted. Preserve exact notices for
+    # private answers, truncated output, cancellations and unconfirmed operations.
+    fixed = []
+    reviewable = []
+    for job in pending:
+        if not job.workflow_version_id:
+            continue
+        summary = (job.resolution or {}).get("summary") or ""
+        if (
+            job.outcome == "succeeded"
+            and 0 < len(summary) <= 6000
+            and not any(
+                step.get("private_to_caller")
+                for step in (job.workflow_steps or {}).values()
+            )
+        ):
+            reviewable.append(job)
+        else:
+            fixed.append(raw_report(job))
+    if reviewable:
+        body["review_workflows"] = [job.id for job in reviewable]
     if fixed:
         body["workflow_report"] = "\n\n".join(fixed)
         body["workflow_only"] = len(fixed) == len(pending)
@@ -294,8 +314,7 @@ async def _admit_report(
     await dispatch.enqueue(session, "execute_task", tid, tid)
 
 
-async def reports(session: AsyncSession, report: Task) -> list[dict]:
-    """Collect only public summaries. A report ID is not a grant to tool logs."""
+async def report_sources(session: AsyncSession, report: Task) -> list[Task]:
     rows = await session.scalars(
         select(Task)
         .where(
@@ -308,8 +327,13 @@ async def reports(session: AsyncSession, report: Task) -> list[dict]:
         )
         .order_by(Task.finished_at, Task.id)
     )
+    return list(rows)
+
+
+async def reports(session: AsyncSession, report: Task) -> list[dict]:
+    """Collect only public summaries. A report ID is not a grant to tool logs."""
+    jobs = await report_sources(session, report)
     # Count direct and nested replies without loading the answers themselves.
-    jobs = list(rows)
     counts = await session.execute(
         select(
             Task.root_id,
